@@ -44,7 +44,8 @@ pub const MAX_ADMIN_REQUEST_BYTES: usize = 16 * 1024;
 /// Heartbeats more often than this are accepted but not recorded.
 const HEARTBEAT_MIN_INTERVAL_SECONDS: u64 = 60;
 /// How long after its first use a display may retry its enrolment code, if it never received the
-/// answer. Long enough for a display's back-off (15 s doubling to 480 s) to try several times.
+/// answer. A display tries its other hub addresses at once, then backs off (15 s doubling to 15 min,
+/// with jitter), so this covers its first five or so rounds.
 pub const ENROL_RETRY_WINDOW_SECONDS: i64 = 30 * 60;
 /// How many times one enrolment may be answered again.
 pub const MAX_ENROL_REISSUES: u32 = 5;
@@ -104,11 +105,17 @@ struct EnrolGrace {
 /// first use and fewer than [`MAX_ENROL_REISSUES`] times. (A record exists only while the issued
 /// credential has never been used.)
 fn may_reissue(first: &EnrolGrace, ip: IpAddr, info: &DeviceInfo, now: Timestamp) -> bool {
-    (0..ENROL_RETRY_WINDOW_SECONDS).contains(&first.first_used.seconds_until(now))
+    within_window(first.first_used, now)
         && first.ip == ip
         && first.device_type == info.device_type
         && first.hardware_revision == info.hardware_revision
         && first.reissues < MAX_ENROL_REISSUES
+}
+
+/// Whether `now` is within [`ENROL_RETRY_WINDOW_SECONDS`] of `first`, either way: a Pi has no clock
+/// battery, so its clock may be stepped back by a time sync, and that mustn't turn away a display.
+fn within_window(first: Timestamp, now: Timestamp) -> bool {
+    first.seconds_until(now).abs() < ENROL_RETRY_WINDOW_SECONDS
 }
 
 /// What became of an enrolment request.
@@ -189,7 +196,7 @@ impl Hub {
         now: Timestamp,
     ) -> Result<Enrolment, StoreError> {
         let mut grace = self.enrol_grace();
-        grace.retain(|_, g| g.first_used.seconds_until(now) < ENROL_RETRY_WINDOW_SECONDS);
+        grace.retain(|_, g| within_window(g.first_used, now));
         match s.enrol_device(code, id, token_hash, info, ip, now)?.0 {
             CodeUse::Accepted => {
                 grace.insert(
@@ -218,8 +225,8 @@ impl Hub {
                     first.reissues += 1;
                     return Ok(Enrolment::Reissued(first.device.clone()));
                 }
-                // Someone else may have the code: no more second chances for it.
-                grace.remove(code);
+                // Refused, and the alarm is raised. The record stays: whoever was refused couldn't
+                // have been answered anyway, and the display itself may still retry.
                 Ok(Enrolment::Used)
             }
         }
@@ -1575,9 +1582,15 @@ mod tests {
             now.plus_seconds(ENROL_RETRY_WINDOW_SECONDS)
         ));
         assert!(
-            !may_reissue(&g, ip, &same, now.plus_seconds(-1)),
-            "the clock went back"
+            may_reissue(&g, ip, &same, now.plus_seconds(-120)),
+            "the clock was stepped back"
         );
+        assert!(!may_reissue(
+            &g,
+            ip,
+            &same,
+            now.plus_seconds(-ENROL_RETRY_WINDOW_SECONDS)
+        ));
         assert!(!may_reissue(&g, "192.168.1.21".parse().unwrap(), &same, now));
         assert!(!may_reissue(&g, ip, &info("other-display", "v2"), now));
         assert!(!may_reissue(&g, ip, &info("llm-usage-display", "v3"), now));
@@ -1589,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_from_another_address_is_refused_and_ends_the_second_chances() {
+    fn a_retry_from_another_address_is_refused_but_the_display_may_still_retry() {
         let clock = FakeClock::parse("2026-11-10T20:00:00Z");
         let hub = Hub::new(
             Store::in_memory().unwrap(),
@@ -1612,17 +1625,19 @@ mod tests {
                 .unwrap(),
             Enrolment::Used
         ));
-        // Even the display itself is refused now: someone else may have the code.
-        assert!(matches!(
-            hub.enrol(s, &code, "d-3", &[3; 32], &display, here, now).unwrap(),
-            Enrolment::Used
-        ));
-        assert_eq!(s.device_count().unwrap(), 1);
+        assert!(s.credential(&[2; 32]).unwrap().is_none());
         assert!(
             !s.credential(&[1; 32]).unwrap().unwrap().revoked,
-            "the first credential still works"
+            "the refused retry changed nothing"
         );
-        assert!(s.credential(&[2; 32]).unwrap().is_none());
+        // The display itself is still answered, as the same display.
+        assert!(matches!(
+            hub.enrol(s, &code, "d-3", &[3; 32], &display, here, now).unwrap(),
+            Enrolment::Reissued(ref again) if *again == id
+        ));
+        assert_eq!(s.device_count().unwrap(), 1);
+        assert!(s.credential(&[1; 32]).unwrap().unwrap().revoked);
+        assert!(!s.credential(&[3; 32]).unwrap().unwrap().revoked);
         assert_eq!(id, "d-1");
     }
 

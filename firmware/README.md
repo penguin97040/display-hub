@@ -12,7 +12,7 @@ Waveshare **ESP32-S3-Touch-AMOLED-1.8**, **V2 only** (CO5300 screen, CST820 touc
 |---|---|
 | `device_type` | `display-hub-waveshare-amoled-1.8` |
 | `hardware_revision` | `waveshare-amoled-1.8-v2` |
-| Version | 0.1.0, set by `PROJECT_VER` in [CMakeLists.txt](CMakeLists.txt) |
+| Version | 0.1.1, set by `PROJECT_VER` in [CMakeLists.txt](CMakeLists.txt) |
 
 The revision is told at start-up from the touch chip that answers. A V1 board reports `waveshare-amoled-1.8-v1` and says on its screen that it isn't supported; a board whose touch chip doesn't answer reports `waveshare-amoled-1.8-unknown`. Neither is ever reported as a V2.
 
