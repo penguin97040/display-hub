@@ -3,6 +3,7 @@
 #include "report.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_app_desc.h"
@@ -50,7 +51,11 @@ static const char *boot_record_of(const esp_partition_t *running)
 void system_report_read(system_report_t *report)
 {
     *report = (system_report_t){0};
-    report->version = esp_app_get_description()->version;
+    const esp_app_desc_t *app = esp_app_get_description();
+    report->version = app->version;
+    for (size_t i = 0; i < (sizeof(report->build_id) - 1) / 2; i++) {
+        snprintf(&report->build_id[2 * i], 3, "%02x", app->app_elf_sha256[i]);
+    }
     report->boot_record = "unknown";
 
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -75,7 +80,8 @@ void memory_report_read(memory_report_t *report)
 
 void report_log(const board_t *board, const system_report_t *system, const efuse_report_t *efuse)
 {
-    ESP_LOGI(TAG, "--- Display Hub firmware %s ---", system->version);
+    ESP_LOGI(TAG, "--- Display Hub firmware %s (build %s) ---", system->version,
+             system->build_id);
     if (system->running_known) {
         const esp_partition_t *running = esp_ota_get_running_partition();
         ESP_LOGI(TAG, "running from %s at 0x%08" PRIx32 " (%" PRIu32 " bytes); boot record: %s",

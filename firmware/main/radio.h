@@ -52,7 +52,8 @@ void radio_setup_changed(void);
 // Call before each try at starting Wi-Fi until one succeeds. The first call in a start notes the
 // calibration stored then, and later ones change nothing: a try that failed may already have
 // made and stored a new one. Nothing is noted once a restart for a calibration has been made
-// since the board was powered on or installed, or when NVS can't be read at all.
+// since the board was powered on or installed, or when NVS can't be read at all; the log says
+// which.
 void radio_calibration_before(void);
 // Call when Wi-Fi has started. True if a new calibration has been made since the first
 // radio_calibration_before() and ESP-IDF will load it at the next start: one stored now, where

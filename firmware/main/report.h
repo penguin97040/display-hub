@@ -15,6 +15,9 @@ extern "C" {
 
 typedef struct {
     const char *version;      // from esp_app_desc
+    // The first 8 bytes of the app's ELF SHA-256, in hex: tells apart two builds signed with the
+    // same version.
+    char build_id[17];
     bool running_known;
     char running_label[17];   // "ota_0"
     uint32_t running_address; // 0x20000 after a first install

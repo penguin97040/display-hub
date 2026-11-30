@@ -195,6 +195,11 @@ static bool gone(void)
     return storage_setup_generation() != s.generation;
 }
 
+static const char *yes_no(bool value)
+{
+    return value ? "yes" : "no";
+}
+
 // Wipes every secret the session holds in memory: the setup (the enrolment secret and, until
 // the driver has them, the Wi-Fi details), the token, the requests and the answers. `extra` is
 // another copy of the setup to wipe as well, or NULL. At the end of a session, and before a
@@ -570,6 +575,19 @@ static void restart_if_radio_stuck(void)
         .updating = s.update != HUB_UPDATE_NONE,
     };
     if (!dh_radio_restart_due(&facts) || gone()) {
+        // Said once a start, so the log shows why a radio that looks stuck wasn't restarted.
+        static bool s_told;
+        if (facts.silent_rounds >= DH_RADIO_RESTART_ROUNDS && !s_told) {
+            s_told = true;
+            ESP_LOGI(TAG, "no hub address has answered for %" PRIu32 " rounds, but not restarting "
+                          "to reset the radio: Wi-Fi steady %s; address silent %s; restarts "
+                          "%" PRIu32 " of %u; heard since start-up %s; token unsaved %s; on trial "
+                          "%s; updating %s; new setup %s",
+                     facts.silent_rounds, yes_no(facts.wifi_steady), yes_no(facts.address_silent),
+                     facts.restarts, DH_RADIO_RESTARTS_MAX, yes_no(facts.heard_this_start),
+                     yes_no(facts.token_unsaved), yes_no(facts.on_trial), yes_no(facts.updating),
+                     yes_no(gone()));
+        }
         return;
     }
     ESP_LOGW(TAG, "Wi-Fi is up but no hub address has answered for %" PRId64 " s (%" PRIu32
@@ -1059,7 +1077,14 @@ static uint32_t wifi_failed(void)
 // firmware before.
 static void restart_after_calibration(dh_setup *setup)
 {
-    if (storage_fw_on_trial() || gone()) {
+    if (storage_fw_on_trial()) {
+        ESP_LOGW(TAG, "the radio has made and stored a new calibration, but this is new firmware's "
+                      "trial boot: not restarting, which would go back to the firmware before");
+        return;
+    }
+    if (gone()) {
+        ESP_LOGW(TAG, "the radio has made and stored a new calibration, but a new setup was "
+                      "stored (or the setup erased) just now: not restarting");
         return;
     }
     ESP_LOGW(TAG, "the radio has made and stored a new calibration: restarting once, so that "

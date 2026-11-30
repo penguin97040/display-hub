@@ -146,19 +146,31 @@ static bool nvs_unusable(esp_err_t err)
 
 void radio_calibration_before(void)
 {
-    if (s_before_taken || s_wifi_started || s_kept.calibrated) {
+    // Whatever the first call decides holds for the rest of the start, so it is said once.
+    if (s_before_taken) {
         return;
     }
     s_before_taken = true;
+    if (s_wifi_started) {
+        ESP_LOGI(TAG, "not watching the calibration: Wi-Fi has already started in this start");
+        return;
+    }
+    if (s_kept.calibrated) {
+        ESP_LOGI(TAG, "not watching the calibration: a restart after a new calibration has "
+                      "already happened since the board was powered on or installed");
+        return;
+    }
     s_before = calibration_alloc();
     s_after = calibration_alloc();
     if (s_before == NULL || s_after == NULL) {
         watch_end();
+        ESP_LOGW(TAG, "not watching the calibration: out of memory");
         return;
     }
     const esp_err_t err = esp_phy_load_cal_data_from_nvs(s_before);
     if (nvs_unusable(err)) {
         watch_end();
+        ESP_LOGW(TAG, "not watching the calibration: NVS unreadable (%s)", esp_err_to_name(err));
         return;
     }
     s_watching = true;
@@ -176,8 +188,15 @@ bool radio_wifi_started(void)
     if (s_before_loaded) {
         // The start loaded what was stored. It may have replaced it all the same, if the radio
         // found it didn't check out: then what is stored now differs.
-        made = esp_phy_load_cal_data_from_nvs(s_after) == ESP_OK &&
-               memcmp(s_before, s_after, sizeof(*s_after)) != 0;
+        const esp_err_t err = esp_phy_load_cal_data_from_nvs(s_after);
+        made = err == ESP_OK && memcmp(s_before, s_after, sizeof(*s_after)) != 0;
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "the radio's calibration couldn't be read back from storage after Wi-Fi "
+                          "started (%s): no restart for it",
+                     esp_err_to_name(err));
+        } else if (!made) {
+            ESP_LOGI(TAG, "Wi-Fi started on a stored calibration: no restart needed");
+        }
     } else {
         // None that loaded: the start made a full one, and is storing it.
         for (int waited = 0; waited <= STORED_WAIT_MS; waited += STORED_POLL_MS) {
@@ -188,7 +207,8 @@ bool radio_wifi_started(void)
             vTaskDelay(pdMS_TO_TICKS(STORED_POLL_MS));
         }
         if (!made) {
-            ESP_LOGW(TAG, "the radio's new calibration couldn't be read back from storage");
+            ESP_LOGW(TAG, "the radio's new calibration couldn't be read back from storage: no "
+                          "restart for it");
         }
     }
     watch_end();
