@@ -45,7 +45,7 @@ pub const MAX_ADMIN_REQUEST_BYTES: usize = 16 * 1024;
 const HEARTBEAT_MIN_INTERVAL_SECONDS: u64 = 60;
 /// How long after its first use a display may retry its enrolment code, if it never received the
 /// answer. A display tries its other hub addresses at once, then backs off (15 s doubling to 15 min,
-/// with jitter), so this covers its first five or so rounds.
+/// with jitter), so this covers about seven rounds; [`MAX_ENROL_REISSUES`] usually ends it first.
 pub const ENROL_RETRY_WINDOW_SECONDS: i64 = 30 * 60;
 /// How many times one enrolment may be answered again.
 pub const MAX_ENROL_REISSUES: u32 = 5;
@@ -112,10 +112,15 @@ fn may_reissue(first: &EnrolGrace, ip: IpAddr, info: &DeviceInfo, now: Timestamp
         && first.reissues < MAX_ENROL_REISSUES
 }
 
-/// Whether `now` is within [`ENROL_RETRY_WINDOW_SECONDS`] of `first`, either way: a Pi has no clock
-/// battery, so its clock may be stepped back by a time sync, and that mustn't turn away a display.
+/// How far the clock may have been stepped back since a code's first use, by a time sync, with its
+/// second chance kept. A step forward simply ends it sooner, as before this second chance existed.
+const ENROL_CLOCK_STEP_BACK_SECONDS: i64 = 5 * 60;
+
+/// Whether `now` is within [`ENROL_RETRY_WINDOW_SECONDS`] of `first`, allowing for the clock having
+/// been stepped back a little (a Pi has no clock battery), so the window never grows by more than
+/// [`ENROL_CLOCK_STEP_BACK_SECONDS`].
 fn within_window(first: Timestamp, now: Timestamp) -> bool {
-    first.seconds_until(now).abs() < ENROL_RETRY_WINDOW_SECONDS
+    (-ENROL_CLOCK_STEP_BACK_SECONDS..ENROL_RETRY_WINDOW_SECONDS).contains(&first.seconds_until(now))
 }
 
 /// What became of an enrolment request.
@@ -226,7 +231,7 @@ impl Hub {
                     return Ok(Enrolment::Reissued(first.device.clone()));
                 }
                 // Refused, and the alarm is raised. The record stays: whoever was refused couldn't
-                // have been answered anyway, and the display itself may still retry.
+                // have been answered anyway, and the display may still retry from its own address.
                 Ok(Enrolment::Used)
             }
         }
@@ -1589,7 +1594,7 @@ mod tests {
             &g,
             ip,
             &same,
-            now.plus_seconds(-ENROL_RETRY_WINDOW_SECONDS)
+            now.plus_seconds(-ENROL_CLOCK_STEP_BACK_SECONDS - 1)
         ));
         assert!(!may_reissue(&g, "192.168.1.21".parse().unwrap(), &same, now));
         assert!(!may_reissue(&g, ip, &info("other-display", "v2"), now));
