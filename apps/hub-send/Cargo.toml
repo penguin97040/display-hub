@@ -1,6 +1,6 @@
 [package]
 name = "hub-send"
-version = "0.1.0"
+version = "0.1.1"
 description = "Display Hub: pairs a helper with the hub and sends it page content for the feeds it was invited for"
 edition.workspace = true
 license.workspace = true

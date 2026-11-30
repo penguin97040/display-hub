@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.16)
 
 # The firmware version. It lands in the image's esp_app_desc_t, and `hub-firmware sign` checks the
 # package's version against it.
-set(PROJECT_VER "0.1.0")
+set(PROJECT_VER "0.1.1")
 
 # TEST ONLY: two switches for trying updates on a board, both off unless given on the command
 # line (README.md, "Test builds"). They are kept in the build folder's cache, so use a build

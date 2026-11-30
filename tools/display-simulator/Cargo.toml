@@ -1,6 +1,6 @@
 [package]
 name = "display-simulator"
-version = "0.1.0"
+version = "0.1.1"
 description = "Emulates a Display Hub display: polls, caches, renders pages as text and reproduces outages"
 edition.workspace = true
 license.workspace = true

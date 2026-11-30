@@ -1,6 +1,6 @@
 [package]
 name = "hub-firmware"
-version = "0.1.0"
+version = "0.1.1"
 description = "Display Hub: makes signing keys, signs and checks firmware packages, and adds them to a hub, for display makers"
 edition.workspace = true
 license.workspace = true
