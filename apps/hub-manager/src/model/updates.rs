@@ -379,9 +379,8 @@ impl Model {
         self.fw.bundled.as_ref()
     }
 
-    /// Whether the hub already holds the official firmware that came with the app (that very
-    /// package, not just its version), or newer official firmware for the same kind of display, as
-    /// good as new.
+    /// Whether the hub already holds the official firmware that came with the app, or newer official
+    /// firmware for the same kind of display, as good as new.
     pub fn bundled_on_hub(&self) -> bool {
         self.bundled().is_some_and(|b| {
             firmware::official_on_hub(

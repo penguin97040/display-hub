@@ -575,10 +575,16 @@ static void restart_if_radio_stuck(void)
         .updating = s.update != HUB_UPDATE_NONE,
     };
     if (!dh_radio_restart_due(&facts) || gone()) {
-        // Said once a start, so the log shows why a radio that looks stuck wasn't restarted.
-        static bool s_told;
-        if (facts.silent_rounds >= DH_RADIO_RESTART_ROUNDS && !s_told) {
-            s_told = true;
+        // Said when the reasons change, so the log shows why a radio that looks stuck wasn't
+        // restarted without repeating it every round.
+        static uint32_t s_told = UINT32_MAX;
+        const uint32_t why = (uint32_t)facts.wifi_steady | (uint32_t)facts.address_silent << 1 |
+                             (uint32_t)(facts.restarts >= DH_RADIO_RESTARTS_MAX) << 2 |
+                             (uint32_t)facts.heard_this_start << 3 |
+                             (uint32_t)facts.token_unsaved << 4 | (uint32_t)facts.on_trial << 5 |
+                             (uint32_t)facts.updating << 6 | (uint32_t)gone() << 7;
+        if (facts.silent_rounds >= DH_RADIO_RESTART_ROUNDS && why != s_told) {
+            s_told = why;
             ESP_LOGI(TAG, "no hub address has answered for %" PRIu32 " rounds, but not restarting "
                           "to reset the radio: Wi-Fi steady %s; address silent %s; restarts "
                           "%" PRIu32 " of %u; heard since start-up %s; token unsaved %s; on trial "

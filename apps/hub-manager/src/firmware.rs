@@ -222,11 +222,9 @@ fn bundled_in(folder: &Path, official: &[&str], board: &KnownBoard) -> Option<Bu
 pub use firmware_package::version::{compare as compare_versions, is_pre_release, order as order_versions};
 
 /// Whether the hub already has all the official firmware the app could add for this package: the
-/// package itself, or one signed by an `official` key for the same device type at a newer version
-/// (say, added from a newer app on another computer). Another package at the same version doesn't
-/// count: two different builds can carry one version number, and only this one is known to be the
-/// build that came with the app. A copy the hub can't read doesn't count. A version that can't be
-/// compared doesn't count either.
+/// package itself, or one signed by an `official` key for the same device type at the same or a
+/// newer version (say, added from a newer app on another computer). A copy the hub can't read
+/// doesn't count. A version that can't be compared doesn't count either.
 pub fn official_on_hub(
     package_id: &str,
     device_type: &str,
@@ -239,7 +237,10 @@ pub fn official_on_hub(
             && (p.package_id == package_id
                 || (p.device_type == device_type
                     && signer_with(&p.signer_key_id, &[], official).kind == SignerKind::Official
-                    && compare_versions(&p.firmware_version, version) == Some(Ordering::Greater)))
+                    && matches!(
+                        compare_versions(&p.firmware_version, version),
+                        Some(Ordering::Equal | Ordering::Greater)
+                    )))
     })
 }
 
@@ -843,25 +844,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_bundled_package_is_offered_until_the_hub_has_it_or_a_newer_official_one() {
+    fn the_bundled_package_is_offered_only_when_the_hub_lacks_an_official_one_as_new() {
         let official = ["o".repeat(64)];
         let official: Vec<&str> = official.iter().map(String::as_str).collect();
         let id = "b".repeat(64);
         let on_hub = |shelf: &[FirmwarePackageView]| official_on_hub(&id, "desk", "1.2.0", shelf, &official);
 
         assert!(on_hub(&[package("b", "1.2.0", "k")]), "the same package");
-        assert!(
-            on_hub(&[package("b", "1.2.0", "o")]),
-            "the same package, official"
-        );
-        assert!(
-            !on_hub(&[package("c", "1.2.0", "o")]),
-            "another official package, same version"
-        );
-        assert!(
-            on_hub(&[package("c", "1.2.0", "o"), package("b", "1.2.0", "o")]),
-            "the same package beside another of the same version"
-        );
+        assert!(on_hub(&[package("c", "1.2.0", "o")]), "same version, official");
         assert!(on_hub(&[package("c", "1.3.0", "o")]), "newer official");
         assert!(!on_hub(&[package("c", "1.1.0", "o")]), "older official");
         assert!(!on_hub(&[package("c", "1.3.0", "k")]), "newer, not official");

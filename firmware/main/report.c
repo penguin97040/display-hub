@@ -3,7 +3,6 @@
 #include "report.h"
 
 #include <inttypes.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "esp_app_desc.h"
@@ -53,9 +52,7 @@ void system_report_read(system_report_t *report)
     *report = (system_report_t){0};
     const esp_app_desc_t *app = esp_app_get_description();
     report->version = app->version;
-    for (size_t i = 0; i < (sizeof(report->build_id) - 1) / 2; i++) {
-        snprintf(&report->build_id[2 * i], 3, "%02x", app->app_elf_sha256[i]);
-    }
+    esp_app_get_elf_sha256(report->build_id, sizeof(report->build_id));
     report->boot_record = "unknown";
 
     const esp_partition_t *running = esp_ota_get_running_partition();

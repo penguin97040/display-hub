@@ -170,7 +170,8 @@ void radio_calibration_before(void)
     const esp_err_t err = esp_phy_load_cal_data_from_nvs(s_before);
     if (nvs_unusable(err)) {
         watch_end();
-        ESP_LOGW(TAG, "not watching the calibration: NVS unreadable (%s)", esp_err_to_name(err));
+        ESP_LOGW(TAG, "not watching the calibration: %s (%s)",
+                 err == ESP_ERR_NO_MEM ? "out of memory" : "NVS unreadable", esp_err_to_name(err));
         return;
     }
     s_watching = true;
