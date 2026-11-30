@@ -109,6 +109,9 @@ async fn no_credential_reaches_the_logs() {
         protocol_version: 1,
         firmware: None,
     };
+    let lost = c.enrol(&grant.secret, info.clone()).await.unwrap();
+    secrets.push(lost.device_token.clone());
+    // A display that missed the answer retries, and is answered again.
     let e = c.enrol(&grant.secret, info.clone()).await.unwrap();
     secrets.push(e.device_token.clone());
     c.device_snapshot(Some(&e.device_token)).await.unwrap();
@@ -122,7 +125,7 @@ async fn no_credential_reaches_the_logs() {
 
     let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
     assert!(
-        log.contains("display enrolled"),
+        log.contains("display enrolled") && log.contains("answered again"),
         "the capture works:\n{}",
         &log[..log.len().min(2000)]
     );

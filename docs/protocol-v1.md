@@ -43,7 +43,7 @@ This is sent once, after provisioning. It needs no bearer token: the body carrie
 ```
 
 - **Success:** `201` with `{"device_id": "d-3fa91c07b2e4", "device_token": "dhd_…"}`. Store the token in encrypted NVS. It is the display's only credential. Never log or display it.
-- **`enrolment_used` (409):** the code was already used. The hub records this as a security alarm.
+- **`enrolment_used` (409):** the code was already used. The hub records this as a security alarm. There is one exception, for a display whose `201` answer was lost on the way: if it sends the same code again from the same address, with the same `device_type` and `hardware_revision`, within 30 minutes of the first use and before it has used its token, the hub answers `201` again with the same `device_id` and a new token, and the earlier token stops working. This happens at most 5 times for one code. The hub keeps this second chance in memory only, so after the hub restarts the retry gets `409`.
 - **`enrolment_expired` (401):** the code is past its 10 minutes, or never existed.
 - **`rate_limited` (429):** too many attempts from this address.
 

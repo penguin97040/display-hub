@@ -242,6 +242,120 @@ async fn enrolled_displays_see_pages_and_codes_work_once() {
     r.stop().await;
 }
 
+fn alarms(r: &Running) -> usize {
+    let events = r.hub.store.audit_events(100).unwrap();
+    events
+        .iter()
+        .filter(|(_, e, _)| e == "ALARM_enrolment_code_reused")
+        .count()
+}
+
+#[tokio::test]
+async fn a_display_that_missed_its_enrolment_answer_can_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let admin = r.admin().await;
+    let c = r.client();
+    let grant = c.new_enrolment(&admin, "Desk").await.unwrap();
+    let lost = c.enrol(&grant.secret, info("simulated")).await.unwrap();
+    clock.advance(15);
+    let again = c.enrol(&grant.secret, info("simulated")).await.unwrap();
+    assert_eq!(again.device_id, lost.device_id);
+    assert_ne!(again.device_token, lost.device_token);
+    let e = c.device_snapshot(Some(&lost.device_token)).await.unwrap_err();
+    assert_eq!(code(&e), Some(ErrorCode::TokenRevoked));
+    let displays = c.displays(&admin).await.unwrap();
+    assert_eq!(displays.len(), 1);
+    let events = r.hub.store.audit_events(20).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|(_, e, d)| e == "enrolment_reissued" && d == &format!("{} from 127.0.0.1", lost.device_id)),
+        "{events:?}"
+    );
+    assert_eq!(alarms(&r), 0);
+
+    // Once the display has used its credential, the code is spent for good.
+    c.device_snapshot(Some(&again.device_token)).await.unwrap();
+    let e = c.enrol(&grant.secret, info("simulated")).await.unwrap_err();
+    assert_eq!(code(&e), Some(ErrorCode::EnrolmentUsed));
+    assert_eq!(alarms(&r), 1);
+    c.device_snapshot(Some(&again.device_token)).await.unwrap();
+    assert_eq!(c.displays(&admin).await.unwrap().len(), 1);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn an_enrolment_is_answered_again_at_most_five_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let admin = r.admin().await;
+    let c = r.client();
+    let grant = c.new_enrolment(&admin, "Desk").await.unwrap();
+    let first = c.enrol(&grant.secret, info("simulated")).await.unwrap();
+    let mut last = first.device_token.clone();
+    for _ in 0..5 {
+        clock.advance(60);
+        let again = c.enrol(&grant.secret, info("simulated")).await.unwrap();
+        assert_eq!(again.device_id, first.device_id);
+        last = again.device_token;
+    }
+    let e = c.enrol(&grant.secret, info("simulated")).await.unwrap_err();
+    assert_eq!(code(&e), Some(ErrorCode::EnrolmentUsed));
+    assert_eq!(alarms(&r), 1);
+    // The last credential issued still works; the display is told to set up again only if it
+    // never received it.
+    c.device_snapshot(Some(&last)).await.unwrap();
+    assert_eq!(c.displays(&admin).await.unwrap().len(), 1);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn late_different_or_removed_displays_cant_retry_an_enrolment() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let admin = r.admin().await;
+    let c = r.client();
+
+    // Too late.
+    let grant = c.new_enrolment(&admin, "Late").await.unwrap();
+    let late = c.enrol(&grant.secret, info("simulated")).await.unwrap();
+    clock.advance(hubd::api::ENROL_RETRY_WINDOW_SECONDS);
+    let e = c.enrol(&grant.secret, info("simulated")).await.unwrap_err();
+    assert_eq!(code(&e), Some(ErrorCode::EnrolmentUsed));
+    assert_eq!(alarms(&r), 1);
+    c.device_snapshot(Some(&late.device_token)).await.unwrap();
+
+    // A different kind of display, or different hardware.
+    for other in [
+        DeviceInfo {
+            device_type: "another-display".into(),
+            ..info("simulated")
+        },
+        info("waveshare-amoled-1.8-v2"),
+    ] {
+        let grant = c.new_enrolment(&admin, "Kitchen").await.unwrap();
+        let first = c.enrol(&grant.secret, info("simulated")).await.unwrap();
+        let e = c.enrol(&grant.secret, other).await.unwrap_err();
+        assert_eq!(code(&e), Some(ErrorCode::EnrolmentUsed));
+        c.device_snapshot(Some(&first.device_token)).await.unwrap();
+    }
+    assert_eq!(alarms(&r), 3);
+
+    // A display the owner has removed.
+    let grant = c.new_enrolment(&admin, "Removed").await.unwrap();
+    let gone = c.enrol(&grant.secret, info("simulated")).await.unwrap();
+    c.revoke_display(&admin, &gone.device_id).await.unwrap();
+    let e = c.enrol(&grant.secret, info("simulated")).await.unwrap_err();
+    assert_eq!(code(&e), Some(ErrorCode::EnrolmentUsed));
+    assert_eq!(alarms(&r), 4);
+    assert_eq!(c.displays(&admin).await.unwrap().len(), 3);
+    r.stop().await;
+}
+
 #[tokio::test]
 async fn each_display_gets_its_own_ticked_pages() {
     let dir = tempfile::tempdir().unwrap();

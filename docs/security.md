@@ -64,7 +64,8 @@
 1. In the manager, choose to add a display. The hub issues a one-time enrolment secret (10 minutes, single use) and returns its certificate.
 2. The manager builds a provisioning bundle (hub addresses, the certificate and its hash, the secret, and optionally Wi-Fi details) and sends it over USB. A display that is already set up refuses a new bundle until it is factory-reset on the device itself.
 3. The display connects over Wi-Fi, checks the certificate and name, and enrols. It receives a revocable device token (`dhd_…`) and keeps it in encrypted flash.
-4. **Revoking a display:** remove it in the manager. Its token stops working on the next poll, and the display shows that it needs setting up again. It never held a provider credential.
+4. **A lost answer:** if the hub's answer never reaches the display, the display tries the same secret again later. For 30 minutes after the first use, and until the display first uses its token, the hub answers such a retry again, but only from the same address and for the same kind of display and hardware, and at most 5 times. Each answer revokes the token before it, so only one ever works. The display keeps its entry in the manager. Anything else that reuses the secret is refused and raises the alarm described under admin pairing. The hub keeps this second chance in memory, so a restart ends it.
+5. **Revoking a display:** remove it in the manager. Its token stops working on the next poll, and the display shows that it needs setting up again. It never held a provider credential.
 
 ## On the Pi
 
@@ -134,7 +135,7 @@ What it doesn't stop: a helper can reach other devices on your network, as any p
 - **Request limits:** request bodies are limited (2 KiB for displays, 16 KiB for admin, 16 MiB for a firmware upload, which is streamed to disk). Requests time out after 10 seconds (15 minutes for a firmware upload or download, and an upload that sends nothing for 60 seconds is dropped), TLS handshakes after 10 seconds, and headers after 10 seconds. At most 128 connections and 64 requests are handled at once.
 - **Firmware downloads:** only to a display with an open offer for that package, one at a time for each display, at most 2 at once across the hub and 6 starts per display per hour.
 - **Firmware uploads:** a publisher's upload may make room only by removing that publisher's own packages, and each publisher has at most 64 MiB of packages. The same release signed again (the same signer and manifest bytes) is kept as one package, since an ECDSA signature can be changed without the key. Signer labels claiming to be the official firmware are refused.
-- **Rate limits:** failed sign-ins are limited to 20 a minute per address. Pairing and enrolment attempts are limited to 10 per 10 minutes per address. A 128-bit code can't be guessed within those limits.
+- **Rate limits:** failed sign-ins are limited to 20 a minute per address. Pairing and enrolment attempts, including a display's retries, are limited to 10 per 10 minutes per address. A 128-bit code can't be guessed within those limits.
 
 ## Recovery
 
@@ -148,7 +149,7 @@ What it doesn't stop: a helper can reach other devices on your network, as any p
 | The key must change (suspected compromise) | Not automated in v0. Stop the hub, move `identity/` and the database aside, start fresh, then pair the manager and re-provision every display. Bundles already have room for two trust anchors, so a later version can roll keys over without re-provisioning. |
 | A helper on the Pi misbehaves | `sudo display-hub-helper remove <name>`: it stops, its token is revoked and its files are deleted. |
 | A publisher token is stolen | Revoke the publisher in the app. It could only add packages, which install on nothing without the owner's **Update** and the display's checks. |
-| A pairing or enrolment code appears in the audit log as `ALARM_` | Someone tried a code that had already been used. Check `hubd admin list` and the manager's list of displays, and revoke anything you don't recognise. |
+| A pairing or enrolment code appears in the audit log as `ALARM_` | Someone tried a code that had already been used (a display's own retry within its 30 minutes appears as `enrolment_reissued` instead). Check `hubd admin list` and the manager's list of displays, and revoke anything you don't recognise. |
 
 ## Limitations (stated plainly)
 

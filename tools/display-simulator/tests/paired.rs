@@ -68,12 +68,14 @@ async fn a_bundle_enrols_the_display_which_then_follows_the_hub() {
 
     // The display's side.
     let state = paired::enrol(&bundle, &state_dir).await.unwrap();
+    let mut device = Device::new(Some(paired::cache_file(&state_dir)), Box::new(NoJitter));
+    device.accept(clock.now(), paired::snapshot(&state).await);
+    // Once the display has used its credential, the code can't enrol anything again. (Before
+    // that, the same display may retry, in case it never received its answer.)
     assert!(paired::enrol(&bundle, &dir.path().join("second"))
         .await
         .unwrap_err()
         .contains("already used"));
-    let mut device = Device::new(Some(paired::cache_file(&state_dir)), Box::new(NoJitter));
-    device.accept(clock.now(), paired::snapshot(&state).await);
     assert_eq!(count_pages(&screen(&device, clock.now())), 3);
     paired::heartbeat(&state, &paired::device_info(&state_dir))
         .await

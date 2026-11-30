@@ -43,6 +43,11 @@ pub const CODE_LIFETIME_SECONDS: i64 = 600;
 pub const MAX_ADMIN_REQUEST_BYTES: usize = 16 * 1024;
 /// Heartbeats more often than this are accepted but not recorded.
 const HEARTBEAT_MIN_INTERVAL_SECONDS: u64 = 60;
+/// How long after its first use a display may retry its enrolment code, if it never received the
+/// answer. Long enough for a display's back-off (15 s doubling to 480 s) to try several times.
+pub const ENROL_RETRY_WINDOW_SECONDS: i64 = 30 * 60;
+/// How many times one enrolment may be answered again.
+pub const MAX_ENROL_REISSUES: u32 = 5;
 
 /// Everything the routes share.
 pub struct Hub {
@@ -57,6 +62,10 @@ pub struct Hub {
     pub code_attempts: Limiter,
     /// Last-seen times and heartbeat details, flushed to the database now and then.
     seen: Mutex<HashMap<String, Seen>>,
+    /// Recent enrolments whose display hasn't used its credential yet, by code hash, so a display
+    /// that never received its answer can retry. Kept in memory only: after a restart, a retry is
+    /// refused as before.
+    enrol_grace: Mutex<HashMap<[u8; 32], EnrolGrace>>,
     /// Firmware downloads being sent now, across all displays.
     pub download_slots: Arc<tokio::sync::Semaphore>,
     /// Firmware download starts per display.
@@ -75,6 +84,41 @@ struct Seen {
     at: Timestamp,
     info: Option<DeviceInfo>,
     heartbeat: Option<Instant>,
+}
+
+/// One display's enrolment, while it may still be answered again.
+#[derive(Clone, Debug)]
+struct EnrolGrace {
+    device: String,
+    /// The hash of the credential last issued for it.
+    token_hash: [u8; 32],
+    ip: IpAddr,
+    device_type: String,
+    hardware_revision: String,
+    first_used: Timestamp,
+    reissues: u32,
+}
+
+/// Whether a display retrying an enrolment code that was already used may be answered again: from
+/// the same address, as the same kind of display, within [`ENROL_RETRY_WINDOW_SECONDS`] of the
+/// first use and fewer than [`MAX_ENROL_REISSUES`] times. (A record exists only while the issued
+/// credential has never been used.)
+fn may_reissue(first: &EnrolGrace, ip: IpAddr, info: &DeviceInfo, now: Timestamp) -> bool {
+    (0..ENROL_RETRY_WINDOW_SECONDS).contains(&first.first_used.seconds_until(now))
+        && first.ip == ip
+        && first.device_type == info.device_type
+        && first.hardware_revision == info.hardware_revision
+        && first.reissues < MAX_ENROL_REISSUES
+}
+
+/// What became of an enrolment request.
+enum Enrolment {
+    /// A new display, with its id.
+    New(String),
+    /// The same display answered again, with its id.
+    Reissued(String),
+    Used,
+    Unknown,
 }
 
 impl Hub {
@@ -101,6 +145,7 @@ impl Hub {
             auth_failures: Limiter::new(20, std::time::Duration::from_secs(60)),
             code_attempts: Limiter::new(10, std::time::Duration::from_secs(600)),
             seen: Mutex::new(HashMap::new()),
+            enrol_grace: Mutex::new(HashMap::new()),
             download_slots: Arc::new(tokio::sync::Semaphore::new(
                 hub_protocol::limits::MAX_CONCURRENT_FIRMWARE_DOWNLOADS,
             )),
@@ -123,6 +168,61 @@ impl Hub {
 
     fn seen(&self) -> std::sync::MutexGuard<'_, HashMap<String, Seen>> {
         self.seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn enrol_grace(&self) -> std::sync::MutexGuard<'_, HashMap<[u8; 32], EnrolGrace>> {
+        self.enrol_grace.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Enrols a display with the code whose hash is `code`, or answers a display that never
+    /// received its first answer again. The record of recent enrolments stays locked throughout,
+    /// so two retries at once can't both be answered.
+    #[allow(clippy::too_many_arguments)]
+    fn enrol(
+        &self,
+        s: &Store,
+        code: &[u8; 32],
+        id: &str,
+        token_hash: &[u8; 32],
+        info: &DeviceInfo,
+        ip: IpAddr,
+        now: Timestamp,
+    ) -> Result<Enrolment, StoreError> {
+        let mut grace = self.enrol_grace();
+        grace.retain(|_, g| g.first_used.seconds_until(now) < ENROL_RETRY_WINDOW_SECONDS);
+        match s.enrol_device(code, id, token_hash, info, ip, now)?.0 {
+            CodeUse::Accepted => {
+                grace.insert(
+                    *code,
+                    EnrolGrace {
+                        device: id.to_string(),
+                        token_hash: *token_hash,
+                        ip,
+                        device_type: info.device_type.clone(),
+                        hardware_revision: info.hardware_revision.clone(),
+                        first_used: now,
+                        reissues: 0,
+                    },
+                );
+                Ok(Enrolment::New(id.to_string()))
+            }
+            CodeUse::Unknown => Ok(Enrolment::Unknown),
+            CodeUse::AlreadyUsed => {
+                let Some(first) = grace.get_mut(code) else {
+                    return Ok(Enrolment::Used);
+                };
+                if may_reissue(first, ip, info, now)
+                    && s.reissue_device(&first.device, &first.token_hash, token_hash, info, ip, now)?
+                {
+                    first.token_hash = *token_hash;
+                    first.reissues += 1;
+                    return Ok(Enrolment::Reissued(first.device.clone()));
+                }
+                // Someone else may have the code: no more second chances for it.
+                grace.remove(code);
+                Ok(Enrolment::Used)
+            }
+        }
     }
 
     /// Writes buffered last-seen times to the database.
@@ -322,7 +422,21 @@ async fn authenticate(
         ));
     };
     let h = hash(token);
-    let Some(cred) = db(hub, move |s| s.credential(&h)).await? else {
+    let hub2 = hub.clone();
+    let cred = db(hub, move |s| {
+        // A display's first sign-in ends its enrolment's second chances. Holding the record while
+        // reading the credential keeps a sign-in and a retried enrolment from overlapping.
+        let mut grace = (role == Role::Device).then(|| hub2.enrol_grace());
+        let cred = s.credential(&h)?;
+        if let (Some(grace), Some(c)) = (grace.as_mut(), &cred) {
+            if c.role == Role::Device && !c.revoked {
+                grace.retain(|_, g| g.device != c.subject);
+            }
+        }
+        Ok(cred)
+    })
+    .await?;
+    let Some(cred) = cred else {
         return Err(fail(
             ErrorCode::Unauthorised,
             "The hub doesn't recognise this credential.",
@@ -519,46 +633,45 @@ async fn device_enrol(
     firmware::drop_bad_firmware(&mut req.device);
     let now = hub.clock.now();
     let h = hash(&req.enrolment_secret);
-    let (outcome, name) = db(&hub, move |s| s.use_code(&h, "device-enrol", now)).await?;
-    match outcome {
-        CodeUse::Accepted => {
-            let id = new_id("d");
-            let token = new_token(Role::Device);
-            let name = name.unwrap_or_else(|| "Display".into());
-            let (id2, th, info) = (id.clone(), hash(token.expose()), req.device.clone());
-            db(&hub, move |s| {
-                s.add_device(&id2, &name, &info, now)?;
-                s.add_credential(&th, Role::Device, &id2, &name, now)?;
-                s.audit(now, "device_enrolled", &format!("{id2} from {ip}"))
-            })
-            .await?;
+    let token = new_token(Role::Device);
+    let (id, th, info, h2) = (new_id("d"), hash(token.expose()), req.device, hub.clone());
+    let outcome = db(&hub, move |s| h2.enrol(s, &h, &id, &th, &info, ip, now)).await?;
+    let device_id = match outcome {
+        Enrolment::New(id) => {
             tracing::info!(device = %id, "display enrolled");
-            Ok((
-                StatusCode::CREATED,
-                Json(EnrolResponse {
-                    device_id: id,
-                    device_token: token.expose().to_string(),
-                }),
-            ))
+            id
         }
-        CodeUse::AlreadyUsed => {
+        Enrolment::Reissued(id) => {
+            tracing::info!(device = %id, %ip, "a display that missed its enrolment answer was answered again");
+            id
+        }
+        Enrolment::Used => {
             tracing::warn!(%ip, "an enrolment code was used twice: someone else may have seen it");
             db(&hub, move |s| {
                 s.audit(now, "ALARM_enrolment_code_reused", &format!("from {ip}"))
             })
             .await?;
-            Err(ApiError::new(
+            return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::EnrolmentUsed,
                 "This enrolment code was already used. Create a new one in the desktop manager.",
+            ));
+        }
+        Enrolment::Unknown => {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::EnrolmentExpired,
+                "This enrolment code has expired or doesn't exist. Create a new one in the desktop manager.",
             ))
         }
-        CodeUse::Unknown => Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            ErrorCode::EnrolmentExpired,
-            "This enrolment code has expired or doesn't exist. Create a new one in the desktop manager.",
-        )),
-    }
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(EnrolResponse {
+            device_id,
+            device_token: token.expose().to_string(),
+        }),
+    ))
 }
 
 fn note_seen(hub: &Hub, device: &str, info: Option<DeviceInfo>) -> bool {
@@ -1372,6 +1485,7 @@ async fn revoke_device(
     })
     .await?;
     hub.seen().remove(&id);
+    hub.enrol_grace().retain(|_, g| g.device != id);
     if found {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -1412,4 +1526,126 @@ async fn preview_snapshot(
         .await?
         .map(Json)
         .ok_or_else(ApiError::not_found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::FakeClock;
+
+    fn info(device_type: &str, rev: &str) -> DeviceInfo {
+        DeviceInfo {
+            device_type: device_type.into(),
+            firmware_version: "0.0.0-test".into(),
+            hardware_revision: rev.into(),
+            protocol_version: 1,
+            firmware: None,
+        }
+    }
+
+    fn first(now: Timestamp) -> EnrolGrace {
+        EnrolGrace {
+            device: "d-1".into(),
+            token_hash: [1; 32],
+            ip: "192.168.1.20".parse().unwrap(),
+            device_type: "llm-usage-display".into(),
+            hardware_revision: "v2".into(),
+            first_used: now,
+            reissues: 0,
+        }
+    }
+
+    #[test]
+    fn only_the_same_display_soon_after_may_be_answered_again() {
+        let now = Timestamp::parse("2026-11-10T20:00:00Z").unwrap();
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let same = info("llm-usage-display", "v2");
+        let g = first(now);
+        assert!(may_reissue(&g, ip, &same, now.plus_seconds(15)));
+        assert!(may_reissue(
+            &g,
+            ip,
+            &same,
+            now.plus_seconds(ENROL_RETRY_WINDOW_SECONDS - 1)
+        ));
+        assert!(!may_reissue(
+            &g,
+            ip,
+            &same,
+            now.plus_seconds(ENROL_RETRY_WINDOW_SECONDS)
+        ));
+        assert!(
+            !may_reissue(&g, ip, &same, now.plus_seconds(-1)),
+            "the clock went back"
+        );
+        assert!(!may_reissue(&g, "192.168.1.21".parse().unwrap(), &same, now));
+        assert!(!may_reissue(&g, ip, &info("other-display", "v2"), now));
+        assert!(!may_reissue(&g, ip, &info("llm-usage-display", "v3"), now));
+        let mut many = first(now);
+        many.reissues = MAX_ENROL_REISSUES - 1;
+        assert!(may_reissue(&many, ip, &same, now));
+        many.reissues = MAX_ENROL_REISSUES;
+        assert!(!may_reissue(&many, ip, &same, now));
+    }
+
+    #[test]
+    fn a_retry_from_another_address_is_refused_and_ends_the_second_chances() {
+        let clock = FakeClock::parse("2026-11-10T20:00:00Z");
+        let hub = Hub::new(
+            Store::in_memory().unwrap(),
+            Arc::new(Identity::generate().unwrap()),
+            Arc::new(clock.clone()),
+            Config::default(),
+        );
+        let grant = hub.new_enrolment_grant("Desk", "a-1").unwrap();
+        let code = hash(&grant.secret);
+        let (here, there): (IpAddr, IpAddr) =
+            ("192.168.1.20".parse().unwrap(), "192.168.1.30".parse().unwrap());
+        let display = info("llm-usage-display", "v2");
+        let s = &hub.store;
+        let now = clock.now();
+        let Enrolment::New(id) = hub.enrol(s, &code, "d-1", &[1; 32], &display, here, now).unwrap() else {
+            panic!("not enrolled");
+        };
+        assert!(matches!(
+            hub.enrol(s, &code, "d-2", &[2; 32], &display, there, now)
+                .unwrap(),
+            Enrolment::Used
+        ));
+        // Even the display itself is refused now: someone else may have the code.
+        assert!(matches!(
+            hub.enrol(s, &code, "d-3", &[3; 32], &display, here, now).unwrap(),
+            Enrolment::Used
+        ));
+        assert_eq!(s.device_count().unwrap(), 1);
+        assert!(
+            !s.credential(&[1; 32]).unwrap().unwrap().revoked,
+            "the first credential still works"
+        );
+        assert!(s.credential(&[2; 32]).unwrap().is_none());
+        assert_eq!(id, "d-1");
+    }
+
+    #[test]
+    fn records_of_old_enrolments_are_dropped() {
+        let clock = FakeClock::parse("2026-11-10T20:00:00Z");
+        let hub = Hub::new(
+            Store::in_memory().unwrap(),
+            Arc::new(Identity::generate().unwrap()),
+            Arc::new(clock.clone()),
+            Config::default(),
+        );
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let display = info("llm-usage-display", "v2");
+        let first = hash(&hub.new_enrolment_grant("One", "a-1").unwrap().secret);
+        hub.enrol(&hub.store, &first, "d-1", &[1; 32], &display, ip, clock.now())
+            .unwrap();
+        assert_eq!(hub.enrol_grace().len(), 1);
+        clock.advance(ENROL_RETRY_WINDOW_SECONDS);
+        let second = hash(&hub.new_enrolment_grant("Two", "a-1").unwrap().secret);
+        hub.enrol(&hub.store, &second, "d-2", &[2; 32], &display, ip, clock.now())
+            .unwrap();
+        let left: Vec<String> = hub.enrol_grace().values().map(|g| g.device.clone()).collect();
+        assert_eq!(left, ["d-2"]);
+    }
 }
