@@ -505,10 +505,20 @@ impl<S: Send + Sync, T> FromRequest<S> for SignedInJson<T> {
 
 impl<T: DeserializeOwned> SignedInJson<T> {
     /// Checks the bearer token for `role` as [`authenticate`] does, and only then reads and parses
-    /// the body. Returns the token's subject and the body's value.
+    /// the body. Returns the token's subject and the body's value. For a display, the protocol
+    /// version is checked before the token, here rather than in the handler, so that a refusal for
+    /// that throws the body away too.
     async fn open(self, hub: &AppState, ip: IpAddr, role: Role) -> Result<(String, T), ApiError> {
         let headers = self.request.headers();
-        match authenticate(hub, headers, ip, role).await {
+        let version = match role {
+            Role::Device => check_protocol(headers),
+            _ => Ok(()),
+        };
+        let subject = match version {
+            Ok(()) => authenticate(hub, headers, ip, role).await,
+            Err(e) => Err(e),
+        };
+        match subject {
             Ok(subject) => {
                 let ApiJson(value) = ApiJson::from_request(self.request, &()).await?;
                 Ok((subject, value))
@@ -794,10 +804,8 @@ async fn device_snapshot(
 async fn device_heartbeat(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     body: SignedInJson<Heartbeat>,
 ) -> Result<StatusCode, ApiError> {
-    check_protocol(&headers)?;
     let (device, mut beat) = body.open(&hub, peer.ip(), Role::Device).await?;
     let problems = beat.problems();
     if !problems.is_empty() {

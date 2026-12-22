@@ -618,7 +618,8 @@ async fn malformed_and_oversized_bodies_are_rejected() {
 
 /// A JSON value `layers` deep in serde_json's private `RawValue` key. Before 1.0.157, serde_json
 /// parsed the string under that key with a fresh depth limit, so enough layers overflowed the
-/// stack (RUSTSEC-2026-0650). The hub now refuses the name itself, so the string is never parsed at all.
+/// stack (RUSTSEC-2026-0650). The hub now refuses the name in page data and settings, before
+/// serde_json parses the string.
 fn raw_value_nest(layers: usize) -> String {
     let mut nested = "1".to_string();
     for _ in 0..layers {
@@ -629,6 +630,31 @@ fn raw_value_nest(layers: usize) -> String {
         nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
     }
     nested
+}
+
+/// The hub's own check of the name hides serde_json's from the test below, so this asks serde_json
+/// directly.
+#[test]
+fn serde_json_refuses_a_raw_value_inside_another() {
+    // One layer is still honoured: its string is parsed, and replaces the object.
+    let one = serde_json::from_str::<Value>(&raw_value_nest(1)).unwrap();
+    assert!(one.is_array());
+
+    let largest = (1..)
+        .take_while(|&n| raw_value_nest(n).len() <= hubd::api::MAX_ADMIN_REQUEST_BYTES)
+        .last()
+        .unwrap();
+    // Two layers go first: a serde_json without the fix takes them, which fails here, before the
+    // most that fit could overflow the stack.
+    for layers in [2, largest] {
+        let e = serde_json::from_str::<Value>(&raw_value_nest(layers))
+            .map(|_| "a value")
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("unsupported nesting of RawValue"),
+            "{layers}: {e}"
+        );
+    }
 }
 
 /// With no credential the body never reaches the parser; with one, the private name is refused.
@@ -933,25 +959,36 @@ async fn read_error(conn: &mut (impl tokio::io::AsyncRead + Unpin)) -> String {
     String::from_utf8(got).unwrap()
 }
 
+/// A raw connection to the hub, to send a request's headers and body at different times.
+async fn raw_connection(r: &Running) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+    let config = hub_client::pin::client_config(vec![r.hub.identity.spki_sha256]);
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", r.port))
+        .await
+        .unwrap();
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect("127.0.0.1".try_into().unwrap(), tcp)
+        .await
+        .unwrap()
+}
+
+/// A heartbeat's headers, for a body of [`BROKEN`]'s length.
+fn heartbeat_head(protocol_version: u32) -> String {
+    format!(
+        "POST /v1/device/heartbeat HTTP/1.1\r\nhost: hub\r\ncontent-type: application/json\r\n\
+         {}: {protocol_version}\r\ncontent-length: {}\r\n\r\n",
+        hub_protocol::PROTOCOL_HEADER,
+        BROKEN.len()
+    )
+}
+
 #[tokio::test]
 async fn a_refused_sender_gets_its_answer_even_if_its_body_is_late_or_never_comes() {
     use tokio::io::AsyncWriteExt;
     let dir = tempfile::tempdir().unwrap();
     let clock = FakeClock::parse(NOW);
     let r = Running::start(dir.path(), &clock).await;
-    let config = hub_client::pin::client_config(vec![r.hub.identity.spki_sha256]);
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", r.port))
-        .await
-        .unwrap();
-    let mut conn = tokio_rustls::TlsConnector::from(Arc::new(config))
-        .connect("127.0.0.1".try_into().unwrap(), tcp)
-        .await
-        .unwrap();
-    let head = format!(
-        "POST /v1/device/heartbeat HTTP/1.1\r\nhost: hub\r\ncontent-type: application/json\r\n\
-         content-length: {}\r\n\r\n",
-        BROKEN.len()
-    );
+    let mut conn = raw_connection(&r).await;
+    let head = heartbeat_head(1);
 
     // A body a little behind its headers is thrown away, and the connection can be used again.
     conn.write_all(head.as_bytes()).await.unwrap();
@@ -967,6 +1004,28 @@ async fn a_refused_sender_gets_its_answer_even_if_its_body_is_late_or_never_come
     conn.flush().await.unwrap();
     let resp = read_error(&mut conn).await;
     assert!(resp.starts_with("HTTP/1.1 401 "), "{resp}");
+    drop(conn);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_display_with_an_unsupported_version_gets_its_answer_even_if_its_body_is_late() {
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let mut conn = raw_connection(&r).await;
+    // The second time shows the connection was left fit to use again.
+    for _ in 0..2 {
+        conn.write_all(heartbeat_head(99).as_bytes()).await.unwrap();
+        conn.flush().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        conn.write_all(BROKEN.as_bytes()).await.unwrap();
+        conn.flush().await.unwrap();
+        let resp = read_error(&mut conn).await;
+        assert!(resp.starts_with("HTTP/1.1 400 "), "{resp}");
+        assert!(resp.contains(r#""incompatible_version""#), "{resp}");
+    }
     drop(conn);
     r.stop().await;
 }

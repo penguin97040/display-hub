@@ -1106,10 +1106,8 @@ impl HttpBody for FileBody {
 pub(super) async fn device_report(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     body: SignedInJson<FirmwareReport>,
 ) -> Result<StatusCode, ApiError> {
-    check_protocol(&headers)?;
     let (device, report) = body.open(&hub, peer.ip(), Role::Device).await?;
     let problems = report.problems();
     if !problems.is_empty() {
