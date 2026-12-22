@@ -134,6 +134,7 @@ Rules for the JSON itself:
 - one object, UTF-8, no byte-order mark, at most 4096 bytes, nested no deeper than four levels;
 - no member name appears twice in an object, at any level. This is one rule for everyone: a display (`bad_format`), the hub, the app and the tool all refuse such a manifest;
 - numbers are whole, written without a sign, fraction or exponent;
+- no member name, at any level, starts with `$serde_json::private::`, however it is escaped. The hub, the app, the tool and the simulator refuse such a manifest, because their JSON library (serde_json) gives those names a meaning of its own. **Here the display firmware differs:** its reader has no special names, so it ignores such a member like any other it doesn't know, and would accept the package. The hub refuses the upload, so no display is offered one;
 - a field that isn't listed above is ignored, so the format can grow. A change that an older display must not ignore gets a new format version in the header instead.
 
 ### Limits
@@ -157,7 +158,7 @@ Anything that isn't a display checks a package in this order, reading it as a st
 1. The length is at least 139 bytes and at most 16 MiB.
 2. The header: magic, format version, algorithm, `manifest_len`, and a public key that is a valid P-256 point.
 3. The signature verifies with the public key in the header.
-4. The manifest parses and every rule above holds, a repeated member name included.
+4. The manifest parses and every rule above holds, repeated and private member names included.
 5. With `usb_install`: `app_offset` and every part lie inside `min_flash_bytes`, and no two regions overlap (the app image counts as a region).
 6. The file length is exactly header + manifest + image + parts.
 7. The SHA-256 of the image, and of each part, matches the manifest.
@@ -559,7 +560,7 @@ Trial vectors give check-in times in seconds of the display's running time since
 
 **Hub and app (tested against the real hub).**
 
-41. Uploads refused: too large, truncated, trailing bytes, bad signature, wrong part hash, overlapping USB parts, repeated member names.
+41. Uploads refused: too large, truncated, trailing bytes, bad signature, wrong part hash, overlapping USB parts, repeated member names, a member name private to serde_json.
 42. A fourth package for one device type removes the lowest version that isn't on offer.
 43. An offer refused for a display whose report says wrong board, untrusted signer, floor too high or partition too small.
 44. A publisher token can upload and list, and gets `forbidden` everywhere else.

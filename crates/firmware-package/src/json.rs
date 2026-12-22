@@ -1,15 +1,19 @@
 //! The format's JSON rules, checked strictly: UTF-8 with no byte-order mark, one object, no member
 //! name twice in any object (unknown members included), whole numbers only (no sign, fraction or
-//! exponent) and bounded nesting.
+//! exponent), bounded nesting and none of serde_json's private member names.
 //!
 //! serde's derive neither notices a repeated unknown member nor tells `1` from `1.0` in every case,
 //! so this reads the text into a [`Value`] first, checking every rule on the way, and only then hands
 //! it to the typed reader.
+//!
+//! That second step is why the private names are refused: serde_json would read a [`Value`] whose
+//! object has one by parsing the member's string as JSON, which none of these rules has checked.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
 
+use hub_protocol::json::PRIVATE_NAME_PREFIX;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 
@@ -25,6 +29,8 @@ pub enum JsonProblem {
     NotAnObject,
     /// The repeated member name.
     RepeatedMember(String),
+    /// A member name that means something to serde_json itself ([`PRIVATE_NAME_PREFIX`]).
+    PrivateMember(String),
     /// A number with a sign, a fraction or an exponent, or too large for 64 bits.
     NotAWholeNumber,
     TooDeep,
@@ -38,6 +44,10 @@ impl fmt::Display for JsonProblem {
             Self::Syntax(e) => write!(f, "it isn't valid JSON ({e})"),
             Self::NotAnObject => f.write_str("it isn't a JSON object"),
             Self::RepeatedMember(name) => write!(f, "the member name {name:?} appears twice in one object"),
+            Self::PrivateMember(name) => write!(
+                f,
+                "the member name {name:?} starts with {PRIVATE_NAME_PREFIX:?}, which isn't allowed"
+            ),
             Self::NotAWholeNumber => f.write_str(
                 "a number has a sign, fraction or exponent, or is too large; numbers must be whole",
             ),
@@ -159,6 +169,9 @@ impl<'de> Visitor<'de> for Strict<'_> {
         let mut out = Map::new();
         // Keys are compared after unescaping, so `"a"` and `"a"` are the same name.
         while let Some(key) = map.next_key::<String>()? {
+            if key.starts_with(PRIVATE_NAME_PREFIX) {
+                return Err(self.fail(JsonProblem::PrivateMember(key)));
+            }
             if !seen.insert(key.clone()) {
                 return Err(self.fail(JsonProblem::RepeatedMember(key)));
             }
@@ -205,6 +218,35 @@ mod tests {
             parse(r#"{"a":1,"a":2}"#),
             Err(JsonProblem::RepeatedMember("a".into()))
         );
+    }
+
+    #[test]
+    fn refuses_serde_jsons_private_names_at_every_level() {
+        const RAW: &str = "$serde_json::private::RawValue";
+        for name in [
+            RAW,
+            r"\u0024serde_json::private::RawValue",
+            r"$serde_json\u003a:private::RawValue",
+        ] {
+            for text in [
+                format!(r#"{{"{name}":"1"}}"#),
+                format!(r#"{{"a":1,"{name}":"1"}}"#),
+                format!(r#"{{"a":{{"{name}":"1"}}}}"#),
+                format!(r#"{{"a":{{"b":[{{"c":1,"{name}":"1"}}]}}}}"#),
+            ] {
+                assert_eq!(
+                    parse(&text),
+                    Err(JsonProblem::PrivateMember(RAW.into())),
+                    "{text}"
+                );
+            }
+        }
+        assert_eq!(
+            parse(r#"{"$serde_json::private::Number":"1"}"#),
+            Err(JsonProblem::PrivateMember("$serde_json::private::Number".into()))
+        );
+        // Only as the start of a name, never in a value.
+        assert!(parse(r#"{"a":"$serde_json::private::RawValue","serde_json::private::":1}"#).is_ok());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use firmware_package::json::JsonProblem;
 use firmware_package::limits::*;
 use firmware_package::{Manifest, ManifestError};
 use serde_json::{json, Value};
@@ -300,6 +301,50 @@ fn a_display_ignores_usb_install_but_not_the_json_rules() {
     assert!(Manifest::parse_for_display(fraction.as_bytes()).is_err());
     // Every other rule holds for a display too.
     assert!(Manifest::parse_for_display(&json_bytes(&with("image_size", json!(0)))).is_err());
+}
+
+/// serde_json would replace an object that starts with one of its private names by the JSON its string
+/// holds, past every check on the manifest's text.
+#[test]
+fn serde_jsons_private_names_are_refused_anywhere() {
+    let text = String::from_utf8(json_bytes(&manifest_value())).unwrap();
+    let body = &text[1..text.len() - 1];
+    // A whole `usb_install`, as the text of a string.
+    let hidden = serde_json::to_string(&usb_base().to_string()).unwrap();
+    for name in [
+        "$serde_json::private::RawValue",
+        r"\u0024serde_json::private::RawValue",
+    ] {
+        for (what, member) in [
+            ("at the top level", format!(r#""{name}":{hidden}"#)),
+            (
+                "as usb_install",
+                format!(r#""usb_install":{{"{name}":{hidden}}}"#),
+            ),
+            (
+                "later in usb_install",
+                format!(r#""usb_install":{{"chip":"esp32s3","{name}":{hidden}}}"#),
+            ),
+            (
+                "deeper in usb_install",
+                format!(r#""usb_install":{{"parts":[{{"{name}":"1"}}]}}"#),
+            ),
+            ("in an unknown member", format!(r#""future":{{"{name}":"1"}}"#)),
+        ] {
+            let manifest = format!("{{{body},{member}}}");
+            for read in [Manifest::parse, Manifest::parse_for_display] {
+                assert_eq!(
+                    read(manifest.as_bytes()),
+                    Err(ManifestError::Json(JsonProblem::PrivateMember(
+                        "$serde_json::private::RawValue".into()
+                    ))),
+                    "{name} {what}"
+                );
+            }
+        }
+    }
+    // With `usb_install` written plainly, the same manifest is fine.
+    assert!(parse(&usb(usb_base())).is_ok());
 }
 
 #[test]
