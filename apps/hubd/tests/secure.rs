@@ -12,6 +12,7 @@ use hub_protocol::pairing::PairingString;
 use hub_protocol::{DataQuality, ErrorAction, ErrorCode};
 use hubd::api::Hub;
 use hubd::config::Config;
+use hubd::secret::Role;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
@@ -139,6 +140,28 @@ async fn enrolled(r: &Running, admin: &str, name: &str) -> (String, String) {
     let grant = r.client().new_enrolment(admin, name).await.unwrap();
     let e = r.client().enrol(&grant.secret, info("simulated")).await.unwrap();
     (e.device_id, e.device_token)
+}
+
+/// A helper invited for `feed`: its token.
+async fn paired_helper(r: &Running, admin: &str, feed: &str) -> String {
+    let new = NewHelper {
+        label: "Helper".into(),
+        feeds: vec![feed.into()],
+    };
+    let invite = r.client().new_helper(admin, &new).await.unwrap();
+    let paired = r.client().helper_pair(&invite.secret).await.unwrap();
+    paired.helper_token
+}
+
+/// A plain HTTP client that trusts this hub, for requests `HubClient` wouldn't send, and the hub's
+/// base address.
+fn raw_client(r: &Running) -> (reqwest::Client, String) {
+    let raw = reqwest::Client::builder()
+        .use_preconfigured_tls(hub_client::pin::client_config(vec![r.hub.identity.spki_sha256]))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap();
+    (raw, format!("https://127.0.0.1:{}", r.port))
 }
 
 fn code(e: &ClientError) -> Option<ErrorCode> {
@@ -608,40 +631,40 @@ fn raw_value_nest(layers: usize) -> String {
     nested
 }
 
-/// These routes read the body before they check the credential, so anyone on the network reaches
-/// the parser.
+/// With no credential the body never reaches the parser; with one, the parser refuses it.
 #[tokio::test]
-async fn deeply_nested_bodies_with_no_credential_are_refused_and_the_hub_carries_on() {
+async fn deeply_nested_bodies_are_refused_and_the_hub_carries_on() {
     let dir = tempfile::tempdir().unwrap();
     let clock = FakeClock::parse(NOW);
     let r = Running::start(dir.path(), &clock).await;
-    let raw = reqwest::Client::builder()
-        .use_preconfigured_tls(hub_client::pin::client_config(vec![r.hub.identity.spki_sha256]))
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap();
-    let base = format!("https://127.0.0.1:{}", r.port);
+    let (raw, base) = raw_client(&r);
+    let admin = r.admin().await;
+    let helper = paired_helper(&r, &admin, "garden").await;
     // Each route, with what goes either side of the nested value in its body.
-    for (method, path, before, after) in [
+    for (token, method, path, before, after) in [
         (
+            &helper,
             reqwest::Method::PUT,
             "/v1/helper/feeds/garden",
             r#"{"kind":"text","data":"#,
             "}",
         ),
         (
+            &admin,
             reqwest::Method::PUT,
             "/v1/admin/pages/garden/content",
             r#"{"data":"#,
             "}",
         ),
         (
+            &admin,
             reqwest::Method::POST,
             "/v1/admin/pages",
             r#"{"title":"t","kind":"text","source":"manual","settings":{"a":"#,
             "}}",
         ),
         (
+            &admin,
             reqwest::Method::PATCH,
             "/v1/admin/pages/garden",
             r#"{"settings":{"a":"#,
@@ -653,14 +676,22 @@ async fn deeply_nested_bodies_with_no_credential_are_refused_and_the_hub_carries
             .take_while(|&n| body(n).len() <= hubd::api::MAX_ADMIN_REQUEST_BYTES)
             .last()
             .unwrap();
-        let send = |body: String| {
+        let request = |body: String| {
             raw.request(method.clone(), format!("{base}{path}"))
                 .header("content-type", "application/json")
                 .body(body)
-                .send()
         };
+        let send = |body: String| request(body).bearer_auth(token).send();
 
-        // The most layers that fit are refused by the parser.
+        // With no credential, that is the answer whatever the body.
+        for n in [layers, layers + 1] {
+            let resp = request(body(n)).send().await.unwrap();
+            assert_eq!(resp.status(), 401, "{method} {path}");
+            let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
+            assert_eq!(e.error.code, ErrorCode::Unauthorised, "{method} {path}");
+        }
+
+        // With one, the most layers that fit are refused by the parser.
         let resp = send(body(layers)).await.unwrap();
         assert_eq!(resp.status(), 400, "{method} {path}");
         let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
@@ -676,6 +707,141 @@ async fn deeply_nested_bodies_with_no_credential_are_refused_and_the_hub_carries
         let resp = raw.get(format!("{base}/v1/health")).send().await.unwrap();
         assert_eq!(resp.status(), 200, "after {method} {path}");
     }
+    r.stop().await;
+}
+
+/// JSON cut short, which no route accepts.
+const BROKEN: &str = r#"{"title": 5"#;
+
+/// Routes of each role that take a JSON body.
+fn json_routes() -> [(Role, reqwest::Method, &'static str); 4] {
+    use reqwest::Method;
+    [
+        (Role::Admin, Method::POST, "/v1/admin/pages"),
+        (Role::Helper, Method::PUT, "/v1/helper/feeds/garden"),
+        (Role::Device, Method::POST, "/v1/device/heartbeat"),
+        (Role::Device, Method::POST, "/v1/device/firmware/report"),
+    ]
+}
+
+#[tokio::test]
+async fn the_credential_is_checked_before_the_body_is_parsed() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let (raw, base) = raw_client(&r);
+    let admin = r.admin().await;
+    let helper = paired_helper(&r, &admin, "garden").await;
+    let (_, device) = enrolled(&r, &admin, "Desk").await;
+    let (gone, revoked) = enrolled(&r, &admin, "Shelf").await;
+    r.client().revoke_display(&admin, &gone).await.unwrap();
+
+    for (role, method, path) in json_routes() {
+        let (right, wrong) = match role {
+            Role::Admin => (&admin, &device),
+            Role::Helper => (&helper, &admin),
+            _ => (&device, &helper),
+        };
+        for (token, status, code) in [
+            (None, 401, ErrorCode::Unauthorised),
+            (Some("dhx_nope"), 401, ErrorCode::Unauthorised),
+            (Some(revoked.as_str()), 401, ErrorCode::TokenRevoked),
+            (Some(wrong.as_str()), 403, ErrorCode::Forbidden),
+            (Some(right.as_str()), 400, ErrorCode::BadRequest),
+        ] {
+            let mut req = raw
+                .request(method.clone(), format!("{base}{path}"))
+                .header("content-type", "application/json")
+                .body(BROKEN);
+            if let Some(token) = token {
+                req = req.bearer_auth(token);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), status, "{method} {path} {code:?}");
+            let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
+            assert_eq!(e.error.code, code, "{method} {path}");
+        }
+    }
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn failed_sign_ins_count_the_same_whatever_the_body() {
+    let good_page = serde_json::to_string(&meter("garden", Source::Manual)).unwrap();
+    for body in [good_page.as_str(), BROKEN] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::parse(NOW);
+        let r = Running::start(dir.path(), &clock).await;
+        let (raw, base) = raw_client(&r);
+        let admin = r.admin().await;
+        let send = || {
+            raw.post(format!("{base}/v1/admin/pages"))
+                .header("content-type", "application/json")
+                .body(body.to_string())
+        };
+        for n in 1..=20 {
+            let resp = send().send().await.unwrap();
+            assert_eq!(resp.status(), 401, "{n}: {body}");
+        }
+        // Now the address is blocked, even with a good credential.
+        for req in [send(), send().bearer_auth(&admin)] {
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), 429, "{body}");
+            let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
+            assert_eq!(e.error.code, ErrorCode::RateLimited);
+        }
+        r.stop().await;
+    }
+}
+
+/// Reads one error response from a raw connection.
+async fn read_error(conn: &mut (impl tokio::io::AsyncRead + Unpin)) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut got = Vec::new();
+    let mut buf = [0; 1024];
+    while !got.ends_with(b"}}") {
+        let n = conn.read(&mut buf).await.unwrap();
+        assert!(n > 0, "closed after {:?}", String::from_utf8_lossy(&got));
+        got.extend_from_slice(&buf[..n]);
+    }
+    String::from_utf8(got).unwrap()
+}
+
+#[tokio::test]
+async fn a_refused_sender_gets_its_answer_even_if_its_body_is_late_or_never_comes() {
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let config = hub_client::pin::client_config(vec![r.hub.identity.spki_sha256]);
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", r.port))
+        .await
+        .unwrap();
+    let mut conn = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect("127.0.0.1".try_into().unwrap(), tcp)
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /v1/device/heartbeat HTTP/1.1\r\nhost: hub\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\n\r\n",
+        BROKEN.len()
+    );
+
+    // A body a little behind its headers is thrown away, and the connection can be used again.
+    conn.write_all(head.as_bytes()).await.unwrap();
+    conn.flush().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    conn.write_all(BROKEN.as_bytes()).await.unwrap();
+    conn.flush().await.unwrap();
+    let resp = read_error(&mut conn).await;
+    assert!(resp.starts_with("HTTP/1.1 401 "), "{resp}");
+
+    // One that never comes doesn't hold the answer up until the request times out.
+    conn.write_all(head.as_bytes()).await.unwrap();
+    conn.flush().await.unwrap();
+    let resp = read_error(&mut conn).await;
+    assert!(resp.starts_with("HTTP/1.1 401 "), "{resp}");
+    drop(conn);
     r.stop().await;
 }
 

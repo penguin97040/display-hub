@@ -466,11 +466,10 @@ pub(super) async fn delete_package(
 pub(super) async fn put_offer(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(device): Path<String>,
-    ApiJson(req): ApiJson<FirmwareOfferRequest>,
+    body: SignedInJson<FirmwareOfferRequest>,
 ) -> Result<Json<FirmwareOfferView>, ApiError> {
-    let admin = authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (admin, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     if !is_lower_hex(&req.package_id, PACKAGE_ID_HEX_LEN) {
         return Err(ApiError::bad_request(format!(
             "A package id is {PACKAGE_ID_HEX_LEN} lower-case hex digits."
@@ -585,11 +584,10 @@ pub(super) async fn list_signers(
 pub(super) async fn put_signer(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(key_id): Path<String>,
-    ApiJson(req): ApiJson<SignerLabel>,
+    body: SignedInJson<SignerLabel>,
 ) -> Result<Json<SignerView>, ApiError> {
-    let admin = authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (admin, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     if !is_lower_hex(&key_id, KEY_ID_HEX_LEN) {
         return Err(bad_key_id());
     }
@@ -661,10 +659,9 @@ pub(super) async fn list_publishers(
 pub(super) async fn new_publisher(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    ApiJson(req): ApiJson<NewPublisher>,
+    body: SignedInJson<NewPublisher>,
 ) -> Result<(StatusCode, Json<PublisherInvite>), ApiError> {
-    let admin = authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (admin, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     let h = hub.clone();
     let invite = db(&hub, move |_| h.new_publisher_invite(&req.label, &admin)).await?;
     Ok((StatusCode::CREATED, Json(invite)))
@@ -1110,10 +1107,10 @@ pub(super) async fn device_report(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    ApiJson(report): ApiJson<FirmwareReport>,
+    body: SignedInJson<FirmwareReport>,
 ) -> Result<StatusCode, ApiError> {
     check_protocol(&headers)?;
-    let device = authenticate(&hub, &headers, peer.ip(), Role::Device).await?;
+    let (device, report) = body.open(&hub, peer.ip(), Role::Device).await?;
     let problems = report.problems();
     if !problems.is_empty() {
         return Err(ApiError::bad_request(problems.join("; ")));

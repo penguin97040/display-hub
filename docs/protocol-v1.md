@@ -262,6 +262,8 @@ Errors are JSON: `{"error": {"code": "...", "message": "..."}}`. The `message` i
 | `rate_limited`, `unavailable`, and any code you don't recognise | Keep the last good data, and retry with backoff. |
 | `unauthorised`, `forbidden`, `bad_request`, `payload_too_large`, `not_found`, `conflict` | Treat as a fault. Keep the last good data, retry with the same backoff (up to 15 minutes), and log the code. |
 
+The hub checks the token before it reads a request's body, so a request with a bad token and a bad body gets the answer for the token. (Enrolment has no token: its secret is in the body.)
+
 An error with no JSON body, such as a proxy's page, counts as `unavailable` for a 5xx status and as a fault otherwise.
 
 ## What a display does

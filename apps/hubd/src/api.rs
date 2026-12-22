@@ -1,16 +1,21 @@
 //! The hub's HTTPS API: device routes for displays, admin routes for the desktop manager.
 //!
 //! Every route except health, pairing and enrolment needs a bearer token, and each token works
-//! only for its own role. A display's identity comes from its token, never from the request.
+//! only for its own role. The token is checked before the request's body is read. A display's
+//! identity comes from its token, never from the request.
 //! The firmware routes are in [`firmware`].
 
 mod firmware;
 
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use axum::body::HttpBody;
 use axum::error_handling::HandleErrorLayer;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Path, Query, Request, State};
@@ -18,7 +23,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
+use axum::{Json, RequestExt, Router};
 use hub_core::api::*;
 use hub_core::model::{
     clean_note, clean_title, feed_rule, settings_problem, valid_feed, valid_page_id, valid_template_id,
@@ -41,6 +46,8 @@ use crate::store::{CodeUse, ContentWrite, PageUpdate, Store, StoreError, MAX_STO
 pub const CODE_LIFETIME_SECONDS: i64 = 600;
 /// The largest admin request body.
 pub const MAX_ADMIN_REQUEST_BYTES: usize = 16 * 1024;
+/// How long a refused request's body may take to arrive before the hub answers without it.
+const DISCARD_TIMEOUT: Duration = Duration::from_secs(1);
 /// Heartbeats more often than this are accepted but not recorded.
 const HEARTBEAT_MIN_INTERVAL_SECONDS: u64 = 60;
 /// How long after its first use a display may retry its enrolment code, if it never received the
@@ -376,7 +383,9 @@ async fn db_api<T: Send + 'static>(
         .map_err(|_| ApiError::unavailable("The hub hit an internal fault."))?
 }
 
-/// JSON bodies with structured errors instead of axum's plain-text ones.
+/// JSON bodies with structured errors instead of axum's plain-text ones. Read before the handler
+/// runs, so only for the pairing and enrolment routes, whose secret is in the body. A route that
+/// needs a credential takes [`SignedInJson`] instead.
 pub struct ApiJson<T>(pub T);
 
 impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
@@ -473,6 +482,54 @@ async fn authenticate(
         ));
     }
     Ok(cred.subject)
+}
+
+/// A credentialed route's JSON body, not yet read. The only way to its value is [`open`](Self::open),
+/// which checks the credential first, so a handler can't parse a body from a sender it hasn't
+/// checked.
+struct SignedInJson<T> {
+    request: Request,
+    value: PhantomData<fn() -> T>,
+}
+
+impl<S: Send + Sync, T> FromRequest<S> for SignedInJson<T> {
+    type Rejection = Infallible;
+
+    async fn from_request(request: Request, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self {
+            request,
+            value: PhantomData,
+        })
+    }
+}
+
+impl<T: DeserializeOwned> SignedInJson<T> {
+    /// Checks the bearer token for `role` as [`authenticate`] does, and only then reads and parses
+    /// the body. Returns the token's subject and the body's value.
+    async fn open(self, hub: &AppState, ip: IpAddr, role: Role) -> Result<(String, T), ApiError> {
+        let headers = self.request.headers();
+        match authenticate(hub, headers, ip, role).await {
+            Ok(subject) => {
+                let ApiJson(value) = ApiJson::from_request(self.request, &()).await?;
+                Ok((subject, value))
+            }
+            Err(refusal) => {
+                discard_body(self.request).await;
+                Err(refusal)
+            }
+        }
+    }
+}
+
+/// Reads and throws away a refused request's body, up to the route's size limit and for at most
+/// [`DISCARD_TIMEOUT`]. Answering with the body still on its way would close the connection under
+/// the sender, which could then miss the refusal.
+async fn discard_body(request: Request) {
+    let mut body = request.with_limited_body().into_body();
+    let discard = async {
+        while let Some(Ok(_)) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {}
+    };
+    let _ = tokio::time::timeout(DISCARD_TIMEOUT, discard).await;
 }
 
 /// The hub's usual time limit, for every route but a firmware upload or download.
@@ -738,10 +795,10 @@ async fn device_heartbeat(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    ApiJson(mut beat): ApiJson<Heartbeat>,
+    body: SignedInJson<Heartbeat>,
 ) -> Result<StatusCode, ApiError> {
     check_protocol(&headers)?;
-    let device = authenticate(&hub, &headers, peer.ip(), Role::Device).await?;
+    let (device, mut beat) = body.open(&hub, peer.ip(), Role::Device).await?;
     let problems = beat.problems();
     if !problems.is_empty() {
         return Err(ApiError::bad_request(problems.join("; ")));
@@ -955,10 +1012,9 @@ fn id_from(base: &str) -> String {
 async fn add_page(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    ApiJson(req): ApiJson<NewPage>,
+    body: SignedInJson<NewPage>,
 ) -> Result<(StatusCode, Json<PageView>), ApiError> {
-    authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (_, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     let title = clean_page_title(&req.title)?;
     if classify_kind(&req.kind) == KindClass::Invalid {
         return Err(ApiError::bad_request(
@@ -1025,11 +1081,10 @@ async fn add_page(
 async fn change_page(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(id): Path<String>,
-    ApiJson(req): ApiJson<PageChange>,
+    body: SignedInJson<PageChange>,
 ) -> Result<Json<PageView>, ApiError> {
-    authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (_, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     let title = req.title.as_deref().map(clean_page_title).transpose()?;
     let stale = req.stale_after_seconds.map(check_stale).transpose()?;
     // Empty settings remove them.
@@ -1068,10 +1123,9 @@ async fn remove_page(
 async fn reorder(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    ApiJson(req): ApiJson<Order>,
+    body: SignedInJson<Order>,
 ) -> Result<Json<Vec<PageView>>, ApiError> {
-    authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (_, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     let list = db(&hub, move |s| {
         s.reorder(&req.ids)?;
         s.pages()
@@ -1084,11 +1138,10 @@ async fn reorder(
 async fn set_content(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(id): Path<String>,
-    ApiJson(req): ApiJson<PageContentInput>,
+    body: SignedInJson<PageContentInput>,
 ) -> Result<Json<PageView>, ApiError> {
-    authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (_, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     let id2 = id.clone();
     let page = db(&hub, move |s| s.page(&id2))
         .await?
@@ -1181,11 +1234,10 @@ async fn display_pages(
 async fn set_display_pages(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(id): Path<String>,
-    ApiJson(req): ApiJson<DisplayPages>,
+    body: SignedInJson<DisplayPages>,
 ) -> Result<Json<DisplayPages>, ApiError> {
-    authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (_, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     // Ticks are a set: repeats are dropped before anything else.
     let mut seen = std::collections::HashSet::new();
     let ids: Vec<String> = req.ids.into_iter().filter(|id| seen.insert(id.clone())).collect();
@@ -1223,10 +1275,9 @@ const REPORT_FUTURE_SKEW_SECONDS: i64 = 300;
 async fn new_helper(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    ApiJson(req): ApiJson<NewHelper>,
+    body: SignedInJson<NewHelper>,
 ) -> Result<(StatusCode, Json<HelperInvite>), ApiError> {
-    let admin = authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (admin, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     check_feeds(&req.feeds)?;
     let h = hub.clone();
     let invite = db(&hub, move |_| h.new_helper_invite(&req.label, &req.feeds, &admin)).await?;
@@ -1297,11 +1348,10 @@ async fn helper_pair(
 async fn put_feed(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Path(feed): Path<String>,
-    ApiJson(req): ApiJson<FeedContent>,
+    body: SignedInJson<FeedContent>,
 ) -> Result<Json<FeedAccepted>, ApiError> {
-    let subject = authenticate(&hub, &headers, peer.ip(), Role::Helper).await?;
+    let (subject, req) = body.open(&hub, peer.ip(), Role::Helper).await?;
     let allowed = db(&hub, move |s| s.helper_feeds(&subject)).await?;
     if !allowed.contains(&feed) {
         return Err(not_invited());
@@ -1508,10 +1558,9 @@ async fn revoke_device(
 async fn new_enrolment(
     State(hub): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    ApiJson(req): ApiJson<NewEnrolment>,
+    body: SignedInJson<NewEnrolment>,
 ) -> Result<(StatusCode, Json<EnrolmentGrant>), ApiError> {
-    let admin = authenticate(&hub, &headers, peer.ip(), Role::Admin).await?;
+    let (admin, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     let h = hub.clone();
     let grant = db(&hub, move |_| h.new_enrolment_grant(&req.name, &admin)).await?;
     Ok((StatusCode::CREATED, Json(grant)))

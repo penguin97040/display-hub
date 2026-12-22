@@ -43,7 +43,7 @@ Schema 3 replaced version 2's `subscriptions` and `page_data` tables. The upgrad
 
 ## Admin API
 
-Everything under `/v1/admin/` needs an admin token from `hubd pair-admin`, except `pair` itself. Bodies are JSON, at most 16 KiB; errors use the same body as the device API ([protocol-v1.md](protocol-v1.md), "Errors"). The types are in `crates/hub-core/src/api.rs`, and `crates/hub-client` calls them.
+Everything under `/v1/admin/` needs an admin token from `hubd pair-admin`, except `pair` itself. Bodies are JSON, at most 16 KiB; the token is checked before the body is read, so a request with both a bad token and a bad body gets the answer for the token. Errors use the same body as the device API ([protocol-v1.md](protocol-v1.md), "Errors"). The types are in `crates/hub-core/src/api.rs`, and `crates/hub-client` calls them.
 
 | Route | Does |
 |---|---|
