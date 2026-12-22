@@ -593,6 +593,92 @@ async fn malformed_and_oversized_bodies_are_rejected() {
     r.stop().await;
 }
 
+/// A JSON value `layers` deep in serde_json's private `RawValue` key. Before 1.0.157, serde_json
+/// parsed the string under that key with a fresh depth limit, so enough layers overflowed the
+/// stack (RUSTSEC-2026-0650).
+fn raw_value_nest(layers: usize) -> String {
+    let mut nested = "1".to_string();
+    for _ in 0..layers {
+        // Just inside the usual depth limit of 128, with the inner layers escaped into a string.
+        let text = format!("{}{nested}{}", "[".repeat(126), "]".repeat(126))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
+/// These routes read the body before they check the credential, so anyone on the network reaches
+/// the parser.
+#[tokio::test]
+async fn deeply_nested_bodies_with_no_credential_are_refused_and_the_hub_carries_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let raw = reqwest::Client::builder()
+        .use_preconfigured_tls(hub_client::pin::client_config(vec![r.hub.identity.spki_sha256]))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let base = format!("https://127.0.0.1:{}", r.port);
+    // Each route, with what goes either side of the nested value in its body.
+    for (method, path, before, after) in [
+        (
+            reqwest::Method::PUT,
+            "/v1/helper/feeds/garden",
+            r#"{"kind":"text","data":"#,
+            "}",
+        ),
+        (
+            reqwest::Method::PUT,
+            "/v1/admin/pages/garden/content",
+            r#"{"data":"#,
+            "}",
+        ),
+        (
+            reqwest::Method::POST,
+            "/v1/admin/pages",
+            r#"{"title":"t","kind":"text","source":"manual","settings":{"a":"#,
+            "}}",
+        ),
+        (
+            reqwest::Method::PATCH,
+            "/v1/admin/pages/garden",
+            r#"{"settings":{"a":"#,
+            "}}",
+        ),
+    ] {
+        let body = |layers| format!("{before}{}{after}", raw_value_nest(layers));
+        let layers = (1..)
+            .take_while(|&n| body(n).len() <= hubd::api::MAX_ADMIN_REQUEST_BYTES)
+            .last()
+            .unwrap();
+        let send = |body: String| {
+            raw.request(method.clone(), format!("{base}{path}"))
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+        };
+
+        // The most layers that fit are refused by the parser.
+        let resp = send(body(layers)).await.unwrap();
+        assert_eq!(resp.status(), 400, "{method} {path}");
+        let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
+        assert_eq!(e.error.code, ErrorCode::BadRequest, "{method} {path}");
+        assert!(e.error.message.contains("RawValue"), "{}", e.error.message);
+
+        // One more is over the size cap.
+        let resp = send(body(layers + 1)).await.unwrap();
+        assert_eq!(resp.status(), 413, "{method} {path}");
+        let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
+        assert_eq!(e.error.code, ErrorCode::PayloadTooLarge, "{method} {path}");
+
+        let resp = raw.get(format!("{base}/v1/health")).send().await.unwrap();
+        assert_eq!(resp.status(), 200, "after {method} {path}");
+    }
+    r.stop().await;
+}
+
 #[tokio::test]
 async fn guessing_codes_is_rate_limited() {
     let dir = tempfile::tempdir().unwrap();
