@@ -170,6 +170,20 @@ fn files(dir: &Path) -> Vec<String> {
     out
 }
 
+/// [`files`], once there are `count` of them or two seconds have passed. On Windows, something outside
+/// the hub can show an empty, upper-cased copy of a removed upload's name for a moment
+/// (`.UPLOAD-….TMP.tmp`), just after the hub has answered.
+async fn settled_files(dir: &Path, count: usize) -> Vec<String> {
+    let started = std::time::Instant::now();
+    loop {
+        let found = files(dir);
+        if found.len() == count || started.elapsed() > std::time::Duration::from_secs(2) {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 fn audit(hub: &Hub) -> Vec<String> {
     hub.store
         .audit_events(500)
@@ -255,7 +269,10 @@ async fn uploads_are_checked_kept_once_and_refused_with_the_reason() {
         );
         assert!(e.to_string().contains(why), "{why}: {e}");
     }
-    assert_eq!(files(dir.path()), [format!("{}.dhfw", view.package_id)]);
+    assert_eq!(
+        settled_files(dir.path(), 1).await,
+        [format!("{}.dhfw", view.package_id)]
+    );
 
     // Too large is refused before the body is read.
     let huge = vec![0u8; (hub_protocol::limits::MAX_FIRMWARE_PACKAGE_BYTES + 1) as usize];
@@ -267,7 +284,7 @@ async fn uploads_are_checked_kept_once_and_refused_with_the_reason() {
         Err(e) => assert!(e.is_connection(), "{e:?}"),
         Ok(_) => panic!("accepted a package over the limit"),
     }
-    assert_eq!(files(dir.path()).len(), 1);
+    assert_eq!(settled_files(dir.path(), 1).await.len(), 1);
 
     let log = audit(&r.hub);
     assert!(log.iter().any(|l| l.starts_with("firmware_uploaded ")), "{log:?}");
@@ -284,7 +301,7 @@ async fn uploads_are_checked_kept_once_and_refused_with_the_reason() {
     c.delete_firmware(&admin, &view.package_id).await.unwrap();
     let e = c.delete_firmware(&admin, &view.package_id).await.unwrap_err();
     assert_eq!(status(&e), 404);
-    assert!(files(dir.path()).is_empty());
+    assert!(settled_files(dir.path(), 0).await.is_empty());
     assert!(audit(&r.hub).iter().any(|l| l.starts_with("firmware_deleted ")));
     r.stop().await;
 }
@@ -358,7 +375,7 @@ async fn a_fourth_package_for_a_device_type_replaces_the_lowest_version_not_on_o
         .unwrap_err();
     assert_eq!(code(&e), Some(ErrorCode::Conflict));
     assert!(e.to_string().contains("on offer"), "{e}");
-    assert_eq!(files(dir.path()).len(), 4);
+    assert_eq!(settled_files(dir.path(), 4).await.len(), 4);
     r.stop().await;
 }
 
@@ -1397,7 +1414,7 @@ async fn a_publisher_makes_room_only_with_its_own_packages_and_uploaders_hear_wh
         .unwrap_err();
     assert_eq!((status(&e), code(&e)), (409, Some(ErrorCode::Conflict)));
     assert!(e.to_string().contains("someone else uploaded"), "{e}");
-    assert_eq!(files(dir.path()).len(), 3);
+    assert_eq!(settled_files(dir.path(), 3).await.len(), 3);
     // An admin's upload still removes the lowest version, whoever uploaded it.
     let view = c
         .upload_firmware(&admin, package(&k, "1.4.0", 1).bytes)
@@ -1465,7 +1482,10 @@ async fn the_same_release_signed_again_is_the_release_already_held() {
         assert!(!created, "answered 200");
         assert_eq!(view.package_id, kept.package_id);
     }
-    assert_eq!(files(dir.path()), [format!("{}.dhfw", kept.package_id)]);
+    assert_eq!(
+        settled_files(dir.path(), 1).await,
+        [format!("{}.dhfw", kept.package_id)]
+    );
     assert_eq!(c.firmware_packages(&admin).await.unwrap().len(), 1);
     // A release signed again from scratch is the same release too.
     let resigned = build_and_sign(&k, &release("1.2.0", 1), &image(5000, "1.2.0".len() as u8 + 1)).unwrap();
@@ -1778,7 +1798,8 @@ async fn an_upload_that_sends_nothing_is_dropped_before_the_overall_limit() {
     assert!(head.starts_with("HTTP/1.1 408"), "{head}");
     // The slot is free, and nothing was kept.
     assert_eq!(r.hub.upload_slots.available_permits(), 1);
-    assert!(files(dir.path()).is_empty(), "{:?}", files(dir.path()));
+    let left = settled_files(dir.path(), 0).await;
+    assert!(left.is_empty(), "{left:?}");
     assert!(r.client().upload_firmware(&admin, built.bytes).await.unwrap().1);
     r.stop().await;
 }
