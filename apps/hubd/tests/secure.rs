@@ -618,7 +618,7 @@ async fn malformed_and_oversized_bodies_are_rejected() {
 
 /// A JSON value `layers` deep in serde_json's private `RawValue` key. Before 1.0.157, serde_json
 /// parsed the string under that key with a fresh depth limit, so enough layers overflowed the
-/// stack (RUSTSEC-2026-0650).
+/// stack (RUSTSEC-2026-0650). The hub now refuses the name itself, so the string is never parsed at all.
 fn raw_value_nest(layers: usize) -> String {
     let mut nested = "1".to_string();
     for _ in 0..layers {
@@ -631,7 +631,7 @@ fn raw_value_nest(layers: usize) -> String {
     nested
 }
 
-/// With no credential the body never reaches the parser; with one, the parser refuses it.
+/// With no credential the body never reaches the parser; with one, the private name is refused.
 #[tokio::test]
 async fn deeply_nested_bodies_are_refused_and_the_hub_carries_on() {
     let dir = tempfile::tempdir().unwrap();
@@ -691,12 +691,16 @@ async fn deeply_nested_bodies_are_refused_and_the_hub_carries_on() {
             assert_eq!(e.error.code, ErrorCode::Unauthorised, "{method} {path}");
         }
 
-        // With one, the most layers that fit are refused by the parser.
+        // With one, the most layers that fit are refused for the name.
         let resp = send(body(layers)).await.unwrap();
         assert_eq!(resp.status(), 400, "{method} {path}");
         let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
         assert_eq!(e.error.code, ErrorCode::BadRequest, "{method} {path}");
-        assert!(e.error.message.contains("RawValue"), "{}", e.error.message);
+        assert!(
+            e.error.message.contains("a member name starts with"),
+            "{}",
+            e.error.message
+        );
 
         // One more is over the size cap.
         let resp = send(body(layers + 1)).await.unwrap();
@@ -706,6 +710,128 @@ async fn deeply_nested_bodies_are_refused_and_the_hub_carries_on() {
 
         let resp = raw.get(format!("{base}/v1/health")).send().await.unwrap();
         assert_eq!(resp.status(), 200, "after {method} {path}");
+    }
+    r.stop().await;
+}
+
+/// serde_json would replace an object that starts with one of its private names by whatever JSON the
+/// member's string holds, so the hub refuses the names in page data and settings.
+#[tokio::test]
+async fn serde_jsons_private_names_are_refused_in_page_data_and_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let (raw, base) = raw_client(&r);
+    let c = r.client();
+    let admin = r.admin().await;
+    let helper = paired_helper(&r, &admin, "garden").await;
+    // A custom kind takes any object as its data.
+    let page = |id: &str, source: Source, feed: Option<&str>| NewPage {
+        title: id.into(),
+        kind: "garden-notes/1".into(),
+        source,
+        feed: feed.map(Into::into),
+        id: Some(id.into()),
+        stale_after_seconds: None,
+        template: None,
+        settings: json!({"bed": "north"}).as_object().cloned(),
+    };
+    c.add_page(&admin, &page("garden", Source::Helper, Some("garden")))
+        .await
+        .unwrap();
+    c.add_page(&admin, &page("notes", Source::Manual, None))
+        .await
+        .unwrap();
+    c.set_page_content(&admin, "notes", &content(json!({"before": true})))
+        .await
+        .unwrap();
+
+    // Each route, with what goes either side of an object in its body, and the page and member it
+    // ends up in.
+    for (token, method, path, before, after, id, member) in [
+        (
+            &helper,
+            reqwest::Method::PUT,
+            "/v1/helper/feeds/garden",
+            r#"{"kind":"garden-notes/1","data":"#,
+            "}",
+            "garden",
+            "/content/data",
+        ),
+        (
+            &admin,
+            reqwest::Method::PUT,
+            "/v1/admin/pages/notes/content",
+            r#"{"data":"#,
+            "}",
+            "notes",
+            "/content/data",
+        ),
+        (
+            &admin,
+            reqwest::Method::POST,
+            "/v1/admin/pages",
+            r#"{"id":"new","title":"New","kind":"text","source":"manual","settings":"#,
+            "}",
+            "new",
+            "/settings",
+        ),
+        (
+            &admin,
+            reqwest::Method::PATCH,
+            "/v1/admin/pages/notes",
+            r#"{"title":"Changed","settings":"#,
+            "}",
+            "notes",
+            "/settings",
+        ),
+    ] {
+        let send = |object: &str| {
+            raw.request(method.clone(), format!("{base}{path}"))
+                .header("content-type", "application/json")
+                .bearer_auth(token)
+                .body(format!("{before}{object}{after}"))
+                .send()
+        };
+        let pages = c.pages(&admin).await.unwrap();
+        // The name as the first member, a later one, and deeper.
+        let shapes = [
+            r#"{"NAME":"{\"b\":1}"}"#,
+            r#"{"a":1,"NAME":"{\"b\":1}"}"#,
+            r#"{"a":{"NAME":"{\"b\":1}"}}"#,
+            r#"{"a":[{"c":1,"NAME":"{\"b\":1}"}]}"#,
+        ];
+        for shape in shapes {
+            for name in [
+                "$serde_json::private::RawValue",
+                r"\u0024serde_json::private::RawValue",
+                "$serde_json::private::Number",
+            ] {
+                let object = shape.replace("NAME", name);
+                let resp = send(&object).await.unwrap();
+                assert_eq!(resp.status(), 400, "{method} {path} {object}");
+                let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
+                assert_eq!(e.error.code, ErrorCode::BadRequest, "{method} {path} {object}");
+                assert!(
+                    e.error.message.contains("a member name starts with"),
+                    "{}",
+                    e.error.message
+                );
+            }
+        }
+        assert_eq!(c.pages(&admin).await.unwrap(), pages, "after {method} {path}");
+
+        // The same request with an ordinary name is taken, and kept as it was sent.
+        let object = shapes[3].replace("NAME", "RawValue");
+        let resp = send(&object).await.unwrap();
+        assert!(resp.status().is_success(), "{method} {path}: {}", resp.status());
+        let pages = c.pages(&admin).await.unwrap();
+        let page = pages.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(
+            serde_json::to_value(page).unwrap().pointer(member),
+            Some(&serde_json::from_str::<Value>(&object).unwrap()),
+            "{method} {path}"
+        );
     }
     r.stop().await;
 }

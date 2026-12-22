@@ -1,6 +1,9 @@
 //! Admin API bodies, shared by the hub and its clients. Admin endpoints need an admin token.
+//!
+//! Free-form JSON in a request body is always read through [`hub_protocol::json`], which refuses
+//! serde_json's private member names.
 
-use hub_protocol::Timestamp;
+use hub_protocol::{json, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Settings, Source, StoredPage};
@@ -98,7 +101,11 @@ pub struct NewPage {
     /// The answers to the template's settings form, kept with the page for its helper to read
     /// ([`settings_problem`](crate::model::settings_problem)). Not secret: never API keys or
     /// passwords. An empty object is the same as none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::optional_object"
+    )]
     pub settings: Option<Settings>,
 }
 
@@ -114,7 +121,11 @@ pub struct PageChange {
     pub stale_after_seconds: Option<u32>,
     /// Replaces the page's settings; an empty object removes them. The template it was made from
     /// can't change.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::optional_object"
+    )]
     pub settings: Option<Settings>,
 }
 
@@ -124,7 +135,7 @@ pub struct PageChange {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PageContentInput {
     /// The page's `data`. Absent or `null` means nothing to show yet.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json::optional_value")]
     pub data: Option<serde_json::Value>,
     #[serde(default)]
     pub note: Option<String>,
@@ -252,6 +263,7 @@ pub struct FeedContent {
     /// The kind the content is in. Pages of the feed that take another kind are skipped.
     pub kind: String,
     /// The page's `data`, in the shape `kind` names.
+    #[serde(deserialize_with = "json::value")]
     pub data: serde_json::Value,
     /// When the helper collected it, by its own clock. Defaults to now; never later than the hub's
     /// clock, and refused if more than five minutes ahead of it.

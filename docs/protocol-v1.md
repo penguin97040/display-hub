@@ -183,6 +183,7 @@ Up to eight lines, each with an optional detail.
 For anything the shapes don't cover, such as `nearby-flights/1`:
 
 - `data` is any JSON **object**, with no more than 8 levels of nesting (the `data` object itself is the first level).
+- No member name in it, at any level, starts with `$serde_json::private::`. The hub refuses `data` that has one, for any kind of page, with `bad_request`.
 - The hub doesn't look inside it. What it means is agreed between whoever writes the hub-side source and whoever writes the firmware that draws it, and nobody else needs to know.
 - A display whose firmware doesn't know the kind shows the "can't show this" card (below). That is the normal, safe outcome. A new custom kind never breaks a display that doesn't know it.
 - Treat the version as a contract: change what `data` means, and you change the version.
