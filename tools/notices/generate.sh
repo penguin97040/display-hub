@@ -143,7 +143,7 @@ out += text(rust)
 out += "\n\n" + RULE + "\nThis file is made by tools/notices/generate.sh in Display Hub's source code.\n"
 
 lines = [line.rstrip() for line in out.split("\n")]
-dest.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+dest.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8", newline="\n")
 PY
 
 target=$root/THIRD-PARTY-NOTICES.txt
