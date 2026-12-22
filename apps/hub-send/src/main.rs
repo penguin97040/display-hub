@@ -191,7 +191,22 @@ fn read_data(source: &str) -> Result<serde_json::Value, String> {
     if bytes.len() as u64 > MAX_DATA_BYTES {
         return Err("the data is far too large for a page".into());
     }
-    serde_json::from_slice(&bytes).map_err(|e| format!("the data isn't valid JSON: {e}"))
+    parse_data(&bytes).map_err(|e| {
+        if e.is_data() {
+            format!("the data can't be sent: {e}")
+        } else {
+            format!("the data isn't valid JSON: {e}")
+        }
+    })
+}
+
+/// Parses the data with the checked reader, which refuses serde_json's private member names instead of
+/// letting one change what gets sent.
+fn parse_data(bytes: &[u8]) -> serde_json::Result<serde_json::Value> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let value = hub_protocol::json::value(&mut de)?;
+    de.end()?;
+    Ok(value)
 }
 
 fn page(
@@ -287,5 +302,40 @@ fn main() -> ExitCode {
             collected_at,
         } => finish(page(&p, &feed, &kind, &data, note, collected_at.as_deref())),
         Cmd::Settings { feed } => finish(settings(&p, &feed)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Result<serde_json::Value, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data.json");
+        std::fs::write(&file, text).unwrap();
+        read_data(file.to_str().unwrap())
+    }
+
+    #[test]
+    fn data_with_a_private_member_name_is_refused() {
+        for text in [
+            r#"{"$serde_json::private::RawValue":"1"}"#,
+            r#"{"a":[1,{"b":{"$serde_json::private::RawValue":"1"}}]}"#,
+        ] {
+            let e = read(text).unwrap_err();
+            assert!(e.starts_with("the data can't be sent: "), "{e}");
+            assert!(e.contains("isn't allowed"), "{e}");
+        }
+    }
+
+    #[test]
+    fn ordinary_data_is_read_unchanged() {
+        let text = r#"{"value":1.5,"rows":[{"label":"k\u0101piti","on":true,"off":null}]}"#;
+        let expected: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(read(text).unwrap(), expected);
+        for bad in ["{", "{} {}"] {
+            let e = read(bad).unwrap_err();
+            assert!(e.starts_with("the data isn't valid JSON: "), "{e}");
+        }
     }
 }
