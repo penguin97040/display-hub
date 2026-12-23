@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::{prelude::*, AnyView, App, Window};
+use hub_client::usb::UsbError;
 use hub_client::ClientError;
 use hub_core::api::{
     DisplayFirmware, DisplayView, FirmwareOfferView, FirmwarePackageView, HubIdentity, HubStatus, PageView,
@@ -19,6 +20,7 @@ use super::sample::{now, number, page, pages, words, DAY, HOUR, MINUTE};
 use crate::app::Manager;
 use crate::firmware::{
     bundle_firmware, fingerprint, Bundled, Loaded, ProgressCell, Step, OFFICIAL_BOARD, OFFICIAL_KEYS,
+    OFFICIAL_NAME,
 };
 use crate::kit;
 use crate::model::{
@@ -716,6 +718,28 @@ pub fn install_problem(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// A mistake in the maker's name, whose box went when the key was named from another computer.
+pub fn install_elsewhere(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            choose_package(m);
+            m.fw.install.ssid.set("Home");
+            m.fw.install.maker.set(OFFICIAL_NAME);
+            m.ask_install("COM5");
+            let signer = m.install_signer().expect("a signer");
+            let shelf = m.last.as_mut().and_then(|r| r.firmware.as_mut());
+            shelf.expect("the hub's firmware").signers.push(SignerView {
+                key_id: signer.key_id,
+                fingerprint: signer.fingerprint,
+                label: "Kea Displays".into(),
+                updated_at: now(),
+            });
+        },
+        cx,
+    )
+}
+
 /// A package chosen for an install, and the display's details to fill in.
 pub fn install_ready(_: &mut Window, cx: &mut App) -> AnyView {
     after(|_, _| {}, choose_package, cx)
@@ -774,6 +798,54 @@ pub fn not_sent_closed(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// The same install after its details were sent again and nothing answered, so they may have arrived.
+fn unanswered(m: &mut Model) {
+    installed_only(m);
+    m.send_usb("COM5");
+    m.finish(Err(Failure::Usb(UsbError::NoAnswer)), Instant::now());
+}
+
+pub fn maybe_sent(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, unanswered, cx)
+}
+
+/// A display has joined the hub since.
+pub fn maybe_sent_joined(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            unanswered(m);
+            m.notice = None;
+            let hub = m.last.as_mut().expect("the hub's answer");
+            hub.displays.push(display("hall", "Hall", NEW, 5, &[]).view);
+        },
+        cx,
+    )
+}
+
+pub fn maybe_sent_closing(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            unanswered(m);
+            m.escape();
+        },
+        cx,
+    )
+}
+
+pub fn maybe_sent_closed(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            unanswered(m);
+            m.escape();
+            m.confirm_yes();
+        },
+        cx,
+    )
+}
+
 fn installed_only(m: &mut Model) {
     let loaded = made_up();
     m.open_enrol();
@@ -788,6 +860,8 @@ fn installed_only(m: &mut Model) {
         port: "COM5".into(),
         keys: loaded.trusted_keys(&[]),
         include: true,
+        unsure: false,
+        known: Vec::new(),
     });
 }
 

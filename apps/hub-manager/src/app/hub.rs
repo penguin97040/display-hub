@@ -40,7 +40,6 @@ impl Manager {
 
     /// Opens "How to update the hub".
     pub fn show_update_hub(&mut self) {
-        self.copied = None;
         self.over = Some(Over::UpdateHub);
     }
 
@@ -335,16 +334,7 @@ impl Manager {
 
     /// The one-time string, and what to do with it.
     fn helper_string(&mut self, out: Div, string: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let copied = self.model.helper.copied;
-        let shown = self.one_time_string(
-            "helper-copy",
-            "Helper string",
-            string,
-            copied,
-            window,
-            cx,
-            |this| this.model.helper.copied = true,
-        );
+        let shown = self.one_time_string("helper-copy", "Helper string", string, window, cx);
         let (usage, own) = self.model.invite_programs();
         let mut how = column();
         if usage {

@@ -32,7 +32,11 @@ impl Manager {
             Some(busy) if self.model.working() => Some(busy.label()),
             _ => None,
         };
-        Some(self.dialog_now()?.working(working))
+        Some(
+            self.dialog_now()?
+                .working(working)
+                .above_buttons(|this, _, _| this.unplaced_error()),
+        )
     }
 
     fn dialog_now(&mut self) -> Option<Dialog<Self>> {
@@ -107,7 +111,7 @@ impl Manager {
         Some(
             Dialog::new("versions", format!("Install another version on {name}"))
                 .start_on("cancel")
-                .on_close(|this: &mut Self, _, _| this.over = None)
+                .on_close(|this: &mut Self, _, _| this.close_over())
                 .body(move |this, window, cx| {
                     let mut list = div().flex().flex_col();
                     for (i, choice) in choices.into_iter().enumerate() {
@@ -146,7 +150,13 @@ impl Manager {
         )
     }
 
-    /// Closes a dialog that only the window keeps.
+    /// Closes a dialog that only the window keeps, with what its Copy button said.
+    fn close_over(&mut self) {
+        self.over = None;
+        self.model.note_copied(None);
+    }
+
+    /// The button that does that.
     fn over_button(
         &mut self,
         label: &'static str,
@@ -154,7 +164,7 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         Button::secondary("cancel", label)
-            .on_click(|this: &mut Self, _, _| this.over = None)
+            .on_click(|this: &mut Self, _, _| this.close_over())
             .draw(self, window, cx)
             .into_any_element()
     }
@@ -176,7 +186,7 @@ impl Manager {
             Dialog::new("details", format!("{}'s details", d.name))
                 .width(Width::Wide)
                 .start_on("cancel")
-                .on_close(|this: &mut Self, _, _| this.over = None)
+                .on_close(|this: &mut Self, _, _| this.close_over())
                 .body(move |_, _, _| {
                     let mut facts = div().flex().flex_col();
                     match &d.device {
@@ -244,7 +254,7 @@ impl Manager {
             .unwrap_or_default();
         let dialog = Dialog::new("update-hub", "How to update the hub")
             .width(Width::Wide)
-            .on_close(|this: &mut Self, _, _| this.over = None);
+            .on_close(|this: &mut Self, _, _| this.close_over());
         let dialog = match update {
             HubUpdate::Offered => dialog
                 .start_on("update-hub-copy")
@@ -297,10 +307,7 @@ impl Manager {
                 .to_string()
         };
         let command = self.model.install_command();
-        let copied = self.copied == Some("update-hub-copy");
-        let copy = self.copy_command("update-hub-copy", command, copied, window, cx, |this| {
-            this.copied = Some("update-hub-copy");
-        });
+        let copy = self.copy_command("update-hub-copy", command, window, cx);
         column()
             .child(text::muted(how))
             .child(copy)
@@ -335,7 +342,9 @@ impl Manager {
             .start_on(field_key::<Self>(FieldId::EnrolName))
             .on_close(|this: &mut Self, _, _| this.model.escape())
             .body(move |this, window, cx| {
-                let out = column().children(this.problem_here());
+                let out = column()
+                    .children(this.problem_here())
+                    .children(this.joined_meanwhile());
                 match stage {
                     EnrolStage::Form => this.enrol_form(out, window, cx),
                     EnrolStage::Ready => this.enrol_ready(out, window, cx),
@@ -408,6 +417,29 @@ impl Manager {
                 }
                 out
             })
+    }
+
+    /// After setup details that may have reached the display just installed on: that something has joined
+    /// the hub since. Which display that is, only the person can tell.
+    fn joined_meanwhile(&self) -> Option<AnyElement> {
+        let joined = self.model.joined_meanwhile();
+        let port = self.model.pending_keys()?.port.clone();
+        let (lead, rest) = match joined.as_slice() {
+            [] => return None,
+            [one] => (
+                format!("A new display, {one}, has joined the hub since."),
+                format!("If it is the one on {port}, it is set up, and you can close this."),
+            ),
+            _ => (
+                format!(
+                    "New displays have joined the hub since: {}.",
+                    guidance::all_of(&joined)
+                ),
+                format!("If one of them is the display on {port}, it is set up, and you can close this."),
+            ),
+        };
+        let notice = Notice::new(crate::kit::Tone::Good, lead, rest);
+        Some(notice.draw("joined-meanwhile").into_any_element())
     }
 
     /// Does what Escape does.
@@ -792,8 +824,7 @@ impl Manager {
                 u.min_flash_bytes / (1024 * 1024)
             ));
         }
-        // An older hub can't keep names for keys.
-        let maker = (signer.kind == SignerKind::Unknown && self.model.hub_has_firmware()).then(|| {
+        let maker = self.model.asks_maker().then(|| {
             TextField::new(FieldId::InstallMaker, "Your name for this maker (optional)")
                 .hint("Saved on the hub, so displays and packages signed with this key show it.")
                 .error(self.wrong_with(FieldId::InstallMaker))

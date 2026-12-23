@@ -322,19 +322,24 @@ pub fn from_usb(e: &UsbError) -> Guidance {
         UsbError::FirmwareKeysLocked => "This display trusts another maker's firmware",
         _ => "The display refused the setup details",
     };
-    let mut detail = e.to_string();
+    let mut detail = sentence(&e.to_string());
     if matches!(e, UsbError::Port(_)) {
         detail.push_str(". Close any other program using the port (such as a serial monitor) and try again.");
     }
     Guidance::problem(title, detail, next)
 }
 
+/// An error's words, to stand as a sentence of their own.
+fn sentence(words: &str) -> String {
+    match words.get(..1) {
+        Some(first) => first.to_uppercase() + &words[1..],
+        None => words.to_string(),
+    }
+}
+
 /// A firmware package that failed this app's checks. Nothing was sent or written.
 pub fn from_package(detail: &str) -> Guidance {
-    let mut d = one_line(detail);
-    if let Some(first) = d.get(..1) {
-        d = first.to_uppercase() + &d[1..];
-    }
+    let d = sentence(&one_line(detail));
     Guidance::problem(
         "This firmware file failed its checks",
         format!(

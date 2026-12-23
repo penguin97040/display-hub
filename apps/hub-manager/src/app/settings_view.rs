@@ -77,7 +77,7 @@ impl Manager {
                     .small()
                     .icon(Icon::Copy)
                     .on_click(move |this: &mut Self, _, cx| {
-                        this.copy(fingerprint.clone(), cx);
+                        this.copy(None, fingerprint.clone(), cx);
                         this.model.notice = Some(Guidance::done(
                             "Copied the key fingerprint",
                             "Compare it with the one the hub shows on the Pi.",
@@ -134,7 +134,7 @@ impl Manager {
             .icon(Icon::Copy)
             .on_click(|this: &mut Self, _, cx| {
                 let text = this.model.diagnostics(VERSION, std::env::consts::OS);
-                this.copy(text, cx);
+                this.copy(None, text, cx);
                 this.model.notice = Some(Guidance::done("Copied diagnostics", NOTHING_SECRET));
             })
             .draw(self, window, cx);

@@ -145,6 +145,20 @@ pub fn helper_string(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// The string copied, and then the command beside it.
+pub fn helper_copied(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        |m| {
+            m.open_helper();
+            m.helper.invited = vec!["claude-max".into(), "pi-status".into()];
+            m.helper.string = Some(Zeroizing::new(ONE_TIME.into()));
+            m.note_copied(Some("helper-copy"));
+            m.note_copied(Some("usage-login"));
+        },
+        cx,
+    )
+}
+
 /// The shape of a one-time string, and nothing more.
 pub(super) const ONE_TIME: &str = "dh1.MADE-UP-FOR-A-PICTURE.MADE-UP-FOR-A-PICTURE.MADE-UP-FOR-A-PICTURE.\
                                    MADE-UP-FOR-A-PICTURE";

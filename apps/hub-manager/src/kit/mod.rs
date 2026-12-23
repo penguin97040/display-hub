@@ -84,6 +84,9 @@ pub trait View: Render + Sized {
     /// came from, so a view can clear a secret from there.
     fn edited(&mut self, _id: Self::Field, _pasted: Option<&str>, _cx: &mut Context<Self>) {}
 
+    /// Text was copied or cut from a field.
+    fn copied_from_field(&mut self) {}
+
     /// Enter in a field.
     fn submit(&mut self, _id: Self::Field, _window: &mut Window, _cx: &mut Context<Self>) {}
 

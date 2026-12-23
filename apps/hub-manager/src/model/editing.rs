@@ -929,7 +929,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{connected, page, refresh, with_content};
+    use super::super::tests::{connected, display, page, refresh, with_content};
     use super::*;
     use crate::model::{EnrolStage, InstallStage, PendingKeys};
     use crate::model::{Failure, Outcome};
@@ -1328,6 +1328,8 @@ mod tests {
                 port: "COM5".into(),
                 keys: loaded.trusted_keys(&[]),
                 include: true,
+                unsure: false,
+                known: Vec::new(),
             });
         };
         let install = |m: &mut Model| {
@@ -1906,7 +1908,7 @@ mod tests {
     }
 
     #[test]
-    fn changes_are_kept_for_the_same_hub_only() {
+    fn what_outlives_pairing_again_depends_on_the_hubs_key() {
         let start = || {
             let (mut m, now) = connected(two());
             m.keep_selected(now);
@@ -1916,6 +1918,14 @@ mod tests {
             m.edit.as_mut().unwrap().title.set("Another");
             lost(&mut m, now);
             m.edit_notices[0].words.next = Next::None;
+            // Ticked while something else ran, so it is still to be sent.
+            let last = m.last.as_mut().unwrap();
+            last.displays = vec![display("d1", "Desk")];
+            last.ticks.insert("d1".into(), Vec::new());
+            m.refresh().unwrap();
+            m.toggle_tick("d1", "bins");
+            assert_eq!(m.tick_changes.len(), 1);
+            m.busy = None;
             m.needs_pairing = true;
             (m, now)
         };
@@ -1935,6 +1945,9 @@ mod tests {
             m.keep_selected(now);
             assert_eq!(open(&m).title.text, "Another");
             assert!(m.has_unsaved("bins"));
+            assert!(!m.pages().is_empty());
+            // Asked of a pairing that has ended, like everything else that was under way.
+            assert!(m.tick_changes.is_empty() && m.save_due_ticks().is_none());
 
             // Another one, whose pages happen to have the same ids.
             let (mut m, now) = start();
@@ -1949,6 +1962,9 @@ mod tests {
             );
             m.keep_selected(now);
             assert!(!m.has_unsaved("bins") && m.edit_notices.is_empty());
+            assert!(m.tick_changes.is_empty() && m.save_due_ticks().is_none());
+            assert_eq!(m.pages().is_empty(), !read);
+            assert!(m.displays().is_empty());
             assert_eq!(m.edit.is_some(), read, "nor are the old hub's pages shown");
             assert!(m.edit.as_ref().is_none_or(|e| !e.is_changed()));
         }

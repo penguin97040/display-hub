@@ -14,13 +14,13 @@ use hub_protocol::{
 
 use super::{Manager, RING};
 use crate::field::{FieldId, FormSlot};
-use crate::forms::{FormError, Input, Shape, TemplateForm, HELPER_PAGE_KINDS};
+use crate::forms::{Input, Shape, TemplateForm, HELPER_PAGE_KINDS};
 use crate::kit::icon::Icon;
 use crate::kit::preview::{preview, size_at, Screen, Showing};
 use crate::kit::tokens::*;
 use crate::kit::{
     self, card, card_head, dot, field_key, heading, narrow, pill, scroll_area, text, window_padding, AddTile,
-    Button, Dialog, Menu, Notice, Segmented, TextField, Tick, Tile, Tone, Width,
+    Button, Dialog, Menu, Segmented, TextField, Tick, Tile, Tone, Width,
 };
 use crate::model::{self, FeedSteps, PageRow, Section, SetupNote, HUB_PAGE_LIMIT};
 use crate::shown::kind_label;
@@ -297,7 +297,6 @@ impl Manager {
             ),
             (false, false) => None,
         };
-        let error = e.error.clone().filter(|e| e.at.is_none());
         let saving = self.model.saving_edit();
         let menu = self.page_menu(row, at, rows.len(), window, cx);
         let about = div()
@@ -327,6 +326,10 @@ impl Manager {
             .child(about)
             .children(self.edit_fields(window, cx))
             .child(self.shown_on(&id, window, cx));
+        // The form in a dialog over it has its own.
+        let error = (!self.model.form_in_dialog())
+            .then(|| self.unplaced_error())
+            .flatten();
         let discard = Button::secondary("edit-discard", "Discard changes")
             // What was sent can't be taken back.
             .enabled(holds && !saving)
@@ -364,8 +367,7 @@ impl Manager {
                         .py(px(12.0))
                         .border_t_1()
                         .border_color(c(LINE_RULE))
-                        // Only what is about no one field.
-                        .children(error.map(|e| form_error(&e)))
+                        .children(error)
                         .children(warning.map(|words| remark("edit-warning", words)))
                         .child(
                             // The buttons keep to the right, and go below the words where both don't fit.
@@ -833,12 +835,10 @@ impl Manager {
             return dialog
                 .width(Width::Wide)
                 .body(move |this: &mut Self, window, cx| {
-                    let error = this.unplaced_error();
                     steps_body()
                         .children(this.problem_here())
                         .child(text::muted(about))
                         .children(this.form_fields(FormSlot::Add, window, cx))
-                        .children(error.map(|e| form_error(&e)))
                 })
                 .buttons(|this, window, cx| {
                     this.form_buttons(window, cx, |this, cx| {
@@ -1014,12 +1014,6 @@ impl Manager {
             .child(labelled("Kind of page", kind, ""))
             .children(custom)
             .child(feed)
-            .children(self.unplaced_error().map(|e| form_error(&e)))
-    }
-
-    /// What is wrong with New page's form, if that is about no one field.
-    fn unplaced_error(&self) -> Option<FormError> {
-        self.model.form_error().filter(|e| e.at.is_none()).cloned()
     }
 
     /// What was just done, or what went wrong, at the top of the steps after a page is added.
@@ -1033,9 +1027,7 @@ impl Manager {
         new_page("new-page-setup", "One more step")
             .width(Width::Wide)
             .body(move |this: &mut Self, window, cx| {
-                let copy = this.copy_command("setup-copy", &setup.command, setup.copied, window, cx, |this| {
-                    this.model.copy_setup()
-                });
+                let copy = this.copy_command("setup-copy", &setup.command, window, cx);
                 steps_body()
                     .children(this.said_here())
                     .child(text::body(setup.help))
@@ -1071,27 +1063,13 @@ impl Manager {
         new_page("new-page-feed", "Feed this page")
             .width(Width::Wide)
             .body(move |this: &mut Self, window, cx| {
-                let pi = this.copy_command(
-                    "feed-pi-copy",
-                    &steps.pi_command,
-                    steps.pi_copied,
-                    window,
-                    cx,
-                    |this| this.model.copy_feed_command(true),
-                );
+                let pi = this.copy_command("feed-pi-copy", &steps.pi_command, window, cx);
                 let feed = steps.feed.clone();
                 let invite = Button::secondary("feed-invite", "Connect a helper")
                     .small()
                     .on_click(move |this: &mut Self, _, _| this.model.invite_for_feed(&feed))
                     .draw(this, window, cx);
-                let send = this.copy_command(
-                    "feed-send-copy",
-                    &steps.send_command,
-                    steps.send_copied,
-                    window,
-                    cx,
-                    |this| this.model.copy_feed_command(false),
-                );
+                let send = this.copy_command("feed-send-copy", &steps.send_command, window, cx);
                 steps_body()
                     .children(this.said_here())
                     .child(text::muted(format!(
@@ -1284,15 +1262,6 @@ fn remark(id: &'static str, words: &'static str) -> impl IntoElement {
         .gap(px(8.0))
         .child(dot(Tone::Warn).mt(px(5.0)))
         .child(text::small(words).flex_1().min_w_0())
-}
-
-/// What is wrong with a form's answers as a whole.
-fn form_error(e: &FormError) -> impl IntoElement {
-    let words = &e.words;
-    // The first sentence is the heading.
-    let end = words.find(". ").map_or(words.len(), |i| i + 1);
-    let (lead, rest) = words.split_at(end);
-    Notice::new(Tone::Bad, lead.to_string(), rest.trim_start().to_string()).draw("form-error")
 }
 
 #[cfg(test)]

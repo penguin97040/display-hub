@@ -52,6 +52,7 @@ pub struct Dialog<V: View> {
     step: usize,
     start_on: Option<SharedString>,
     working: Option<SharedString>,
+    above_buttons: Option<Draw<V, Option<AnyElement>>>,
     on_close: Option<Action<V>>,
     body: Option<Draw<V, AnyElement>>,
     buttons: Option<Draw<V, Vec<AnyElement>>>,
@@ -68,6 +69,7 @@ impl<V: View> Dialog<V> {
             step: 0,
             start_on: None,
             working: None,
+            above_buttons: None,
             on_close: None,
             body: None,
             buttons: None,
@@ -102,6 +104,16 @@ impl<V: View> Dialog<V> {
         self
     }
 
+    /// Something that must be in view however far the body is scrolled, such as what is wrong with the
+    /// form as a whole. Asked for once the body is drawn.
+    pub fn above_buttons(
+        mut self,
+        draw: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.above_buttons = Some(Box::new(draw));
+        self
+    }
+
     /// What Escape does: the same as the Cancel button. Without it, Escape does nothing, for a step
     /// that mustn't be interrupted.
     pub fn on_close(mut self, on: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> Self {
@@ -132,6 +144,7 @@ impl<V: View> Dialog<V> {
 
     pub(super) fn draw(self, view: &mut V, window: &mut Window, cx: &mut Context<V>) -> Stateful<Div> {
         let content = self.body.map(|f| f(view, window, cx));
+        let above_buttons = self.above_buttons.and_then(|f| f(view, window, cx));
         let buttons = self.buttons.map_or(Vec::new(), |f| f(view, window, cx));
         let scroll_id: SharedString = format!("dialog-{}-{}", self.id, self.step).into();
         let inside = div()
@@ -185,6 +198,9 @@ impl<V: View> Dialog<V> {
                             .child(text::dialog_title(self.title)),
                     )
                     .child(scrolling)
+                    .children(
+                        above_buttons.map(|el| div().flex_none().px(px(SPACE_DIALOG)).pt(px(12.0)).child(el)),
+                    )
                     .children(self.working.map(|words| {
                         text::small(words.clone())
                             .id("dialog-working")

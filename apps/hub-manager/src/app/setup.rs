@@ -90,10 +90,8 @@ impl Manager {
                 "Every step in detail, including getting the files: docs/deploy-raspberry-pi.md.",
             )
         };
-        let (line, copied) = (self.model.install_command(), self.model.install_copied);
-        let command = self.copy_command("install-copy", line, copied, window, cx, |this| {
-            this.model.copy_install();
-        });
+        let line = self.model.install_command();
+        let command = self.copy_command("install-copy", line, window, cx);
         step_card(
             "2. Set up the hub on the Pi",
             None,
@@ -240,7 +238,7 @@ impl Manager {
                 self.model.pairing.set(t.trim());
                 self.model.typing();
                 if model::is_pairing_string(&t) {
-                    self.copy(String::new(), cx);
+                    self.copy(None, String::new(), cx);
                 }
             }
         }

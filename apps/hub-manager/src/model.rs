@@ -4,6 +4,7 @@
 //! the view hands to the worker; the worker's answer comes back through [`Model::finish`]. One
 //! operation runs at a time, so changes reach the hub in the order they were made.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -290,7 +291,10 @@ pub enum Failure {
 /// What is running, for the busy label and to know what a failure meant.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Busy {
-    Pairing,
+    Pairing {
+        /// The hub's address in the pairing string being tried.
+        address: String,
+    },
     Refreshing,
     Saving {
         done: String,
@@ -347,7 +351,7 @@ pub enum Busy {
 impl Busy {
     pub fn label(&self) -> &'static str {
         match self {
-            Busy::Pairing => "Pairing",
+            Busy::Pairing { .. } => "Pairing",
             Busy::Refreshing => "Checking the hub",
             Busy::Saving { .. } | Busy::SavingPage { .. } | Busy::Ticking { .. } | Busy::Naming { .. } => {
                 "Saving"
@@ -391,6 +395,8 @@ pub enum Confirm {
     /// Close Add a display on one whose firmware was just installed, but that has no setup details.
     StopSetup {
         name: String,
+        /// See [`PendingKeys::unsure`].
+        unsure: bool,
     },
     RemovePackage {
         id: String,
@@ -475,9 +481,9 @@ impl Confirm {
 
     pub fn question(&self) -> (String, String, &'static str) {
         match self {
-            Confirm::StopSetup { name } => (
+            Confirm::StopSetup { name, unsure } => (
                 format!("Stop setting up {name}?"),
-                not_set_up(name),
+                not_set_up(name, *unsure),
                 "Stop setting up",
             ),
             Confirm::DiscardEdit { title, .. } => (
@@ -529,8 +535,15 @@ impl Confirm {
 }
 
 /// What is true of a display whose firmware was just installed, once it is left without its setup
-/// details.
-fn not_set_up(name: &str) -> String {
+/// details, or while they may or may not have reached it.
+fn not_set_up(name: &str, unsure: bool) -> String {
+    if unsure {
+        return format!(
+            "{name}'s firmware is installed, but it may not have received its Wi-Fi and hub details. If it appears \
+             under Displays in a few minutes, it is set up and nothing more is needed. If it doesn't, you need to \
+             install its firmware over USB again, which gives it its keys again."
+        );
+    }
     format!(
         "{name}'s firmware is installed, but it has no Wi-Fi or hub details yet. To finish later, you need to install \
          its firmware over USB again, which gives it its keys again."
@@ -597,8 +610,6 @@ pub fn page_tag(p: &PageView, hub_now: Option<Timestamp>) -> String {
 pub struct SetupNote {
     pub help: String,
     pub command: String,
-    /// The command was put on the clipboard.
-    pub copied: bool,
 }
 
 /// The longest name `display-hub-helper` takes for a helper on the Pi (it becomes part of a user
@@ -619,8 +630,6 @@ pub struct FeedSteps {
     pub send_command: String,
     /// Data of the page's kind to try `send_command` with. `None` for a kind of the maker's own.
     pub example: Option<&'static str>,
-    pub pi_copied: bool,
-    pub send_copied: bool,
 }
 
 /// The Pi helper's name for a feed: the feed itself when it fits, else its start and a short hash of
@@ -663,8 +672,6 @@ impl FeedSteps {
             example: example_data(kind),
             pi_name,
             pi_command,
-            pi_copied: false,
-            send_copied: false,
         }
     }
 }
@@ -725,6 +732,9 @@ pub struct Enrol {
     pub scanned: bool,
     pub bundle: Option<Bundle>,
     pub known: Vec<String>,
+    /// The Wi-Fi details that were checked, while the hub makes the setup details they go in. The boxes
+    /// can be changed meanwhile.
+    checked_wifi: Option<Wifi>,
 }
 
 impl Default for Enrol {
@@ -742,6 +752,7 @@ impl Default for Enrol {
             scanned: false,
             bundle: None,
             known: Vec::new(),
+            checked_wifi: None,
         }
     }
 }
@@ -850,8 +861,6 @@ pub struct HelperForm {
     /// used or expired.
     pub string: Option<Zeroizing<String>>,
     pub expires_at: Option<Timestamp>,
-    /// The string was put on the clipboard.
-    pub copied: bool,
     /// The feeds the last string asked for, to say which program takes it.
     pub invited: Vec<String>,
     /// The title of the problem this form last showed, so a string made later clears that one
@@ -947,6 +956,8 @@ pub struct Model {
     ticks_lost: HashMap<String, HashSet<String>>,
     /// What is wrong with a field of a form that isn't on Pages. That form is the only one in view.
     field_error: Option<FormError>,
+    /// Whether what is wrong with the form in view has been said in the frame being drawn.
+    error_told: Cell<bool>,
     /// More to do about a pairing string that didn't work.
     pub pairing_help: Option<PairingHelp>,
     pub enrol: Enrol,
@@ -955,8 +966,8 @@ pub struct Model {
     pub guide_dismissed: bool,
     /// A change to the above that couldn't be saved yet because another operation was running.
     guide_save_pending: Option<bool>,
-    /// The install command was put on the clipboard.
-    pub install_copied: bool,
+    /// The Copy button whose text is on the clipboard, by its id: the only one that says "Copied".
+    copied: Option<&'static str>,
     /// The one line that downloads and installs the hub, which only a release build has.
     pub install_line: Option<&'static str>,
     /// Display firmware on the hub, and installing over USB.
@@ -1070,12 +1081,13 @@ impl Model {
             tick_changes: HashMap::new(),
             ticks_lost: HashMap::new(),
             field_error: None,
+            error_told: Cell::new(false),
             pairing_help: None,
             enrol: Enrol::default(),
             helper: HelperForm::blank(),
             guide_dismissed: false,
             guide_save_pending: None,
-            install_copied: false,
+            copied: None,
             install_line: pi_install::built_in(),
             fw: FirmwareUi::default(),
             pending_firmware: None,
@@ -1113,10 +1125,15 @@ impl Model {
         self.install_line.is_some()
     }
 
-    /// The text to put on the clipboard for the install step, and a note that it was copied.
-    pub fn copy_install(&mut self) -> &'static str {
-        self.install_copied = true;
-        self.install_command()
+    /// Notes what was just put on the clipboard: the text of the Copy button with this id, or something
+    /// that has none.
+    pub fn note_copied(&mut self, id: Option<&'static str>) {
+        self.copied = id;
+    }
+
+    /// Whether the text of the Copy button with this id was the last thing copied.
+    pub fn was_copied(&self, id: &str) -> bool {
+        self.copied == Some(id)
     }
 
     /// The steps left after pairing, ticked from what the hub has. `None` when it shouldn't show:
@@ -1284,7 +1301,8 @@ impl Model {
             );
         };
         self.clear_said();
-        self.start(Busy::Pairing, Op::Pair { pairing, label })
+        let address = format!("{}:{}", pairing.host, pairing.port);
+        self.start(Busy::Pairing { address }, Op::Pair { pairing, label })
     }
 
     pub fn refresh(&mut self) -> Option<Op> {
@@ -1381,6 +1399,21 @@ impl Model {
     pub fn pair_again(&mut self) {
         self.needs_pairing = true;
         self.close_dialogs();
+    }
+
+    /// Forgets what mustn't outlive a new pairing, before `hub` replaces the old one. What the old
+    /// pairing had asked for always goes: dialogs, with their strings and setup details, and ticks not
+    /// yet sent. What the hub last said, and changes to its pages, stay only if this is the same hub,
+    /// told by its key, as it may answer at a new address.
+    fn leave_old_pairing(&mut self, hub: &SavedHub) {
+        self.close_dialogs();
+        self.tick_changes.clear();
+        self.ticks_lost.clear();
+        // Nothing has been said yet about this pairing's firmware lists.
+        self.lists_told = false;
+        if self.hub.as_ref().is_none_or(|h| h.spki_sha256 != hub.spki_sha256) {
+            self.forget_pages();
+        }
     }
 
     /// Closes every dialog and question, and forgets what they held: setup details and keys made with
@@ -1484,17 +1517,6 @@ impl Model {
         )
     }
 
-    /// Notes that one of the commands for feeding the new page was copied.
-    pub fn copy_feed_command(&mut self, pi: bool) {
-        if let Some(f) = self.add.feed.as_mut() {
-            if pi {
-                f.pi_copied = true;
-            } else {
-                f.send_copied = true;
-            }
-        }
-    }
-
     /// What Escape closes: a dialog, else the innermost thing shown on the current section, else the
     /// notice. A dialog stays while something it started is running.
     pub fn escape(&mut self) {
@@ -1550,6 +1572,7 @@ impl Model {
 
     /// Closes it. The helper string goes with it: it was shown once.
     pub fn close_helper(&mut self) {
+        self.copied = None;
         self.helper = HelperForm::blank();
         self.drop_form_notice();
     }
@@ -1598,7 +1621,6 @@ impl Model {
         let setup = setup.map(|s| SetupNote {
             help: s.help,
             command: s.command,
-            copied: false,
         });
         self.start(
             Busy::Adding {
@@ -1610,15 +1632,9 @@ impl Model {
         )
     }
 
-    /// Notes that the setup command was copied (the button puts it on the clipboard).
-    pub fn copy_setup(&mut self) {
-        if let Some(s) = self.add.setup.as_mut() {
-            s.copied = true;
-        }
-    }
-
     /// Done with the setup step: back to the list of templates, for the next new page.
     pub fn finish_setup(&mut self) {
+        self.copied = None;
         self.add.setup = None;
         self.add.feed = None;
         self.add.form = None;
@@ -1629,8 +1645,11 @@ impl Model {
     pub fn form_error(&self) -> Option<&FormError> {
         let on_pages =
             self.connected() && self.section == Section::Pages && !self.enrol.open && !self.fw.install.open;
-        if self.field_error.is_some() && !on_pages {
-            return self.field_error.as_ref();
+        if !on_pages {
+            // A key's name is typed on a page one can leave, unlike a dialog.
+            let naming = (self.section, self.settings_tab) == (Section::Settings, SettingsTab::Advanced);
+            let shown = |e: &&FormError| naming || e.at != Some(FieldId::SignerLabel);
+            return self.field_error.as_ref().filter(shown);
         }
         if !self.new_page_shown() {
             return self.edit.as_ref()?.error.as_ref();
@@ -1640,6 +1659,46 @@ impl Model {
             (_, Some(f)) => f.error.as_ref(),
             _ => None,
         }
+    }
+
+    /// A frame is about to be drawn: nothing has said what is wrong with the form in view yet.
+    pub fn start_drawing(&self) {
+        self.error_told.set(false);
+    }
+
+    /// What is wrong with a field, for the field to say as it is drawn.
+    pub fn error_at(&self, id: FieldId) -> Option<String> {
+        let e = self.form_error().filter(|e| e.at == Some(id))?;
+        self.error_told.set(true);
+        Some(e.words.clone())
+    }
+
+    /// What is wrong with the form in view, if nothing drawn in this frame has said it: it is about the
+    /// form as a whole, or about a field that isn't showing. Ask once the fields are drawn, and show the
+    /// answer: a button that is refused must never seem to do nothing.
+    pub fn unplaced_error(&self) -> Option<FormError> {
+        let e = self.form_error().filter(|_| !self.error_told.get())?;
+        self.error_told.set(true);
+        Some(e.clone())
+    }
+
+    /// Whether the form in view is in a dialog, rather than on a section's own page.
+    pub fn form_in_dialog(&self) -> bool {
+        self.fw.install.open
+            || self.enrol.open
+            || self.helper.open
+            || self.fw.publisher_open
+            || self.new_page_shown()
+    }
+
+    /// Displays that joined the hub since setup details that may have reached the display just
+    /// installed on, by name. One of them may be it: the hub can't tell.
+    pub fn joined_meanwhile(&self) -> Vec<String> {
+        let Some(p) = self.pending_firmware.as_ref().filter(|p| p.unsure) else {
+            return Vec::new();
+        };
+        let new = self.displays().iter().filter(|d| !p.known.contains(&d.id));
+        new.map(|d| d.name.clone()).collect()
     }
 
     /// Clears messages about what was typed once someone types again.
@@ -2062,7 +2121,7 @@ impl Model {
         let Some(name) = clean_title(self.enrol.name.trimmed()) else {
             return self.wrong(FieldId::EnrolName, NAME_A_DISPLAY);
         };
-        match self.enrol_wifi() {
+        let wifi = match self.enrol_wifi() {
             Err(e) => return self.refuse(Refusal::Field(e)),
             Ok(None) if self.pending_firmware.is_some() => {
                 return self.wrong(
@@ -2071,10 +2130,12 @@ impl Model {
                      again.",
                 )
             }
-            Ok(_) => {}
-        }
+            Ok(wifi) => wifi,
+        };
         self.clear_said();
-        self.start(Busy::Enrolling, Op::NewEnrolment { name })
+        let op = self.start(Busy::Enrolling, Op::NewEnrolment { name })?;
+        self.enrol.checked_wifi = wifi;
+        Some(op)
     }
 
     fn enrol_wifi(&self) -> Result<Option<Wifi>, FormError> {
@@ -2095,11 +2156,23 @@ impl Model {
         }
         self.enrol.bundle = None;
         self.enrol.stage = EnrolStage::Form;
+        let (title, detail) = match self.pending_firmware.as_ref().filter(|p| p.unsure) {
+            Some(p) => (
+                "The setup details have run out",
+                format!(
+                    "{} If it doesn't, create new ones, and type your Wi-Fi details again too.",
+                    p.look_for_it()
+                ),
+            ),
+            None => (
+                "The setup details ran out before they were sent",
+                "Create new ones. Type your Wi-Fi details again too, as the app doesn't keep them.".into(),
+            ),
+        };
         self.problem(Guidance {
             tone: Tone::Problem,
-            title: "The setup details ran out before they were sent".into(),
-            detail: "Create new ones. Type your Wi-Fi details again too, as the app doesn't keep them."
-                .into(),
+            title: title.into(),
+            detail,
             next: Next::None,
         });
         true
@@ -2165,21 +2238,36 @@ impl Model {
 
     pub fn send_usb(&mut self, port: &str) -> Option<Op> {
         let bundle = self.enrol.bundle.clone()?;
-        let port = port.trim().to_string();
+        let port = self.listed_port(port);
         if port.is_empty() || self.busy.is_some() {
             return None;
         }
         // Keys from an install go only to the port it was installed through: on any other port
-        // they would make an unrelated display trust that maker, so they are dropped once the send
-        // starts.
-        if self.pending_firmware.as_ref().is_some_and(|p| p.port != port) {
-            let op = self.send_usb_without_keys(port, bundle, Some(false))?;
-            self.pending_firmware = None;
-            return Some(op);
+        // they would make an unrelated display trust that maker. They wait while details go there
+        // without them, and are dropped only once those have been sent.
+        if self
+            .pending_firmware
+            .as_ref()
+            .is_some_and(|p| !same_port(&p.port, &port))
+        {
+            return self.send_usb_without_keys(port, bundle, Some(false));
         }
         let keys = self.pending_firmware.as_ref().map(|p| p.include);
         let bundle = self.bundle_with_pending(bundle);
-        self.send_usb_without_keys(port, bundle, keys)
+        let op = self.send_usb_without_keys(port, bundle, keys)?;
+        // A display that joins after this may be this one. If an earlier send may have reached it, that
+        // counts from then.
+        if let Some(p) = self.pending_firmware.as_mut().filter(|p| !p.unsure) {
+            p.known.clone_from(&self.enrol.known);
+        }
+        Some(op)
+    }
+
+    /// The port someone chose or typed, called what the list calls it if it is there.
+    fn listed_port(&self, typed: &str) -> String {
+        let typed = typed.trim();
+        let listed = self.enrol.ports.iter().find(|p| same_port(&p.name, typed));
+        listed.map_or(typed, |p| &p.name).to_string()
     }
 
     fn send_usb_without_keys(&mut self, port: String, bundle: Bundle, keys: Option<bool>) -> Option<Op> {
@@ -2218,7 +2306,10 @@ impl Model {
     /// by installing again, so that asks first.
     pub fn close_enrol(&mut self) {
         if let Some(p) = &self.pending_firmware {
-            self.confirm = Some(Confirm::StopSetup { name: p.name.clone() });
+            self.confirm = Some(Confirm::StopSetup {
+                name: p.name.clone(),
+                unsure: p.unsure,
+            });
             return;
         }
         self.enrol = Enrol::default();
@@ -2226,14 +2317,18 @@ impl Model {
     }
 
     /// Leaves a display whose firmware was just installed without its setup details, and says so.
-    fn stop_setup(&mut self, name: &str) {
+    fn stop_setup(&mut self, name: &str, unsure: bool) {
         self.pending_firmware = None;
         self.enrol = Enrol::default();
         self.field_error = None;
         self.notice = Some(Guidance {
             tone: Tone::Problem,
-            title: format!("{name} isn't set up yet"),
-            detail: not_set_up(name),
+            title: if unsure {
+                format!("{name} may not be set up")
+            } else {
+                format!("{name} isn't set up yet")
+            },
+            detail: not_set_up(name, unsure),
             next: Next::None,
         });
     }
@@ -2244,7 +2339,7 @@ impl Model {
         let Some(p) = self.pending_firmware.take() else {
             return;
         };
-        self.stop_setup(&p.name);
+        self.stop_setup(&p.name, p.unsure);
         self.enrol.open = true;
     }
 
@@ -2412,7 +2507,7 @@ impl Model {
         }
         self.field_error = None;
         self.helper.string = None;
-        self.helper.copied = false;
+        self.copied = None;
         self.helper.invited = feeds.clone();
         self.start(
             Busy::Saving { done: String::new() },
@@ -2453,6 +2548,7 @@ impl Model {
 
     pub fn confirm_yes(&mut self) -> Option<Op> {
         let c = self.confirm.take()?;
+        self.copied = None;
         match c {
             Confirm::RemovePage { id, title } => {
                 let done = format!("Removed {title}. {}", self.next_poll_text());
@@ -2471,8 +2567,8 @@ impl Model {
                 self.start(Busy::Saving { done }, Op::RevokeHelper { id })
             }
             Confirm::Forget => self.start(Busy::Forgetting, Op::Forget),
-            Confirm::StopSetup { name } => {
-                self.stop_setup(&name);
+            Confirm::StopSetup { name, unsure } => {
+                self.stop_setup(&name, unsure);
                 None
             }
             Confirm::RemovePackage { id, title, .. } => {
@@ -2501,6 +2597,7 @@ impl Model {
     }
 
     pub fn confirm_no(&mut self) {
+        self.copied = None;
         self.confirm = None;
     }
 
@@ -2657,19 +2754,9 @@ impl Model {
         let mut unreadable = false;
         match result {
             Ok(Outcome::Paired { hub, refresh }) => {
-                // Left from before the credential stopped working: a dialog that was open, and the strings,
-                // setup details and ticks the old pairing asked for.
-                self.close_dialogs();
-                self.ticks_lost.clear();
                 self.pairing_help = None;
                 self.pairing.clear();
-                // A hub newly paired: its firmware lists haven't been told about yet.
-                self.lists_told = false;
-                // Told by its key: the same hub may answer at a new address, and its pages are the ones
-                // being edited.
-                if self.hub.as_ref().is_none_or(|h| h.spki_sha256 != hub.spki_sha256) {
-                    self.forget_pages();
-                }
+                self.leave_old_pairing(&hub);
                 self.hub = Some(hub);
                 self.needs_pairing = false;
                 self.section = Section::Displays;
@@ -2765,7 +2852,7 @@ impl Model {
             }
             Ok(Outcome::Enrolment { grant, refresh }) => {
                 unreadable = self.take_refresh_opt(refresh, now);
-                let wifi = self.enrol_wifi().ok().flatten();
+                let wifi = self.enrol.checked_wifi.take();
                 let port = self.bundle_port();
                 match hub_client::provisioning::bundle(&grant, self.bundle_hosts(), port, wifi) {
                     Ok(b) => {
@@ -2777,6 +2864,7 @@ impl Model {
                         // port it was installed through.
                         self.enrol.bundle = Some(b);
                         self.enrol.stage = EnrolStage::Ready;
+                        self.enrol.scanned = false;
                         self.enrol.known = self.displays().iter().map(|d| d.id.clone()).collect();
                     }
                     Err(e) => {
@@ -2895,18 +2983,16 @@ impl Model {
 
     fn failed(&mut self, f: Failure, busy: Option<Busy>, now: Instant) {
         let doing = match busy {
-            Some(Busy::Pairing) => Doing::Pairing,
+            Some(Busy::Pairing { .. }) => Doing::Pairing,
             Some(Busy::Uploading) => Doing::Uploading,
             Some(Busy::Offering { .. }) => Doing::Offering,
             Some(Busy::Naming { .. }) => Doing::Naming,
             _ => Doing::Other,
         };
         let quiet = self.background_refresh && busy == Some(Busy::Refreshing) && self.online != Some(false);
-        let address = match (&busy, &self.hub) {
-            (_, Some(h)) => format!("{}:{}", h.host, h.port),
-            _ => PairingString::decode(self.pairing.trimmed())
-                .map(|p| format!("{}:{}", p.host, p.port))
-                .unwrap_or_default(),
+        let address = match &busy {
+            Some(Busy::Pairing { address }) => address.clone(),
+            _ => self.address(),
         };
         let mut g = match &f {
             Failure::Client(e) if quiet && is_blip(e) && self.missed_refreshes < QUIET_MISSES => {
@@ -2946,6 +3032,13 @@ impl Model {
                 guidance::from_install(e, &port)
             }
         };
+        if let (Failure::Usb(e), Some(Busy::Sending { port, .. })) = (&f, &busy) {
+            if let Some(words) = self.doubt_details(port, e) {
+                g.detail = format!("{} {words}", g.detail);
+                // The next refresh that works would take the notice away unread.
+                g.next = Next::None;
+            }
+        }
         // Only the quiet miss above waits for a quick second try; after a refresh that failed any
         // other way, the usual wait. Another operation's failure leaves a quick try that is due.
         if busy == Some(Busy::Refreshing) {
@@ -2954,10 +3047,11 @@ impl Model {
         if matches!(busy, Some(Busy::Installing { .. })) {
             self.install_failed();
         }
+        self.enrol.checked_wifi = None;
         if g.next == Next::PairAgain && self.hub.is_some() {
             // The dialog that would have finished setting up a display goes too.
             if let Some(p) = &self.pending_firmware {
-                g.detail = format!("{} {}", g.detail, not_set_up(&p.name));
+                g.detail = format!("{} {}", g.detail, not_set_up(&p.name, p.unsure));
             }
             self.pair_again();
         }
@@ -2989,15 +3083,16 @@ impl Model {
         if let Failure::Client(e) = &f {
             // What the hub says about a field is said under it, like what this app finds itself.
             let field = match (e.code(), &busy) {
-                (Some(ErrorCode::EnrolmentExpired | ErrorCode::EnrolmentUsed), Some(Busy::Pairing)) => {
-                    Some(FieldId::Pairing)
-                }
+                (
+                    Some(ErrorCode::EnrolmentExpired | ErrorCode::EnrolmentUsed),
+                    Some(Busy::Pairing { .. }),
+                ) => Some(FieldId::Pairing),
                 (Some(ErrorCode::BadRequest), Some(Busy::Naming { .. })) if self.fw.label_edit.is_some() => {
                     Some(FieldId::SignerLabel)
                 }
                 _ => None,
             };
-            if busy == Some(Busy::Pairing) {
+            if doing == Doing::Pairing {
                 self.pairing_help = guidance::pairing_help(e, &address);
             }
             if let Some(field) = field {
@@ -3050,6 +3145,15 @@ impl Model {
             out.push(format!("Last message: {}", n.title));
         }
         out.join("\n")
+    }
+}
+
+/// Whether two port names mean the same port. Windows takes them in any case.
+fn same_port(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
     }
 }
 
@@ -3409,9 +3513,7 @@ mod tests {
         );
         let setup = m.add.setup.clone().expect("a setup step");
         assert!(setup.command.starts_with("sudo display-hub-helper add pi-status"));
-        assert!(setup.help.contains("Raspberry Pi") && !setup.copied);
-        m.copy_setup();
-        assert!(m.add.setup.as_ref().unwrap().copied);
+        assert!(setup.help.contains("Raspberry Pi"));
         m.finish_setup();
         assert!(m.add.setup.is_none() && m.add.form.is_none());
     }
@@ -3936,6 +4038,7 @@ mod tests {
         p.template = Some("usage-limits/1".into());
         p.settings = Some(settings);
         let (mut m, now) = connected(vec![p]);
+        m.section = Section::Pages;
         m.begin_edit("claude-max", now);
         let form = m.edit.as_mut().unwrap().form.as_mut().unwrap();
         let svc = form
@@ -3970,6 +4073,7 @@ mod tests {
         p.kind = "list".into();
         p.template = Some("someone-elses/3".into());
         let (mut m, now) = connected(vec![p]);
+        m.section = Section::Pages;
         m.begin_edit("x", now);
         let e = m.edit.as_mut().unwrap();
         assert!(e.form.is_none() && e.has_title_box());
@@ -3977,6 +4081,9 @@ mod tests {
         assert!(m.save_edit(now).is_none(), "over the limit is refused, not cut");
         let wrong = m.form_error().unwrap();
         assert!(wrong.words.contains("1 to 48") && wrong.at == Some(FieldId::EditTitle));
+        // It is about Pages, so no other section has it to say.
+        m.section = Section::Hub;
+        assert!(m.form_error().is_none());
     }
 
     #[test]
@@ -4433,6 +4540,18 @@ mod tests {
         m.submit_pairing().unwrap();
         assert!(m.pairing_help.is_none());
 
+        // Paired before: the address is the one just tried, whatever was saved or typed since.
+        let (mut m, now) = connected(vec![]);
+        m.needs_pairing = true;
+        m.pairing.set(&string.encode());
+        m.submit_pairing().unwrap();
+        m.pairing.clear();
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        let said = &m.notice.as_ref().unwrap().detail;
+        assert!(said.contains("pi.local:8443"), "{said}");
+        assert!(!said.contains("192.168.1.20"), "{said}");
+        assert_eq!(m.pairing_help, Some(PairingHelp::ByAddress));
+
         // Not about the string: said as before, with how to get round it.
         let m = refuse(ClientError::Timeout);
         assert!(m.notice.is_some() && m.form_error().is_none());
@@ -4588,7 +4707,7 @@ mod tests {
     }
     // ---- ticks ----
 
-    fn display(id: &str, name: &str) -> DisplayView {
+    pub(super) fn display(id: &str, name: &str) -> DisplayView {
         DisplayView {
             id: id.into(),
             name: name.into(),
@@ -5114,23 +5233,21 @@ mod tests {
     fn the_install_command_is_the_one_in_the_pi_guide() {
         let docs = include_str!("../../../docs/deploy-raspberry-pi.md");
         assert!(docs.contains(INSTALL_COMMAND) && docs.contains(NEW_PAIRING_COMMAND));
-        let mut m = Model::new(None, "PC");
-        assert!(!m.install_copied);
+        let m = Model::new(None, "PC");
         match option_env!("DISPLAY_HUB_PI_SHA256") {
             // A developer build, as every CI test run is: copy the folder over, then this command.
             None => {
                 assert!(!m.install_downloads());
-                assert_eq!(m.copy_install(), INSTALL_COMMAND);
+                assert_eq!(m.install_command(), INSTALL_COMMAND);
             }
             // Built with the release's variables: the line that fetches and checks the files.
             Some(sha256) => {
                 assert!(m.install_downloads());
-                let line = m.copy_install();
+                let line = m.install_command();
                 assert!(line.starts_with("d=$(mktemp -d) && ") && line.contains(sha256));
                 assert!(line.ends_with(INSTALL_COMMAND));
             }
         }
-        assert!(m.install_copied);
     }
 }
 
@@ -5327,10 +5444,6 @@ mod own_helper_tests {
         );
         assert_eq!(steps.send_command, "hub-send page bus-times --kind list --data -");
         assert!(steps.example.is_some());
-        m.copy_feed_command(true);
-        assert!(m.add.feed.as_ref().is_some_and(|f| f.pi_copied && !f.send_copied));
-        m.copy_feed_command(false);
-        assert!(m.add.feed.as_ref().unwrap().send_copied);
         m.finish_setup();
         assert!(m.add.feed.is_none(), "back to the list");
     }
@@ -5451,6 +5564,50 @@ mod own_helper_tests {
     }
 
     #[test]
+    fn only_what_is_on_the_clipboard_says_copied() {
+        let (mut m, _) = connected(vec![]);
+        m.section = Section::Hub;
+        let copied = |m: &Model| {
+            let ids = ["helper-copy", "usage-login", "publisher-copy", "setup-copy"];
+            ids.into_iter().filter(|id| m.was_copied(id)).collect::<Vec<_>>()
+        };
+        m.open_helper();
+        m.helper.string = Some(Zeroizing::new("dh1.x".into()));
+        m.note_copied(Some("helper-copy"));
+        assert_eq!(copied(&m), ["helper-copy"]);
+        // The command beside it: the string isn't on the clipboard any more.
+        m.note_copied(Some("usage-login"));
+        assert_eq!(copied(&m), ["usage-login"]);
+        // Something without a button of its own, such as the diagnostics.
+        m.note_copied(None);
+        assert!(copied(&m).is_empty());
+
+        // It goes with its dialog, whichever that is, and with a string made again.
+        m.note_copied(Some("helper-copy"));
+        m.escape();
+        assert!(!m.helper.open && copied(&m).is_empty());
+        m.open_publisher();
+        m.section = Section::Settings;
+        m.note_copied(Some("publisher-copy"));
+        m.fw.publisher_label.set("Kea");
+        assert!(m.create_publisher().is_some());
+        assert!(copied(&m).is_empty());
+        m.busy = None;
+        m.note_copied(Some("publisher-copy"));
+        m.escape();
+        assert!(!m.fw.publisher_open && copied(&m).is_empty());
+        m.section = Section::Pages;
+        m.add.open = true;
+        m.note_copied(Some("setup-copy"));
+        m.escape();
+        assert!(!m.add.open && copied(&m).is_empty());
+        m.forget();
+        m.note_copied(Some("setup-copy"));
+        m.escape();
+        assert!(m.confirm.is_none() && copied(&m).is_empty());
+    }
+
+    #[test]
     fn the_connect_a_helper_dialog_starts_afresh_and_takes_its_string_and_problem_with_it() {
         let (mut m, _) = connected(vec![helper_page("garden", "garden-weather", "Garden")]);
         m.section = Section::Settings;
@@ -5467,13 +5624,12 @@ mod own_helper_tests {
         );
         m.open_helper();
         m.helper.string = Some(Zeroizing::new("dh1.x".into()));
-        m.helper.copied = true;
         m.busy = Some(Busy::Saving { done: String::new() });
         m.escape();
         assert!(m.helper.open, "not while something it started is running");
         m.busy = None;
         m.escape();
-        assert!(m.helper.string.is_none() && !m.helper.copied, "shown once");
+        assert!(m.helper.string.is_none(), "shown once");
         // Not the form's: the hub still can't be reached once it has closed.
         m.open_helper();
         m.create_helper();

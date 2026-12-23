@@ -368,16 +368,7 @@ impl Manager {
                         ))
                         .child(name);
                 };
-                let copied = this.model.fw.publisher_copied;
-                let shown = this.one_time_string(
-                    "publisher-copy",
-                    "Publisher string",
-                    &s,
-                    copied,
-                    window,
-                    cx,
-                    |this| this.model.fw.publisher_copied = true,
-                );
+                let shown = this.one_time_string("publisher-copy", "Publisher string", &s, window, cx);
                 out.child(text::muted(
                     "It works once, within 10 minutes. It isn't shown again after you close this.",
                 ))

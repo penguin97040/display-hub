@@ -171,6 +171,38 @@ pub struct PendingKeys {
     pub keys: Vec<Signer>,
     /// The owner hasn't chosen to leave them out.
     pub include: bool,
+    /// Setup details were sent to the display, and it may have taken them though no answer said so.
+    pub unsure: bool,
+    /// The displays there were when those were sent.
+    pub known: Vec<String>,
+}
+
+impl PendingKeys {
+    /// What to look for once the display may have its setup details.
+    pub fn look_for_it(&self) -> String {
+        format!(
+            "The details may have reached {} all the same: if it appears under Displays in a few minutes, it is set \
+             up and nothing more is needed.",
+            self.name
+        )
+    }
+}
+
+/// Whether setup details may have reached the display although sending them ended like this. The other
+/// ways are its own refusals, or come before anything is sent.
+fn may_have_arrived(e: &UsbError) -> bool {
+    match e {
+        UsbError::Port(_)
+        | UsbError::NoAnswer
+        | UsbError::Stopped
+        | UsbError::Unexpected
+        | UsbError::AlreadyProvisioned => true,
+        UsbError::Incompatible(_)
+        | UsbError::InvalidBundle(_)
+        | UsbError::StorageFailed(_)
+        | UsbError::FirmwareKeysLocked
+        | UsbError::Refused(_) => false,
+    }
 }
 
 /// The owner's name for a key, being edited.
@@ -188,8 +220,6 @@ pub struct FirmwareUi {
     /// The "Add a publisher" dialog is showing.
     pub publisher_open: bool,
     pub publisher_label: Field,
-    /// The publisher string was put on the clipboard.
-    pub publisher_copied: bool,
     /// The `dh1.` string for `hub-firmware login`. A secret until used or expired.
     pub publisher_string: Option<Zeroizing<String>>,
     pub publisher_expires: Option<Timestamp>,
@@ -203,7 +233,6 @@ impl Default for FirmwareUi {
             label_edit: None,
             publisher_open: false,
             publisher_label: Field::new(48),
-            publisher_copied: false,
             publisher_string: None,
             publisher_expires: None,
         }
@@ -714,6 +743,7 @@ impl Model {
 
     /// Closes "Add a publisher". The string goes with it: it was shown once.
     pub fn close_publisher(&mut self) {
+        self.copied = None;
         self.fw.publisher_open = false;
         self.fw.publisher_string = None;
         self.drop_form_notice();
@@ -727,7 +757,7 @@ impl Model {
             );
         };
         self.fw.publisher_string = None;
-        self.fw.publisher_copied = false;
+        self.copied = None;
         self.clear_said();
         self.start(Busy::Saving { done: String::new() }, Op::NewPublisher { label })
     }
@@ -821,6 +851,7 @@ impl Model {
         let i = &mut self.fw.install;
         i.open = true;
         i.loaded = Some(loaded);
+        i.maker.clear();
         i.stage = InstallStage::Ready;
         self.section = super::Section::Displays;
     }
@@ -839,8 +870,19 @@ impl Model {
         if self.fw.install.stage == InstallStage::Ready {
             self.field_error = None;
             self.fw.install.loaded = None;
+            // It was for that package's maker.
+            self.fw.install.maker.clear();
             self.fw.install.stage = InstallStage::Choose;
         }
+    }
+
+    /// Whether to ask for a name for the maker of the package chosen: only for a key nothing names yet,
+    /// and an older hub can't keep names for keys. Whatever is typed counts only while this holds.
+    pub fn asks_maker(&self) -> bool {
+        self.hub_has_firmware()
+            && self
+                .install_signer()
+                .is_some_and(|s| s.kind == SignerKind::Unknown)
     }
 
     /// The signer of the package chosen for installing.
@@ -854,7 +896,7 @@ impl Model {
 
     /// "Erase and install" on a port: checks the details, then asks, showing the fingerprint again.
     pub fn ask_install(&mut self, port: &str) -> Option<Op> {
-        let port = port.trim().to_string();
+        let port = self.listed_port(port);
         let loaded = self.fw.install.loaded.clone()?;
         if port.is_empty() {
             return None;
@@ -947,13 +989,7 @@ impl Model {
                  again.",
             )
         })?;
-        // An older hub can't keep names for keys, so the field isn't shown and anything in it is
-        // ignored.
-        let typed = if self.hub_has_firmware() {
-            i.maker.trimmed()
-        } else {
-            ""
-        };
+        let typed = if self.asks_maker() { i.maker.trimmed() } else { "" };
         let maker = if typed.is_empty() {
             None
         } else {
@@ -1042,6 +1078,8 @@ impl Model {
             port: port.clone(),
             keys: l.trusted_keys(&labels),
             include: true,
+            unsure: false,
+            known: known.clone(),
         });
         let title = self
             .fw
@@ -1089,11 +1127,21 @@ impl Model {
                 self.pending_firmware = pending;
                 self.fw.install = InstallFlow::default();
                 let why = crate::guidance::from_usb(&error);
+                let (title, again) = match self.doubt_details(&port, &error) {
+                    Some(words) => (
+                        "The firmware is installed, but the display may not have received its setup details",
+                        format!("{words} If it doesn't, send them to {port} again below"),
+                    ),
+                    None => (
+                        "The firmware is installed, but the setup details weren't sent",
+                        format!("Send them to {port} again below"),
+                    ),
+                };
                 self.notice = Some(Guidance {
                     tone: Tone::Problem,
-                    title: "The firmware is installed, but the setup details weren't sent".into(),
+                    title: title.into(),
                     detail: format!(
-                        "{}: {} Send them to {port} again below: the app adds the firmware's keys.{unsaved}",
+                        "{}. {} {again}: the app adds the firmware's keys.{unsaved}",
                         why.title, why.detail
                     ),
                     next: Next::None,
@@ -1166,6 +1214,18 @@ impl Model {
         b
     }
 
+    /// After setup details sent to `port` failed like this: what to look for, if that is the port just
+    /// installed on and they may have reached the display. Once they may have, a later refusal doesn't
+    /// settle it: another board may be on that port by then.
+    pub(super) fn doubt_details(&mut self, port: &str, e: &UsbError) -> Option<String> {
+        let p = self
+            .pending_firmware
+            .as_mut()
+            .filter(|p| super::same_port(&p.port, port))?;
+        p.unsure |= may_have_arrived(e);
+        p.unsure.then(|| p.look_for_it())
+    }
+
     /// Keys waiting from an install, for the Add a display form to show.
     pub fn pending_keys(&self) -> Option<&PendingKeys> {
         self.pending_firmware.as_ref()
@@ -1231,7 +1291,7 @@ mod tests {
     use super::*;
     use crate::firmware::tests::usb_package;
     use crate::firmware::{BoardError, InstallError, Phase, Step};
-    use crate::model::{Failure, Outcome, Section};
+    use crate::model::{Failure, Outcome, Section, SettingsTab};
     use hub_core::api::{DisplayFirmware as HubFirmware, DisplayView, FirmwareOfferView};
     use hub_protocol::device::DeviceInfo;
     use hub_protocol::firmware::FirmwareInfo;
@@ -1656,6 +1716,7 @@ mod tests {
     #[test]
     fn a_name_claiming_to_be_official_is_refused_before_anything_is_sent() {
         let (mut m, _) = with_firmware();
+        (m.section, m.settings_tab) = (Section::Settings, SettingsTab::Advanced);
         m.begin_label(&"k".repeat(64));
         for bad in [
             "Official Display Hub firmware",
@@ -2446,7 +2507,23 @@ mod tests {
         m.enrol.ssid.set("Home");
         let op = m.create_setup();
         assert!(matches!(op, Some(Op::NewEnrolment { .. })), "{:?}", m.notice);
-        let grant = hub_core::api::EnrolmentGrant {
+        m.finish(
+            Ok(Outcome::Enrolment {
+                grant: grant(),
+                refresh: None,
+            }),
+            now,
+        );
+        assert_eq!(m.enrol.stage, EnrolStage::Ready, "{:?}", m.notice);
+        match m.send_usb("COM5") {
+            Some(Op::SendUsb { bundle, .. }) => assert_eq!(bundle.firmware, Some(fw)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What the hub answers when it is asked for setup details.
+    fn grant() -> hub_core::api::EnrolmentGrant {
+        hub_core::api::EnrolmentGrant {
             secret: "s".repeat(22),
             expires_at: ts("2026-11-10T20:10:00Z"),
             identity: hub_core::api::HubIdentity {
@@ -2461,12 +2538,6 @@ mod tests {
                 spki_sha256: "ab".repeat(32),
                 server_name: hub_protocol::provisioning::HUB_SERVER_NAME.into(),
             },
-        };
-        m.finish(Ok(Outcome::Enrolment { grant, refresh: None }), now);
-        assert_eq!(m.enrol.stage, EnrolStage::Ready, "{:?}", m.notice);
-        match m.send_usb("COM5") {
-            Some(Op::SendUsb { bundle, .. }) => assert_eq!(bundle.firmware, Some(fw)),
-            other => panic!("{other:?}"),
         }
     }
 
@@ -2496,7 +2567,7 @@ mod tests {
 
     #[test]
     fn waiting_keys_go_only_to_the_port_just_flashed_and_can_be_left_out() {
-        // Another port: sent without the keys, which are dropped.
+        // Another port: sent without the keys, which are dropped once it has worked.
         let (mut m, _) = keys_waiting();
         let p = m.pending_keys().unwrap();
         assert!(p.include);
@@ -2505,8 +2576,9 @@ mod tests {
             Some(Op::SendUsb { bundle, .. }) => assert!(bundle.firmware.is_none()),
             other => panic!("{other:?}"),
         }
-        assert!(m.pending_keys().is_none());
+        assert!(m.pending_keys().is_some(), "until it is known to have arrived");
         m.finish(Ok(Outcome::Sent(usb_display())), Instant::now());
+        assert!(m.pending_keys().is_none());
         assert!(
             m.notice
                 .as_ref()
@@ -2725,6 +2797,7 @@ mod tests {
         m.close_publisher();
 
         // A name the app refuses, then one the hub does: the form stays for another try.
+        m.settings_tab = SettingsTab::Advanced;
         m.begin_label("k");
         m.fw.label_edit
             .as_mut()
@@ -2733,6 +2806,9 @@ mod tests {
             .set(firmware::OFFICIAL_NAME);
         assert!(m.save_label().is_none());
         assert_eq!(at(&m), Some(FieldId::SignerLabel));
+        m.section = Section::Hub;
+        assert_eq!(at(&m), None, "that form is on Settings");
+        m.section = Section::Settings;
         m.fw.label_edit.as_mut().unwrap().field.set("Kea");
         m.save_label().unwrap();
         assert_eq!(at(&m), None);
@@ -2829,5 +2905,403 @@ mod tests {
         assert!(n
             .detail
             .starts_with("The package ended early. Nothing was sent or written."));
+    }
+
+    fn port(name: &str) -> crate::model::PortInfo {
+        crate::model::PortInfo {
+            name: name.into(),
+            description: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_makers_name_counts_only_for_the_unknown_maker_it_was_typed_for() {
+        let (mut m, now) = with_firmware();
+        ready_to_install(&mut m, false);
+        m.fw.install.ssid.set("Home");
+        m.fw.install.maker.set(firmware::OFFICIAL_NAME);
+        m.ask_install("COM5");
+        assert!(m.confirm.is_none());
+        assert_eq!(m.form_error().unwrap().at, Some(FieldId::InstallMaker));
+
+        // Another package: the name goes with the one it was for.
+        m.choose_again();
+        assert!(m.fw.install.maker.text.is_empty());
+        ready_to_install(&mut m, false);
+        m.ask_install("COM5");
+        assert!(
+            matches!(m.confirm, Some(Confirm::Install { .. })),
+            "{:?}",
+            m.form_error()
+        );
+
+        // Its key is named meanwhile, from another computer, so nothing asks for a name any more.
+        m.confirm_no();
+        m.fw.install.maker.set(firmware::OFFICIAL_NAME);
+        let signer = m.install_signer().unwrap();
+        let mut r = m.last.clone().unwrap();
+        r.firmware.as_mut().unwrap().signers.push(SignerView {
+            key_id: signer.key_id,
+            fingerprint: signer.fingerprint,
+            label: "Tui Displays".into(),
+            updated_at: ts("2026-11-10T19:00:00Z"),
+        });
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(matches!(
+            m.install_signer().unwrap().kind,
+            SignerKind::Labelled(_)
+        ));
+        m.ask_install("COM5");
+        assert!(
+            matches!(m.confirm, Some(Confirm::Install { .. })),
+            "{:?}",
+            m.form_error()
+        );
+    }
+
+    #[test]
+    fn a_mistake_at_a_field_that_isnt_drawn_is_still_told() {
+        let (mut m, _) = with_firmware();
+        ready_to_install(&mut m, false);
+        m.fw.install.ssid.set("Home");
+        m.fw.install.maker.set(firmware::OFFICIAL_NAME);
+        m.ask_install("COM5");
+        // Drawn with its field: told there, and nowhere else.
+        m.start_drawing();
+        assert!(m.error_at(FieldId::InstallName).is_none());
+        assert!(m.error_at(FieldId::InstallMaker).is_some());
+        assert!(m.unplaced_error().is_none());
+        // Drawn without it: told as the whole form's, once.
+        m.start_drawing();
+        assert!(m.error_at(FieldId::InstallName).is_none());
+        let told = m.unplaced_error().expect("told somewhere");
+        assert_eq!(told.at, Some(FieldId::InstallMaker));
+        assert!(m.unplaced_error().is_none(), "once");
+    }
+
+    /// Every way a send can fail.
+    fn usb_errors() -> Vec<UsbError> {
+        vec![
+            UsbError::Port("gone".into()),
+            UsbError::NoAnswer,
+            UsbError::Unexpected,
+            UsbError::Incompatible(9),
+            UsbError::AlreadyProvisioned,
+            UsbError::InvalidBundle("x".into()),
+            UsbError::StorageFailed("x".into()),
+            UsbError::FirmwareKeysLocked,
+            UsbError::Refused("x".into()),
+            UsbError::Stopped,
+        ]
+    }
+
+    #[test]
+    fn a_failed_send_to_another_port_changes_nothing_about_the_display_installed_on() {
+        for e in usb_errors() {
+            let (mut m, now) = keys_waiting();
+            let before = m.pending_keys().unwrap().clone();
+            m.send_usb("COM3").unwrap();
+            assert_eq!(m.pending_keys(), Some(&before), "while it is sent");
+            m.finish(Err(Failure::Usb(e)), now);
+            assert_eq!(m.pending_keys(), Some(&before));
+            // The keys still go to the display they are for.
+            assert!(
+                matches!(m.send_usb("COM5"), Some(Op::SendUsb { bundle, .. }) if bundle.firmware.is_some())
+            );
+            m.finish(Err(Failure::Usb(UsbError::StorageFailed("x".into()))), now);
+            // Closing still asks, and new details still need a network.
+            m.escape();
+            let (_, detail, _) = m.confirm.as_ref().expect("it asks").question();
+            assert!(detail.contains("no Wi-Fi or hub details"), "{detail}");
+            m.escape();
+            m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
+            assert!(m.expire_setup(now));
+            assert!(m.create_setup().is_none());
+            assert_eq!(m.form_error().unwrap().at, Some(FieldId::Ssid));
+        }
+    }
+
+    #[test]
+    fn a_send_to_another_port_never_carries_keys_whatever_happened_before() {
+        // Everything that can happen between the install and the send, in every order of three.
+        type Step = fn(&mut Model, Instant);
+        let steps: [Step; 9] = [
+            |m, now| {
+                m.send_usb("COM5");
+                m.finish(Err(Failure::Usb(UsbError::NoAnswer)), now);
+            },
+            |m, now| {
+                m.send_usb("COM3");
+                m.finish(Err(Failure::Usb(UsbError::NoAnswer)), now);
+            },
+            |m, now| {
+                m.send_usb("COM5");
+                m.finish(Err(Failure::Usb(UsbError::AlreadyProvisioned)), now);
+            },
+            |m, now| {
+                m.send_usb("COM3");
+                m.finish(Ok(Outcome::Sent(usb_display())), now);
+                m.enrol.stage = EnrolStage::Ready;
+            },
+            |m, _| m.include_pending_keys(false),
+            |m, _| m.include_pending_keys(true),
+            |m, now| {
+                m.save_bundle(PathBuf::from("setup.json"));
+                m.finish(Err(Failure::File("full".into())), now);
+            },
+            |m, now| {
+                m.busy = None;
+                m.list_ports();
+                m.finish(Ok(Outcome::Ports(vec![port("COM3"), port("COM5")])), now);
+            },
+            |m, now| {
+                if let Some(b) = m.enrol.bundle.as_mut() {
+                    b.enrolment.expires_at = ts("2020-01-01T00:00:00Z");
+                }
+                m.expire_setup(now);
+                m.enrol.ssid.set("Home");
+                m.create_setup();
+                m.finish(
+                    Ok(Outcome::Enrolment {
+                        grant: grant(),
+                        refresh: None,
+                    }),
+                    now,
+                );
+            },
+        ];
+        for a in steps {
+            for b in steps {
+                for c in steps {
+                    let (mut m, now) = keys_waiting();
+                    for step in [a, b, c] {
+                        step(&mut m, now);
+                    }
+                    for other in ["COM3", "com3", " COM55 ", "COM", "/dev/ttyACM0"] {
+                        match m.send_usb(other) {
+                            Some(Op::SendUsb { bundle, .. }) => assert!(bundle.firmware.is_none()),
+                            other => panic!("{other:?}"),
+                        }
+                        m.finish(Err(Failure::Usb(UsbError::NoAnswer)), now);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_windows_takes_a_ports_name_in_any_case() {
+        use crate::model::same_port;
+        assert_eq!(same_port("com5", "COM5"), cfg!(windows));
+        assert!(same_port("/dev/ttyACM0", "/dev/ttyACM0") && !same_port("COM5", "COM55"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_ports_name_is_the_same_in_any_case_on_windows() {
+        // Installed on a port typed in small letters, and listed in capitals.
+        let (mut m, _) = keys_waiting();
+        m.pending_firmware.as_mut().unwrap().port = "com5".into();
+        assert!(matches!(m.send_usb("COM5"), Some(Op::SendUsb { bundle, .. }) if bundle.firmware.is_some()));
+        assert!(matches!(&m.busy, Some(Busy::Sending { keys: Some(true), .. })));
+
+        // Typed for a port in the list: called what the list calls it.
+        let (mut m, _) = keys_waiting();
+        m.enrol.ports = vec![port("COM5")];
+        assert!(matches!(m.send_usb(" com5 "), Some(Op::SendUsb { port, .. }) if port == "COM5"));
+
+        let (mut m, _) = connected(vec![]);
+        ready_to_install(&mut m, false);
+        m.fw.install.ssid.set("Home");
+        m.enrol.ports = vec![port("COM3"), port("COM5")];
+        m.ask_install("com5");
+        assert!(matches!(&m.confirm, Some(Confirm::Install { port, .. }) if port == "COM5"));
+        assert!(matches!(m.confirm_yes(), Some(Op::Install(job)) if job.port == "COM5"));
+    }
+
+    /// A refresh with these displays, by id and name.
+    fn with_displays(m: &Model, displays: &[(&str, &str)]) -> Refresh {
+        let mut r = m.last.clone().unwrap();
+        r.displays = displays
+            .iter()
+            .map(|(id, name)| {
+                let mut d = display(id, vec![], "1.0.0", None);
+                d.name = (*name).into();
+                d
+            })
+            .collect();
+        r
+    }
+
+    #[test]
+    fn a_display_that_may_have_its_details_isnt_said_to_have_none() {
+        for e in usb_errors() {
+            let unsure = matches!(
+                e,
+                UsbError::Port(_)
+                    | UsbError::NoAnswer
+                    | UsbError::Stopped
+                    | UsbError::Unexpected
+                    | UsbError::AlreadyProvisioned
+            );
+            let words = format!("{e:?}");
+            let (mut m, now) = keys_waiting();
+            m.send_usb("COM5").unwrap();
+            m.finish(Err(Failure::Usb(e)), now);
+            let said = m.notice.clone().unwrap().detail;
+            assert_eq!(said.contains("appears under Displays"), unsure, "{words}: {said}");
+            // Neither what it asks before closing, nor what closing leaves, claims to know.
+            m.escape();
+            let (_, detail, _) = m.confirm.as_ref().unwrap().question();
+            m.confirm_yes();
+            let left = m.notice.clone().unwrap();
+            assert_eq!(detail, left.detail);
+            assert_eq!(
+                detail.contains("no Wi-Fi or hub details"),
+                !unsure,
+                "{words}: {detail}"
+            );
+            assert_eq!(
+                detail.contains("may not have received"),
+                unsure,
+                "{words}: {detail}"
+            );
+            assert_eq!(
+                detail.contains("appears under Displays"),
+                unsure,
+                "{words}: {detail}"
+            );
+            assert_eq!(
+                left.title.contains("isn't set up"),
+                !unsure,
+                "{words}: {}",
+                left.title
+            );
+        }
+
+        // Nor when the details run out.
+        let (mut m, now) = keys_waiting();
+        m.send_usb("COM5").unwrap();
+        m.finish(Err(Failure::Usb(UsbError::Stopped)), now);
+        m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
+        assert!(m.expire_setup(now));
+        let n = m.notice.as_ref().unwrap();
+        assert!(!n.title.contains("before they were sent") && n.detail.contains("appears under Displays"));
+
+        // Once in doubt, a later refusal doesn't settle it: another board may be on that port by then.
+        let (mut m, now) = keys_waiting();
+        for e in [UsbError::NoAnswer, UsbError::StorageFailed("x".into())] {
+            m.send_usb("COM5").unwrap();
+            m.finish(Err(Failure::Usb(e)), now);
+        }
+        m.set_up_another();
+        assert!(m
+            .notice
+            .as_ref()
+            .unwrap()
+            .detail
+            .contains("may not have received"));
+    }
+
+    #[test]
+    fn an_install_whose_details_got_no_answer_says_what_to_look_for() {
+        let (mut m, now) = connected(vec![]);
+        running(&mut m);
+        let (waiting, _) = keys_waiting();
+        m.finish(
+            Ok(Outcome::Installed {
+                after: AfterFlash::Usb {
+                    error: UsbError::NoAnswer,
+                    bundle: Box::new(waiting.enrol.bundle.clone().unwrap()),
+                },
+                refresh: None,
+                label: MakerName::Done,
+            }),
+            now,
+        );
+        let n = m.notice.clone().unwrap();
+        assert!(!n.title.contains("weren't sent"), "{}", n.title);
+        assert!(n.detail.contains("appears under Displays"), "{}", n.detail);
+        assert!(m.joined_meanwhile().is_empty());
+
+        // One joins: said, by its name on the hub, and not taken for the one being set up.
+        let r = with_displays(&m, &[("new", "Hall")]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert_eq!(m.joined_meanwhile(), ["Hall"]);
+        assert!(m.enrol.stage == EnrolStage::Ready && m.pending_keys().is_some());
+        // Still said after another try.
+        m.send_usb("COM5").unwrap();
+        m.finish(Err(Failure::Usb(UsbError::AlreadyProvisioned)), now);
+        assert_eq!(m.joined_meanwhile(), ["Hall"]);
+
+        // Not when the display is known to have nothing.
+        let (mut m, now) = keys_waiting();
+        let r = with_displays(&m, &[("new", "Hall")]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(m.joined_meanwhile().is_empty());
+        // Nor one that was there before the send that went unanswered.
+        m.send_usb("COM5").unwrap();
+        m.finish(Err(Failure::Usb(UsbError::Stopped)), now);
+        assert!(m.joined_meanwhile().is_empty());
+    }
+
+    #[test]
+    fn setup_details_have_the_network_that_was_checked() {
+        let (mut m, now) = keys_waiting();
+        m.enrol.stage = EnrolStage::Form;
+        m.enrol.bundle = None;
+        m.enrol.ssid.set("Home");
+        m.enrol.password.set("long enough");
+        m.create_setup().unwrap();
+        // Changed while the hub makes them.
+        m.enrol.ssid.clear();
+        m.enrol.password.set("other");
+        m.finish(
+            Ok(Outcome::Enrolment {
+                grant: grant(),
+                refresh: None,
+            }),
+            now,
+        );
+        let wifi = m.enrol.bundle.as_ref().unwrap().wifi.as_ref().expect("a network");
+        assert!(wifi.ssid == "Home" && wifi.password == "long enough");
+        assert!(m.enrol.password.text.is_empty());
+
+        // Nor does a try that failed leave its network for the next one.
+        let (mut m, now) = connected(vec![]);
+        m.open_enrol();
+        m.enrol.ssid.set("Home");
+        m.create_setup().unwrap();
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        m.enrol.ssid.clear();
+        m.create_setup().unwrap();
+        m.finish(
+            Ok(Outcome::Enrolment {
+                grant: grant(),
+                refresh: None,
+            }),
+            now,
+        );
+        assert!(m.enrol.bundle.as_ref().unwrap().wifi.is_none());
+    }
+
+    #[test]
+    fn new_setup_details_look_for_the_ports_again() {
+        let (mut m, now) = keys_waiting();
+        assert!(matches!(m.first_scan(), Some(Op::ListPorts)));
+        m.finish(Ok(Outcome::Ports(vec![port("COM5")])), now);
+        m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
+        assert!(m.expire_setup(now));
+        m.enrol.ssid.set("Home");
+        m.create_setup().unwrap();
+        assert!(m.first_scan().is_none(), "not before they are made");
+        m.finish(
+            Ok(Outcome::Enrolment {
+                grant: grant(),
+                refresh: None,
+            }),
+            now,
+        );
+        assert!(matches!(m.first_scan(), Some(Op::ListPorts)));
     }
 }

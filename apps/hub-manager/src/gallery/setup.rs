@@ -50,7 +50,9 @@ fn refused(code: ErrorCode, cx: &mut App) -> AnyView {
 fn failed(error: ClientError, cx: &mut App) -> AnyView {
     pair_again(
         |m| {
-            m.busy = Some(Busy::Pairing);
+            m.busy = Some(Busy::Pairing {
+                address: "raspberrypi.local:8443".into(),
+            });
             m.finish(Err(Failure::Client(error)), Instant::now());
         },
         cx,
@@ -128,5 +130,12 @@ pub fn used(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub fn pairing(_: &mut Window, cx: &mut App) -> AnyView {
-    pair_again(|m| m.busy = Some(Busy::Pairing), cx)
+    pair_again(
+        |m| {
+            m.busy = Some(Busy::Pairing {
+                address: "raspberrypi.local:8443".into(),
+            })
+        },
+        cx,
+    )
 }

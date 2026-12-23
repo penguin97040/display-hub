@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, ClipboardItem, Context, Div, KeyDownEvent, SharedString, Stateful,
+    Window,
+};
 
 use crate::field::{Field, FieldId, FormSlot};
 use crate::guidance::{Guidance, Next, Tone};
@@ -58,8 +61,6 @@ pub struct Manager {
     over: Option<Over>,
     /// Whose key details are showing in Settings: a key's id, or `settings_view::HUB_KEY`.
     key_details: Option<String>,
-    /// The command last put on the clipboard with [`Manager::command`], by its control's id.
-    copied: Option<&'static str>,
     /// The field last scrolled to because something is wrong with it.
     wrong: Option<FieldId>,
     smoke_test: bool,
@@ -120,7 +121,6 @@ impl Manager {
             previewing: HashMap::new(),
             over: None,
             key_details: None,
-            copied: None,
             wrong: None,
             smoke_test: false,
         }
@@ -248,11 +248,7 @@ impl Manager {
     fn notice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let n = self.model.notice.clone()?;
         // Said in the dialog instead.
-        let in_dialog = self.model.connected()
-            && (self.model.fw.install.open
-                || self.model.enrol.open
-                || self.model.helper.open
-                || self.model.fw.publisher_open);
+        let in_dialog = self.model.connected() && self.model.form_in_dialog();
         if (n.tone != Tone::Done && in_dialog) || self.model.new_page_shown() {
             return None;
         }
@@ -318,10 +314,23 @@ impl Manager {
 
     /// What is wrong with a field, to say under it.
     fn wrong_with(&self, id: FieldId) -> Option<String> {
-        self.model
-            .form_error()
-            .filter(|e| e.at == Some(id))
-            .map(|e| e.words.clone())
+        self.model.error_at(id)
+    }
+
+    /// What is wrong with the form in view that none of its fields has said. Ask for it once they are
+    /// drawn. The kit's dialogs show it above their buttons (see `Manager::dialog`), and a form on a
+    /// section's own page above its own, or else it goes where the window's notices do.
+    fn unplaced_error(&self) -> Option<AnyElement> {
+        // A question may be about the form, but isn't it.
+        let e = self
+            .model
+            .unplaced_error()
+            .filter(|_| self.model.confirm.is_none())?;
+        // The first sentence is the heading.
+        let end = e.words.find(". ").map_or(e.words.len(), |i| i + 1);
+        let (lead, rest) = e.words.split_at(end);
+        let notice = Notice::new(kit::Tone::Bad, lead.to_string(), rest.trim_start().to_string());
+        Some(notice.draw("form-error").into_any_element())
     }
 
     // ---- shared by the sections -------------------------------------------------------------------
@@ -362,27 +371,15 @@ impl Manager {
     }
 
     /// Something to copy in its box, with a Copy button under it that then says so.
-    #[allow(clippy::too_many_arguments)]
     fn copy_command(
         &mut self,
         id: &'static str,
         command: &str,
-        copied: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-        on_copy: impl Fn(&mut Self) + 'static,
     ) -> Div {
         let shown = command_box(format!("{id}-text"), command);
-        self.with_copy(
-            shown,
-            id,
-            "Copy command",
-            command.to_string(),
-            copied,
-            window,
-            cx,
-            on_copy,
-        )
+        self.with_copy(shown, id, "Copy command", command.to_string(), window, cx)
     }
 
     /// A short command to run elsewhere, with its Copy button beside it.
@@ -393,14 +390,13 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let copied = self.copied == Some(id);
+        let copied = self.model.was_copied(id);
         let copy = Button::secondary(id, if copied { "Copied" } else { "Copy" })
             .spoken(format!("Copy {command}"))
             .small()
             .icon(if copied { Icon::Tick } else { Icon::Copy })
             .on_click(move |this: &mut Self, _, cx| {
-                this.copied = Some(id);
-                this.copy(command.to_string(), cx);
+                this.copy(Some(id), command.to_string(), cx);
             })
             .draw(self, window, cx);
         div()
@@ -411,24 +407,21 @@ impl Manager {
             .child(copy.flex_none())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn with_copy(
         &mut self,
         shown: impl IntoElement,
         id: &'static str,
         label: &'static str,
         text: String,
-        copied: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-        on_copy: impl Fn(&mut Self) + 'static,
     ) -> Div {
+        let copied = self.model.was_copied(id);
         let copy = Button::secondary(id, if copied { "Copied" } else { label })
             .small()
             .icon(if copied { Icon::Tick } else { Icon::Copy })
             .on_click(move |this: &mut Self, _, cx| {
-                on_copy(this);
-                this.copy(text.clone(), cx);
+                this.copy(Some(id), text.clone(), cx);
             })
             .draw(self, window, cx);
         div()
@@ -440,23 +433,22 @@ impl Manager {
     }
 
     /// A string that works once, shown in a dialog until it closes, with its Copy button.
-    #[allow(clippy::too_many_arguments)]
     fn one_time_string(
         &mut self,
         id: &'static str,
         what: &'static str,
         string: &str,
-        copied: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-        on_copy: impl Fn(&mut Self) + 'static,
     ) -> Div {
         let shown = copy_box(format!("{id}-text"), what, string);
-        self.with_copy(shown, id, "Copy", string.to_string(), copied, window, cx, on_copy)
+        self.with_copy(shown, id, "Copy", string.to_string(), window, cx)
     }
 
-    /// Puts text on the clipboard. The gallery leaves the clipboard alone.
-    fn copy(&self, text: String, cx: &mut Context<Self>) {
+    /// Puts text on the clipboard, and notes the Copy button it came from, if it says so afterwards. The
+    /// gallery leaves the clipboard alone.
+    fn copy(&mut self, from: Option<&'static str>, text: String, cx: &mut Context<Self>) {
+        self.model.note_copied(from);
         if self.ctx.is_some() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -512,6 +504,7 @@ impl Render for Manager {
                 self.kit.focus_on(field_key::<Self>(id));
             }
         }
+        self.model.start_drawing();
         let dialog = self.dialog();
         kit::screen(self, dialog, window, cx, |this, window, cx| {
             let bar = this.top_bar().draw(this, window, cx);
@@ -524,6 +517,10 @@ impl Render for Manager {
                 Section::Hub => this.hub(window, cx),
                 Section::Settings => this.settings(window, cx),
             };
+            let mut notices: Vec<_> = notices.into_iter().map(IntoElement::into_any_element).collect();
+            if !this.model.connected() || !this.model.form_in_dialog() {
+                notices.extend(this.unplaced_error());
+            }
             div()
                 .flex()
                 .flex_col()
@@ -639,9 +636,13 @@ impl View for Manager {
         // A pairing string is secret: once it's in the field, clear it from the clipboard. What was
         // pasted decides, whatever else the field holds.
         if id == FieldId::Pairing && pasted.is_some_and(is_pairing_string) {
-            self.copy(String::new(), cx);
+            self.copy(None, String::new(), cx);
         }
         self.model.typing();
+    }
+
+    fn copied_from_field(&mut self) {
+        self.model.note_copied(None);
     }
 
     fn submit(&mut self, id: FieldId, _: &mut Window, cx: &mut Context<Self>) {

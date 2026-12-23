@@ -226,11 +226,13 @@ fn type_key<V: View>(view: &mut V, id: V::Field, e: &KeyDownEvent, window: &mut 
     let command = if MAC { m.platform } else { m.control };
     let word = if MAC { m.alt } else { m.control };
     let mut pasted = None;
+    let mut copied_out = false;
     let edit = {
         let Some(f) = view.field_mut(id) else { return };
         let mut clipboard = |copied: Option<String>| match copied {
             Some(t) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(t));
+                copied_out = true;
                 None
             }
             None => {
@@ -248,6 +250,9 @@ fn type_key<V: View>(view: &mut V, id: V::Field, e: &KeyDownEvent, window: &mut 
             &mut clipboard,
         )
     };
+    if copied_out {
+        view.copied_from_field();
+    }
     if edit.changed {
         view.edited(id, pasted.as_deref(), cx);
     }
