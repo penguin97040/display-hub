@@ -156,6 +156,27 @@ pub const OFFICIAL_BOARD: KnownBoard = KnownBoard {
     revision: "V2",
 };
 
+/// A display's hardware in the words people know it by: the board's model and revision, for one the app
+/// knows.
+pub fn known_board(device_type: &str, revision: &str) -> Option<String> {
+    let b = &OFFICIAL_BOARD;
+    (device_type == b.device_type && revision == b.hardware_revision)
+        .then(|| format!("{} ({})", b.model, b.revision))
+}
+
+/// The hardware a package names: boards the app knows by their model, others by the maker's own names
+/// for them, in quotes.
+pub fn hardware_words(device_type: &str, revisions: &[String]) -> String {
+    revisions
+        .iter()
+        .map(|r| match known_board(device_type, r) {
+            Some(b) => format!("the {b}"),
+            None => format!("\"{r}\""),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The official firmware package that came with the app, read and checked.
 #[derive(Clone, Debug)]
 pub struct Bundled {
@@ -390,6 +411,19 @@ impl DisplayFirmware {
     /// An update is on its way to it.
     pub fn updating(&self) -> bool {
         self.offer.as_ref().is_some_and(|(_, phase)| phase.is_open())
+    }
+
+    /// The display itself has started on the update, and says so on its screen. An offer that only
+    /// waits is something it hasn't heard of yet.
+    pub fn started(&self) -> bool {
+        matches!(self.offer, Some((_, Phase::Downloading | Phase::Restarting)))
+    }
+
+    /// Whether calling the update off is worth offering: before the display takes it up, and again
+    /// once a download has gone quiet, which may mean the display has lost its power for good. Never
+    /// during a healthy download, which finishes whatever the hub says.
+    pub fn can_cancel(&self) -> bool {
+        matches!(self.offer, Some((_, Phase::Waiting | Phase::Restarting)))
     }
 
     /// When an update over Wi-Fi put on what it runs, if the hub's latest offer says one did.
@@ -1011,6 +1045,14 @@ pub(crate) mod tests {
         model: "Desk display",
         revision: "A",
     };
+
+    #[test]
+    fn hardware_is_named_as_people_know_it_and_others_by_the_makers_words_in_quotes() {
+        let b = &OFFICIAL_BOARD;
+        let words = hardware_words(b.device_type, &[b.hardware_revision.into(), "rev-z".into()]);
+        assert_eq!(words, format!("the {} ({}), \"rev-z\"", b.model, b.revision));
+        assert_eq!(known_board("desk", b.hardware_revision), None, "another maker's");
+    }
 
     #[test]
     fn a_bundled_package_for_another_board_is_left_alone() {

@@ -33,6 +33,7 @@ pub struct Dialog<V: View> {
     steps: Vec<SharedString>,
     step: usize,
     start_on: Option<SharedString>,
+    working: Option<SharedString>,
     on_close: Option<Action<V>>,
     body: Option<Draw<V, AnyElement>>,
     buttons: Option<Draw<V, Vec<AnyElement>>>,
@@ -48,6 +49,7 @@ impl<V: View> Dialog<V> {
             steps: Vec::new(),
             step: 0,
             start_on: None,
+            working: None,
             on_close: None,
             body: None,
             buttons: None,
@@ -71,6 +73,12 @@ impl<V: View> Dialog<V> {
     /// to the first control.
     pub fn start_on(mut self, control: impl Into<SharedString>) -> Self {
         self.start_on = Some(control.into());
+        self
+    }
+
+    /// What is being done now for the dialog, above its buttons.
+    pub fn working(mut self, words: Option<impl Into<SharedString>>) -> Self {
+        self.working = words.map(Into::into);
         self
     }
 
@@ -161,6 +169,15 @@ impl<V: View> Dialog<V> {
                             .child(text::dialog_title(self.title)),
                     )
                     .child(scrolling)
+                    .children(self.working.map(|words| {
+                        text::small(words.clone())
+                            .id("dialog-working")
+                            .role(Role::Status)
+                            .aria_label(words)
+                            .flex_none()
+                            .px(px(SPACE_DIALOG))
+                            .pt(px(12.0))
+                    }))
                     .child(
                         div()
                             .flex()

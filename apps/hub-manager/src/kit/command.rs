@@ -1,4 +1,4 @@
-//! A command to copy, in a box of its own.
+//! Something to copy, such as a command, in a box of its own.
 
 use std::sync::Arc;
 
@@ -10,6 +10,12 @@ use super::tokens::*;
 
 /// The command in a well, wrapped so that all of it shows. Put its Copy button beside or under it.
 pub fn command_box(id: impl Into<SharedString>, command: &str) -> Stateful<Div> {
+    copy_box(id, "Command to run", command)
+}
+
+/// The same for anything else that is only copied, such as a one-time string. `what` says what it is,
+/// for a screen reader.
+pub fn copy_box(id: impl Into<SharedString>, what: &str, command: &str) -> Stateful<Div> {
     // One mono space.
     let space = px(SMALL.size * 0.6);
     let mut words = sized(div(), SMALL)
@@ -35,7 +41,7 @@ pub fn command_box(id: impl Into<SharedString>, command: &str) -> Stateful<Div> 
     div()
         .id(ElementId::Name(id.into()))
         .role(Role::Group)
-        .aria_label(format!("Command to run: {command}"))
+        .aria_label(format!("{what}: {command}"))
         .min_w_0()
         .px(px(12.0))
         .py(px(10.0))

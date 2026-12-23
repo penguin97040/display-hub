@@ -131,6 +131,7 @@ pub fn pages() -> Vec<Page> {
 pub fn top_bar(current: usize, hub_online: bool, update: bool) -> TopBar {
     let hub = Tab::new("Hub");
     TopBar {
+        working: None,
         tabs: vec![
             if update {
                 Tab::new("Displays").state(Tone::Warn, "An update is available")

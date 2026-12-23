@@ -7,7 +7,7 @@ use gpui::accesskit::Role;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 use hub_core::api::DisplayView;
 
-use super::{nz_date, Manager};
+use super::{nz_date, Manager, Over};
 use crate::firmware::{DisplayFirmware, Phase, Trust};
 use crate::guidance;
 use crate::kit::icon::Icon;
@@ -59,16 +59,25 @@ impl Manager {
             n => format!("{n} displays"),
         };
         let ids: Vec<String> = self.model.displays().iter().map(|d| d.id.clone()).collect();
-        let note = match (&self.model.busy, self.model.updates_waiting(now)) {
-            (Some(busy), _) if self.model.working() => busy.label().to_string(),
+        let several = |n: usize| match n {
+            1 => "1 firmware update".to_string(),
+            n => format!("{n} firmware updates"),
+        };
+        let note = match (self.model.updates_waiting(now), self.model.updates_under_way(now)) {
             _ if ids.is_empty() => String::new(),
             _ if self.model.online == Some(false) => "Status unknown while the hub can't be reached".into(),
-            (_, 1) => "1 firmware update available".into(),
-            (_, n) if n > 1 => format!("{n} firmware updates available"),
+            (n, 0) if n > 0 => format!("{} available", several(n)),
+            (0, n) if n > 0 => format!("{} under way", several(n)),
+            (n, going) if n > 0 => format!("{} available, {going} under way", several(n)),
             _ if ids.iter().all(|id| self.model.up_to_date(id, now)) => "All up to date".into(),
             _ => String::new(),
         };
-        let add = Button::main("add-display", "Add a display")
+        // A display with new firmware that still waits for its setup details comes first.
+        let words = match self.model.unfinished_setup() {
+            Some(name) => format!("Finish setting up {name}"),
+            None => "Add a display".into(),
+        };
+        let add = Button::main("add-display", words)
             .icon(Icon::Plus)
             .on_click(|this: &mut Self, _, cx| this.add_display(cx))
             .draw(self, window, cx);
@@ -77,11 +86,16 @@ impl Manager {
 
     /// Opens "Install another version" for a display.
     pub fn show_versions(&mut self, display: &str) {
-        self.versions_for = Some(display.to_string());
+        self.over = Some(Over::Versions(display.to_string()));
+    }
+
+    /// Opens "Display details" for a display.
+    pub fn show_details(&mut self, display: &str) {
+        self.over = Some(Over::Details(display.to_string()));
     }
 
     fn add_display(&mut self, cx: &mut Context<Self>) {
-        let op = self.model.open_enrol();
+        let op = self.model.open_enrol(Instant::now());
         self.run(op, cx);
     }
 
@@ -175,9 +189,13 @@ impl Manager {
                     .role(Role::ListItem)
                     .aria_label(format!("{}: {state}", item.title))
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(px(10.0))
-                    .child(dot(if item.done { Tone::Good } else { Tone::Quiet }))
+                    // Level with the title, not with the two lines together.
+                    .child(
+                        dot(if item.done { Tone::Good } else { Tone::Quiet })
+                            .mt(px((BODY.line - SIZE_DOT) / 2.0)),
+                    )
                     .child(
                         div()
                             .flex()
@@ -225,7 +243,7 @@ impl Manager {
             .into_any_element();
         let menu = self.display_menu(d, window, cx);
         let fw = self.model.display_firmware(&d.id, now);
-        let updating = fw.as_ref().is_some_and(DisplayFirmware::updating);
+        let updating = fw.as_ref().is_some_and(DisplayFirmware::started);
         let pages = match self.model.tick_view(&d.id) {
             Some(ticks) => div()
                 .flex()
@@ -245,16 +263,20 @@ impl Manager {
     }
 
     fn display_menu(&mut self, d: &DisplayView, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (versions, remove) = (d.id.clone(), d.id.clone());
+        let (reinstall, versions) = (d.id.clone(), d.id.clone());
+        let (details, remove) = (d.id.clone(), d.id.clone());
         with_rename(Menu::new(
             format!("more-{}", d.id),
             format!("More for {}", d.name),
         ))
-        .item("Reinstall firmware over USB…", |this: &mut Self, _, _| {
-            this.model.open_install()
+        .item("Reinstall firmware over USB…", move |this: &mut Self, _, _| {
+            this.model.open_reinstall(&reinstall)
         })
         .item("Install another version…", move |this: &mut Self, _, _| {
             this.show_versions(&versions)
+        })
+        .item("Display details…", move |this: &mut Self, _, _| {
+            this.show_details(&details)
         })
         .rule()
         .danger("Remove display…", move |this: &mut Self, _, _| {
@@ -377,6 +399,14 @@ impl Manager {
                 .child(text::muted("There are no pages yet. Add one under Pages."))
                 .child(div().flex().pt(px(10.0)).child(add));
         }
+        if ticks.lost {
+            // The notice about it may be gone before anyone reads it.
+            list = list.child(
+                text::small("Your last change here wasn't saved. The boxes show what the hub has.")
+                    .text_color(c(WARN_TEXT))
+                    .pt(px(6.0)),
+            );
+        }
         let hint = ticks.note().unwrap_or_else(|| {
             format!(
                 "Tick the pages this display shows. Changes appear at its next check-in, within {}.",
@@ -409,12 +439,14 @@ impl Manager {
                 "It hasn't reported its firmware yet. It does when it checks in.",
             ));
         };
-        let mut line = format!("Installed {version}.");
+        // Each on one line, so a version is never left alone on the next.
+        let mut facts = vec![format!("Installed {version}.")];
         if let Some(a) = &fw.available {
-            line.push_str(&format!(" Available {}.", a.version));
+            facts.push(format!("Available {}.", a.version));
         } else if let Some(at) = fw.updated_over_wifi() {
-            line.push_str(&format!(" Updated {} over Wi-Fi.", nz_date(at)));
+            facts.push(format!("Updated {} over Wi-Fi.", nz_date(at)));
         }
+        let facts = facts.into_iter().map(|f| text::muted(f).whitespace_nowrap());
         let update = fw.available.as_ref().map(|a| {
             let (display, package) = (d.id.clone(), a.package_id.clone());
             Button::main(format!("update-{}", d.id), "Update over Wi-Fi")
@@ -431,15 +463,20 @@ impl Manager {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(text::muted(line).flex_1().min_w_0())
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .flex_wrap()
+                        .gap_x(px(4.0))
+                        .min_w_0()
+                        .children(facts),
+                )
                 .children(update),
         );
-        for (i, notice) in self.firmware_notices(d, fw).into_iter().enumerate() {
-            out = out.child(
-                div()
-                    .pt(px(10.0))
-                    .child(notice.draw(format!("firmware-{}-{i}", d.id))),
-            );
+        out = out.children(self.firmware_ended(d, fw));
+        if fw.paused {
+            out = out.child(paused(&d.name).pt(px(8.0)));
         }
         let why = if fw.hub_unaware {
             Some("Update the hub software to update this display over Wi-Fi.")
@@ -461,37 +498,31 @@ impl Manager {
         out.when_some(why, |out, why| out.child(text::small(why).pt(px(8.0))))
     }
 
-    /// How the last update ended, unless it simply worked, and why the next would have to wait.
-    fn firmware_notices(&self, d: &DisplayView, fw: &DisplayFirmware) -> Vec<Notice> {
-        let ended = fw.offer.as_ref().and_then(|(offer, phase)| {
-            // Cancelling it here was already said, and leaves nothing to do.
-            let quiet = matches!(phase, Phase::Cancelled(why) if why == "by_admin");
-            if quiet || *phase == Phase::Installed {
-                return None;
-            }
-            let (title, detail) = guidance::offer_words(
-                phase,
-                offer,
-                fw.version.as_deref(),
-                &self.model.poll_text(),
-                fw.retry(&offer.package_id).as_ref(),
-            );
-            let tone = if phase.is_problem() {
-                Tone::Warn
-            } else {
-                Tone::Quiet
-            };
-            let date = nz_date(offer.ended_at.unwrap_or(offer.updated_at));
-            Some(Notice::new(tone, format!("{title}, {date}."), detail))
-        });
-        let paused = fw.paused.then(|| {
-            let words = guidance::paused_words(&d.name);
-            // The first sentence is the heading.
-            let end = words.find(". ").map_or(words.len(), |i| i + 1);
-            let (title, detail) = words.split_at(end);
-            Notice::new(Tone::Quiet, title.to_string(), detail.trim_start().to_string())
-        });
-        ended.into_iter().chain(paused).collect()
+    /// How the last update ended, unless it simply worked: in an amber box if something went wrong.
+    fn firmware_ended(&self, d: &DisplayView, fw: &DisplayFirmware) -> Option<Div> {
+        let (offer, phase) = fw.offer.as_ref()?;
+        // Cancelling it here was already said, and leaves nothing to do.
+        let quiet = matches!(phase, Phase::Cancelled(why) if why == "by_admin");
+        if quiet || *phase == Phase::Installed {
+            return None;
+        }
+        let (title, detail) = guidance::offer_words(
+            phase,
+            offer,
+            fw.version.as_deref(),
+            &self.model.poll_text(),
+            fw.retry(&offer.package_id).as_ref(),
+        );
+        let title = format!(
+            "{title}, {}.",
+            nz_date(offer.ended_at.unwrap_or(offer.updated_at))
+        );
+        Some(if phase.is_problem() {
+            let notice = Notice::warning(title, detail).draw(format!("firmware-{}", d.id));
+            div().pt(px(10.0)).child(notice)
+        } else {
+            said(&title, &detail).pt(px(8.0))
+        })
     }
 
     fn updating_band(
@@ -520,22 +551,19 @@ impl Manager {
         )
         .child(text::body(title))
         .child(step_strip(UPDATE_STEPS, step).mt(px(8.0)).mb(px(12.0)));
-        if !waiting {
-            return out
-                .child(
-                    Notice::warning(
-                        format!("Don't unplug {} or turn it off.", d.name),
-                        "It restarts by itself when it's done.",
-                    )
-                    .draw(format!("updating-{}", d.id)),
+        let out = out.when(!waiting, |out| {
+            out.child(
+                Notice::warning(
+                    format!("Don't unplug {} or turn it off.", d.name),
+                    "It restarts by itself when it's done.",
                 )
-                .when(*phase == Phase::Restarting, |out| {
-                    out.child(text::small(detail).pt(px(8.0)))
-                });
+                .draw(format!("updating-{}", d.id)),
+            )
+        });
+        if !fw.can_cancel() {
+            return out;
         }
         let display = d.id.clone();
-        // Offered only until the display takes the update up: after that it may finish whatever the
-        // hub says.
         let cancel = Button::secondary(format!("offer-cancel-{}", d.id), "Cancel update")
             .small()
             .enabled(self.model.busy.is_none())
@@ -544,17 +572,24 @@ impl Manager {
                 this.run(op, cx);
             })
             .draw(self, window, cx);
-        let words = if fw.paused {
-            guidance::paused_words(&d.name)
+        let words = if !waiting {
+            // It has been quiet for longer than a download takes.
+            text::small(format!(
+                "{detail} If it has lost its power or Wi-Fi for good, you can cancel the update here. If it's \
+                 still working on it, it may finish anyway."
+            ))
+        } else if fw.paused {
+            paused(&d.name)
         } else {
-            "You can close this app. The hub carries on.".into()
+            text::small("You can close this app. The hub carries on.")
         };
         out.child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(text::small(words).flex_1().min_w_0())
+                .when(!waiting, |d| d.pt(px(10.0)))
+                .child(words.flex_1().min_w_0())
                 .child(cancel),
         )
     }
@@ -564,6 +599,20 @@ impl Manager {
 /// has none, so the app doesn't offer it.
 fn with_rename(menu: Menu<Manager>) -> Menu<Manager> {
     menu
+}
+
+/// Something a card has to say that isn't a warning: no box, which would read as a card in the card.
+fn said(lead: &str, rest: &str) -> Div {
+    text::small_lead(lead, rest)
+}
+
+/// Why a display isn't trying updates for now.
+fn paused(name: &str) -> Div {
+    let words = guidance::paused_words(name);
+    // The first sentence is the heading.
+    let end = words.find(". ").map_or(words.len(), |i| i + 1);
+    let (lead, rest) = words.split_at(end);
+    said(lead, rest.trim_start())
 }
 
 /// Words at the right-hand end of a heading.

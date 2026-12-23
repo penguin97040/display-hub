@@ -16,6 +16,7 @@ pub enum Icon {
     Warning,
     More,
     Copy,
+    Computer,
     Tick,
 }
 
@@ -54,6 +55,11 @@ const SHAPES: &[(Icon, &str, &str)] = &[
         Icon::Copy,
         "copy",
         r#"<rect x="6" y="6" width="7.75" height="7.75" rx="1.5"/><path d="M3.25 10H2.25V2.25H10V3.25"/>"#,
+    ),
+    (
+        Icon::Computer,
+        "computer",
+        r#"<rect x="2" y="3" width="12" height="8.25" rx="1.5"/><path d="M8 11.25V13.5M5.75 13.5h4.5"/>"#,
     ),
     (Icon::Tick, "tick", r#"<path d="M3.25 8.5 6.5 11.5 12.75 4.75"/>"#),
 ];
@@ -96,7 +102,9 @@ mod tests {
     #[test]
     fn every_icon_has_a_document() {
         use Icon::*;
-        for icon in [Plus, Wifi, Gear, Previous, Next, Warning, More, Copy, Tick] {
+        for icon in [
+            Plus, Wifi, Gear, Previous, Next, Warning, More, Copy, Computer, Tick,
+        ] {
             assert!(document(&icon.path()).is_some(), "{icon:?}");
         }
         assert!(document("kit/none.svg").is_none());

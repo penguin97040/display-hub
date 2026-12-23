@@ -15,7 +15,7 @@ use hub_core::api::{
     PageContentInput, PageView,
 };
 use hub_core::build::{build_snapshot, DEFAULT_REFRESH_SECONDS};
-use hub_core::freshness::{short_duration, Freshness};
+use hub_core::freshness::short_duration;
 use hub_core::model::{clean_title, feed_rule, valid_feed, StoredPage};
 use hub_core::Source;
 use hub_protocol::limits::{MAX_PAGES, MAX_TITLE_LEN};
@@ -73,6 +73,26 @@ impl Section {
             Section::Pages => "Pages",
             Section::Hub => "Hub",
             Section::Settings => "Settings",
+        }
+    }
+}
+
+/// The parts of Settings, in the order of its switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Advanced,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 3] = [SettingsTab::General, SettingsTab::Advanced, SettingsTab::About];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsTab::General => "General",
+            SettingsTab::Advanced => "Advanced",
+            SettingsTab::About => "About",
         }
     }
 }
@@ -333,7 +353,7 @@ impl Busy {
             Busy::Sending { .. } => "Sending over USB",
             Busy::SavingFile => "Saving the file",
             Busy::SavingGuide => "Saving",
-            Busy::Forgetting => "Forgetting the hub",
+            Busy::Forgetting => "Disconnecting from the hub",
             Busy::Uploading => "Uploading firmware",
             Busy::Loading => "Checking the package",
             Busy::Installing { .. } => "Installing firmware",
@@ -457,11 +477,12 @@ impl Confirm {
             ),
             Confirm::Install { title, detail, .. } => (title.clone(), detail.clone(), "Erase and install"),
             Confirm::Forget => (
-                "Forget this hub?".into(),
-                "This PC deletes its credential and the hub's details. The hub keeps working. To cut this PC off on \
-                 the hub too, run hubd admin list, then hubd admin revoke with this PC's id, on the Pi."
+                "Disconnect from hub?".into(),
+                "This computer deletes its credential and the hub's details. The hub and your displays keep working. \
+                 To connect again you need a new pairing string. To cut this computer off on the hub too, run \
+                 hubd admin list, then hubd admin revoke with this computer's id, on the Pi."
                     .into(),
-                "Forget hub",
+                "Disconnect",
             ),
         }
     }
@@ -925,12 +946,18 @@ pub struct TickView {
     pub saving: bool,
     /// Ten are ticked, so the rest can't be.
     pub full: bool,
+    /// The last change made here didn't reach the hub, and the boxes went back without it.
+    pub lost: bool,
 }
 
 impl TickView {
-    /// "3 of 10".
+    /// "3 of 10", or "11 ticked, 10 shown" on a display that was given too many.
     pub fn count_text(&self) -> String {
-        format!("{} of {MAX_PAGES}", self.ticked)
+        if self.ticked > MAX_PAGES {
+            format!("{} ticked, {MAX_PAGES} shown", self.ticked)
+        } else {
+            format!("{} of {MAX_PAGES}", self.ticked)
+        }
     }
 
     /// The plain note under the list, if it has something to say.
@@ -963,6 +990,8 @@ pub struct CheckIn {
 /// any feed.
 #[derive(Default)]
 pub struct HelperForm {
+    /// The "Connect a helper" dialog is showing.
+    pub open: bool,
     pub claude: bool,
     pub chatgpt: bool,
     /// Other feeds ticked, from the hub's helper pages.
@@ -973,11 +1002,37 @@ pub struct HelperForm {
     /// used or expired.
     pub string: Option<Zeroizing<String>>,
     pub expires_at: Option<Timestamp>,
+    /// The string was put on the clipboard.
+    pub copied: bool,
     /// The feeds the last string asked for, to say which program takes it.
     pub invited: Vec<String>,
     /// The title of the problem this form last showed, so a string made later clears that one
     /// notice and no other.
     pub problem: Option<String>,
+}
+
+impl HelperForm {
+    fn blank() -> Self {
+        Self {
+            claude: true,
+            chatgpt: true,
+            other: Field::new(HELPER_OTHER_MAX),
+            ..Self::default()
+        }
+    }
+}
+
+/// One helper, as Hub lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelperRow {
+    pub id: String,
+    pub label: String,
+    /// The titles of the pages on the hub that its feeds fill.
+    pub fills: Vec<String>,
+    /// Its feeds that no page takes: a usage service by its usual title, any other by its name.
+    pub unused: Vec<String>,
+    pub connected: Timestamp,
+    pub removed: bool,
 }
 
 /// A feed that a helper page on the hub takes, to tick when inviting a helper.
@@ -1006,6 +1061,8 @@ pub struct Model {
     /// The saved credential stopped working; show the pairing screen with the hub's details kept.
     pub needs_pairing: bool,
     pub section: Section,
+    /// What Settings is showing.
+    pub settings_tab: SettingsTab,
     pub last: Option<Refresh>,
     /// When the next background refresh is counted from: the last answer, or a try that failed.
     pub refreshed_at: Option<Instant>,
@@ -1031,6 +1088,9 @@ pub struct Model {
     /// what the person changed, so a page added meanwhile follows the hub. A display's changes leave
     /// here when their save starts, and then they are in [`Busy::Ticking`].
     tick_changes: HashMap<String, HashMap<String, bool>>,
+    /// The displays whose last tick changes weren't saved. Kept until the person ticks something there
+    /// again or a save for that display works, since the notice about it doesn't last.
+    ticks_lost: HashSet<String>,
     pub enrol: Enrol,
     pub helper: HelperForm,
     /// The person closed the setup checklist (kept in `manager.json`).
@@ -1039,6 +1099,8 @@ pub struct Model {
     guide_save_pending: Option<bool>,
     /// The install command was put on the clipboard.
     pub install_copied: bool,
+    /// The one line that downloads and installs the hub, which only a release build has.
+    pub install_line: Option<&'static str>,
     /// Display firmware on the hub, and installing over USB.
     pub fw: FirmwareUi,
     /// The keys from an install whose setup details weren't sent, for the next Add a display to
@@ -1081,6 +1143,7 @@ impl Model {
             hub,
             needs_pairing: false,
             section: Section::Displays,
+            settings_tab: SettingsTab::General,
             last: None,
             refreshed_at: None,
             answered_at: None,
@@ -1103,16 +1166,13 @@ impl Model {
             edit: None,
             selected: None,
             tick_changes: HashMap::new(),
+            ticks_lost: HashSet::new(),
             enrol: Enrol::default(),
-            helper: HelperForm {
-                claude: true,
-                chatgpt: true,
-                other: Field::new(HELPER_OTHER_MAX),
-                ..HelperForm::default()
-            },
+            helper: HelperForm::blank(),
             guide_dismissed: false,
             guide_save_pending: None,
             install_copied: false,
+            install_line: pi_install::built_in(),
             fw: FirmwareUi::default(),
             pending_firmware: None,
             lists_told: false,
@@ -1141,12 +1201,12 @@ impl Model {
     /// The install step's command: the one line that downloads, checks and installs, in a release
     /// build; in a developer build, the command to run once the folder is on the Pi.
     pub fn install_command(&self) -> &'static str {
-        pi_install::built_in().unwrap_or(INSTALL_COMMAND)
+        self.install_line.unwrap_or(INSTALL_COMMAND)
     }
 
     /// Whether the install step's command downloads the files itself (a release build).
     pub fn install_downloads(&self) -> bool {
-        pi_install::built_in().is_some()
+        self.install_line.is_some()
     }
 
     /// The text to put on the clipboard for the install step, and a note that it was copied.
@@ -1229,6 +1289,21 @@ impl Model {
             .as_ref()
             .map(|h| format!("{}:{}", h.host, h.port))
             .unwrap_or_default()
+    }
+
+    /// The hub's version, and how it compares with this app's: the two go together.
+    pub fn hub_software(&self, app: &str) -> String {
+        use std::cmp::Ordering;
+        let Some(r) = &self.last else {
+            return "Not known yet".into();
+        };
+        let hub = &r.status.version;
+        match crate::firmware::compare_versions(hub, app) {
+            Some(Ordering::Equal) => format!("{hub}, the same as this app"),
+            Some(Ordering::Less) => format!("{hub}, older than this app ({app})"),
+            Some(Ordering::Greater) => format!("{hub}, newer than this app ({app})"),
+            None => format!("{hub}. This app is {app}."),
+        }
     }
 
     /// The hub's clock now, from its last answer plus the time since.
@@ -1328,10 +1403,7 @@ impl Model {
             .last
             .as_ref()
             .map_or(300, |r| r.preview.refresh_after_seconds);
-        format!(
-            "Displays show it at their next check-in, within about {}.",
-            minutes(s)
-        )
+        format!("Displays show it at their next check-in, within {}.", minutes(s))
     }
 
     /// The hub is full, or adding this many pages would fill it past its limit.
@@ -1367,8 +1439,14 @@ impl Model {
     pub fn close_new_page(&mut self) {
         self.add.open = false;
         self.finish_setup();
-        // A problem with the form was shown in the dialog, and goes with it.
-        if self.notice.as_ref().is_some_and(|n| n.tone != Tone::Done) {
+        self.drop_form_notice();
+    }
+
+    /// A problem with a form is shown in its dialog, and goes when the dialog closes. That the hub
+    /// can't be reached, or isn't the paired one, isn't about the form, so it stays.
+    fn drop_form_notice(&mut self) {
+        let form = |n: &Guidance| n.tone == Tone::Problem && n.next != Next::Retry;
+        if self.notice.as_ref().is_some_and(form) {
             self.notice = None;
         }
     }
@@ -1478,13 +1556,41 @@ impl Model {
                     self.close_new_page();
                 }
             }
+            Section::Hub if self.helper.open => {
+                if idle {
+                    self.close_helper();
+                }
+            }
+            Section::Settings if self.fw.publisher_open => {
+                if idle {
+                    self.close_publisher();
+                }
+            }
             Section::Settings if self.fw.label_edit.is_some() => self.cancel_label(),
             _ => self.notice = None,
         }
     }
 
-    /// Goes to Settings with the helper form ready to invite a helper for just this feed.
+    /// Opens the "Connect a helper" dialog, which is Hub's own, on its form.
+    pub fn open_helper(&mut self) {
+        self.helper = HelperForm {
+            open: true,
+            ..HelperForm::blank()
+        };
+        self.section = Section::Hub;
+        // As for `open_enrol`.
+        self.notice = None;
+    }
+
+    /// Closes it. The helper string goes with it: it was shown once.
+    pub fn close_helper(&mut self) {
+        self.helper = HelperForm::blank();
+        self.drop_form_notice();
+    }
+
+    /// Goes to Hub with the "Connect a helper" dialog open, ready to invite a helper for just this feed.
     pub fn invite_for_feed(&mut self, feed: &str) {
+        self.open_helper();
         self.helper.claude = feed == Service::ClaudeMax.slug();
         self.helper.chatgpt = feed == Service::ChatgptPlus.slug();
         // A usage feed has its own box, ticked above.
@@ -1493,9 +1599,6 @@ impl Model {
         } else {
             vec![feed.to_string()]
         };
-        self.helper.other.clear();
-        self.helper.string = None;
-        self.section = Section::Settings;
         self.confirm = None;
     }
 
@@ -1721,24 +1824,6 @@ impl Model {
         )
     }
 
-    /// The note under a page in the Hub section's list of what displays show. The hub's "no source" wording is for displays; here
-    /// it says what the page is waiting for, by where its content comes from.
-    pub fn preview_note(&self, page: &hub_protocol::Page) -> Option<String> {
-        let note = page.note.clone()?;
-        if note != hub_core::build::NO_SOURCE_NOTE {
-            return Some(note);
-        }
-        let source = self.pages().iter().find(|p| p.id == page.id).map(|p| p.source);
-        Some(
-            match source {
-                Some(Source::Manual) => "Nothing typed in yet",
-                Some(Source::None) => "No source chosen yet",
-                _ => return Some(note),
-            }
-            .to_string(),
-        )
-    }
-
     pub fn page_rows(&self, now: Instant) -> Vec<PageRow> {
         let hub_now = self.hub_now(now);
         self.pages()
@@ -1912,6 +1997,7 @@ impl Model {
             saving: self.tick_changes.contains_key(display)
                 || matches!(&self.busy, Some(Busy::Ticking { display: d, .. }) if d == display),
             full: ticked >= MAX_PAGES,
+            lost: self.ticks_lost.contains(display),
         })
     }
 
@@ -1929,6 +2015,7 @@ impl Model {
         if want && ticked >= MAX_PAGES {
             return;
         }
+        self.ticks_lost.remove(display);
         let saved = self
             .saved_ticks(display)
             .is_some_and(|t| t.iter().any(|x| x == page));
@@ -1979,7 +2066,9 @@ impl Model {
     /// displays: each would only fail in its turn.
     fn ticks_failed(&mut self, display: &str, unreachable: bool, why: Guidance) -> Guidance {
         let mut names = vec![self.display_name(display)];
+        self.ticks_lost.insert(display.to_string());
         if unreachable {
+            self.ticks_lost.extend(self.tick_changes.keys().cloned());
             names.extend(
                 self.displays()
                     .iter()
@@ -2084,11 +2173,22 @@ impl Model {
         }
     }
 
-    pub fn open_enrol(&mut self) -> Option<Op> {
-        self.enrol = Enrol {
-            open: true,
-            ..Enrol::default()
-        };
+    /// Opens Add a display. If firmware was installed over USB and the display still waits for its
+    /// setup details, it carries on with those: see [`Model::close_enrol`].
+    pub fn open_enrol(&mut self, now: Instant) -> Option<Op> {
+        if self.pending_firmware.is_some() {
+            self.enrol.open = true;
+            if self.enrol.stage == EnrolStage::Ready && self.setup_expires_in(now).is_some_and(|s| s <= 0) {
+                // They have run out, so it needs new ones. The name and the keys still hold.
+                self.enrol.bundle = None;
+                self.enrol.stage = EnrolStage::Form;
+            }
+        } else {
+            self.enrol = Enrol {
+                open: true,
+                ..Enrol::default()
+            };
+        }
         // Its form says what is wrong with it in the notice's place, so nothing older may be there.
         self.notice = None;
         None
@@ -2206,11 +2306,31 @@ impl Model {
         self.start(Busy::SavingFile, Op::SaveBundle { path, bundle })
     }
 
-    /// Cancels Add a display, or closes it once done. Keys waiting from an install are dropped
-    /// with it, so they can't reach some later, unrelated display.
+    /// Cancels Add a display, or closes it once done. While a display waits for its setup details
+    /// after an install, closing keeps them and its maker's keys, so Add a display can carry on: without
+    /// those keys the display would refuse every update over Wi-Fi. The dialog then names the display
+    /// and the port they are for, and [`Model::set_up_another`] drops them, so they can't reach an
+    /// unrelated display unseen.
     pub fn close_enrol(&mut self) {
-        self.enrol = Enrol::default();
+        if self.pending_firmware.is_some() {
+            self.enrol.open = false;
+            self.enrol.password.clear();
+            self.setup_unfinished();
+        } else {
+            self.enrol = Enrol::default();
+            self.drop_form_notice();
+        }
+    }
+
+    /// In Add a display, while it is carrying on after an install: starts again for a different display,
+    /// without the first one's setup details and keys.
+    pub fn set_up_another(&mut self) {
         self.pending_firmware = None;
+        self.enrol = Enrol {
+            open: true,
+            ..Enrol::default()
+        };
+        self.notice = None;
     }
 
     /// The setup details' expiry, by the hub's clock.
@@ -2226,6 +2346,37 @@ impl Model {
             .as_ref()
             .map(|r| r.helpers.as_slice())
             .unwrap_or_default()
+    }
+
+    /// The hub's helpers, with what each one fills worked out from the feeds it may send to.
+    pub fn helper_rows(&self) -> Vec<HelperRow> {
+        let row = |h: &HelperView| {
+            let (mut fills, mut unused) = (Vec::new(), Vec::new());
+            for feed in &h.feeds {
+                let before = fills.len();
+                fills.extend(
+                    self.pages()
+                        .iter()
+                        .filter(|p| p.source == Source::Helper && p.feed.as_ref() == Some(feed))
+                        .map(|p| p.title.clone()),
+                );
+                if fills.len() == before {
+                    unused.push(
+                        Service::from_slug(feed)
+                            .map_or_else(|| feed.clone(), |s| s.default_title().to_string()),
+                    );
+                }
+            }
+            HelperRow {
+                id: h.id.clone(),
+                label: h.label.clone(),
+                fills,
+                unused,
+                connected: h.created_at,
+                removed: h.revoked,
+            }
+        };
+        self.helpers().iter().map(row).collect()
     }
 
     /// The feeds of the hub's helper pages, other than the usage feeds, to tick when inviting a
@@ -2346,6 +2497,7 @@ impl Model {
             return None;
         }
         self.helper.string = None;
+        self.helper.copied = false;
         self.helper.invited = feeds.clone();
         self.start(
             Busy::Saving { done: String::new() },
@@ -2586,6 +2738,12 @@ impl Model {
                 self.hub = Some(hub);
                 self.needs_pairing = false;
                 self.section = Section::Displays;
+                // Left from before the credential stopped working: a dialog that was open, and strings
+                // and ticks the old pairing asked for.
+                self.helper = HelperForm::blank();
+                self.fw.publisher_open = false;
+                self.fw.publisher_string = None;
+                self.ticks_lost.clear();
                 unreadable = self.take_refresh_opt(refresh, now);
                 self.notice = Some(Guidance::done(
                     "Paired",
@@ -2593,6 +2751,9 @@ impl Model {
                 ));
             }
             Ok(Outcome::Refreshed(r)) => {
+                if let Some(Busy::Ticking { display, .. }) = &busy {
+                    self.ticks_lost.remove(display);
+                }
                 // Saved, but the lists couldn't be read again afterwards.
                 if let (None, Some(Busy::Ticking { display, sent }), Some(last)) =
                     (&r, &busy, self.last.as_mut())
@@ -2771,7 +2932,7 @@ impl Model {
                 let name = self.pc_name.text.clone();
                 *self = Model::new(None, &name);
                 self.notice = Some(Guidance::done(
-                    "Forgot the hub",
+                    "Disconnected from the hub",
                     "Paste a new pairing string to connect again.",
                 ));
             }
@@ -3047,18 +3208,6 @@ pub fn parse_duration(s: &str) -> Result<Option<i64>, ()> {
         return Err(());
     }
     Ok(Some(total))
-}
-
-/// How a page reads in the Hub section's list of what displays show: its freshness on the hub's clock.
-pub fn preview_freshness(page: &hub_protocol::Page, snapshot: &Snapshot) -> (String, bool) {
-    match Freshness::of(page, snapshot.generated_at, 0) {
-        Freshness::Never => ("No figures yet".into(), false),
-        Freshness::Fresh { age_seconds } => (format!("Updated {} ago", short_duration(age_seconds)), false),
-        Freshness::Stale { age_seconds } => (
-            format!("Stale. Updated {} ago", short_duration(age_seconds)),
-            true,
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -3486,31 +3635,6 @@ mod tests {
             items[2]["resets_at"].is_null(),
             "a reset already past means nothing, so it is dropped once the bar is edited"
         );
-    }
-
-    #[test]
-    fn an_empty_typed_in_page_says_nothing_is_typed_in_on_the_overview() {
-        let (m, _) = connected(vec![page("a", Source::Manual), page("b", Source::None)]);
-        let hub_page = |id: &str, note: &str| hub_protocol::Page {
-            id: id.into(),
-            title: "T".into(),
-            kind: "text".into(),
-            data_quality: DataQuality::Unavailable,
-            updated_at: None,
-            stale_after_seconds: 3600,
-            note: Some(note.into()),
-            data: None,
-        };
-        let said = hub_core::build::NO_SOURCE_NOTE;
-        assert_eq!(
-            m.preview_note(&hub_page("a", said)).as_deref(),
-            Some("Nothing typed in yet")
-        );
-        assert_eq!(
-            m.preview_note(&hub_page("b", said)).as_deref(),
-            Some("No source chosen yet")
-        );
-        assert_eq!(m.preview_note(&hub_page("a", "Other")).as_deref(), Some("Other"));
     }
 
     #[test]
@@ -4212,7 +4336,7 @@ mod tests {
     #[test]
     fn setting_up_a_display_builds_a_bundle_and_watches_for_it() {
         let (mut m, now) = connected(vec![]);
-        m.open_enrol();
+        m.open_enrol(Instant::now());
         m.enrol.ssid.set("Home");
         m.enrol.password.set("short");
         assert!(m.create_setup().is_none());
@@ -4296,6 +4420,64 @@ mod tests {
         let d = m.diagnostics("0.1.0", "windows");
         assert!(d.contains("192.168.1.20:8443") && d.contains("synchronised"));
         assert!(!d.contains("wifi-password") && !d.contains("secretstuff"));
+    }
+
+    #[test]
+    fn the_hubs_software_is_compared_with_the_apps() {
+        let (mut m, _) = connected(vec![]);
+        m.last.as_mut().unwrap().status.version = "0.1.1".into();
+        assert_eq!(m.hub_software("0.1.1"), "0.1.1, the same as this app");
+        assert_eq!(m.hub_software("0.2.0"), "0.1.1, older than this app (0.2.0)");
+        assert_eq!(m.hub_software("0.1.0"), "0.1.1, newer than this app (0.1.0)");
+        assert_eq!(m.hub_software("dev build"), "0.1.1. This app is dev build.");
+        m.last = None;
+        assert_eq!(m.hub_software("0.1.1"), "Not known yet");
+    }
+
+    #[test]
+    fn a_change_that_wasnt_saved_stays_on_its_display_after_the_notice_goes() {
+        let shows = [("d1", "Desk", names(2)), ("d2", "Kitchen", names(1))];
+        let (mut m, now) = with_ticks(4, &shows);
+        let lost = |m: &Model, d: &str| m.tick_view(d).unwrap().lost;
+        m.toggle_tick("d1", "p03");
+        assert!(m.save_due_ticks().is_some());
+        // Ticked while that was being sent, and never sent itself.
+        m.toggle_tick("d2", "p02");
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        assert!(m.notice.as_ref().unwrap().title.contains("weren't saved"));
+        assert!(lost(&m, "d1") && lost(&m, "d2"));
+        assert_eq!(ticked_ids(&m, "d1"), names(2), "the boxes are back");
+
+        // The check that follows fails too, and its notice takes the place of the first.
+        assert!(m.refresh().is_some());
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        assert_eq!(m.notice.as_ref().unwrap().title, "Can't reach the hub");
+        assert!(lost(&m, "d1") && lost(&m, "d2"));
+        // Nor does the hub coming back, or opening Add a display, hide that the change was lost.
+        m.refresh();
+        let back = m.last.clone();
+        m.finish(Ok(Outcome::Refreshed(back)), now);
+        m.open_enrol(now);
+        m.close_enrol();
+        assert!(m.notice.is_none() && lost(&m, "d1") && lost(&m, "d2"));
+
+        // Ticking something there again is seeing it, for that display only.
+        m.toggle_tick("d1", "p03");
+        assert!(!lost(&m, "d1") && lost(&m, "d2"));
+        m.save_due_ticks();
+        m.finish(Ok(Outcome::Refreshed(None)), now);
+        assert!(!lost(&m, "d1"));
+    }
+
+    #[test]
+    fn a_problem_with_a_form_goes_when_its_dialog_closes() {
+        let (mut m, now) = connected(vec![]);
+        m.open_enrol(now);
+        m.enrol.name.clear();
+        assert!(m.create_setup().is_none());
+        assert_eq!(m.notice.as_ref().unwrap().title, "Give the display a name");
+        m.escape();
+        assert!(!m.enrol.open && m.notice.is_none());
     }
 
     #[test]
@@ -4466,6 +4648,11 @@ mod tests {
         let v = m.tick_view("d1").unwrap();
         assert!(v.full);
         assert_eq!(v.count_text(), "10 of 10");
+        let too_many = TickView {
+            ticked: 11,
+            ..v.clone()
+        };
+        assert_eq!(too_many.count_text(), "11 ticked, 10 shown");
         assert_eq!(
             v.note().as_deref(),
             Some("A display shows at most 10 pages. Untick one to choose another.")
@@ -5173,6 +5360,64 @@ mod own_helper_tests {
     }
 
     #[test]
+    fn the_connect_a_helper_dialog_starts_afresh_and_takes_its_string_and_problem_with_it() {
+        let (mut m, _) = connected(vec![helper_page("garden", "garden-weather", "Garden")]);
+        m.section = Section::Settings;
+        m.open_helper();
+        assert!(m.helper.open && m.section == Section::Hub);
+        assert!(m.helper.claude && m.helper.chatgpt);
+        (m.helper.claude, m.helper.chatgpt) = (false, false);
+        assert!(m.create_helper().is_none());
+        assert!(m.notice.is_some());
+        m.escape();
+        assert!(
+            !m.helper.open && m.notice.is_none(),
+            "the form's problem goes with it"
+        );
+        m.open_helper();
+        m.helper.string = Some(Zeroizing::new("dh1.x".into()));
+        m.helper.copied = true;
+        m.busy = Some(Busy::Saving { done: String::new() });
+        m.escape();
+        assert!(m.helper.open, "not while something it started is running");
+        m.busy = None;
+        m.escape();
+        assert!(m.helper.string.is_none() && !m.helper.copied, "shown once");
+        // Not the form's: the hub still can't be reached once it has closed.
+        m.open_helper();
+        m.create_helper();
+        m.finish(Err(Failure::Client(ClientError::Timeout)), Instant::now());
+        m.escape();
+        assert_eq!(m.notice.as_ref().unwrap().next, Next::Retry);
+    }
+
+    #[test]
+    fn a_helper_says_which_pages_it_fills_and_which_feeds_none_take() {
+        let (mut m, _) = connected(vec![
+            helper_page("usage", "claude-max", "Claude usage"),
+            helper_page("a", "garden-weather", "Garden"),
+            helper_page("b", "garden-weather", "Shed"),
+        ]);
+        let helper = |id: &str, revoked: bool, feeds: &[&str]| HelperView {
+            id: id.into(),
+            label: "Study PC".into(),
+            created_at: super::tests::ts("2026-11-10T19:00:00Z"),
+            revoked,
+            feeds: feeds.iter().map(|f| f.to_string()).collect(),
+        };
+        m.last.as_mut().unwrap().helpers = vec![
+            helper("1", false, &["claude-max", "garden-weather"]),
+            helper("2", true, &["chatgpt-plus", "bins"]),
+        ];
+        let rows = m.helper_rows();
+        assert_eq!(rows[0].fills, ["Claude usage", "Garden", "Shed"]);
+        assert!(rows[0].unused.is_empty() && !rows[0].removed);
+        assert!(rows[1].fills.is_empty() && rows[1].removed);
+        assert_eq!(rows[1].unused[1], "bins", "by its name");
+        assert_ne!(rows[1].unused[0], "chatgpt-plus", "a service by its title");
+    }
+
+    #[test]
     fn a_usage_feed_invite_sets_its_box_and_an_unlisted_tick_is_kept() {
         let (mut m, _) = connected(vec![helper_page("garden", "garden-weather", "Garden")]);
         m.invite_for_feed("claude-max");
@@ -5260,6 +5505,9 @@ mod own_helper_tests {
         let (mut m, _) = connected(vec![helper_page("bus", "bus", "Bus times")]);
         m.add.feed = Some(FeedSteps::new("bus", "text"));
         m.invite_for_feed("bus");
+        assert!(m.helper.open && m.section == Section::Hub);
+        m.escape();
+        assert!(!m.helper.open, "Connect a helper closes first");
         m.notice = Some(Guidance::done("Hi", "there"));
         m.escape();
         assert!(
@@ -5404,7 +5652,8 @@ mod own_helper_tests {
         let (mut m, _) = connected(vec![helper_page("bus-times", "bus-times", "Bus times")]);
         m.helper.other.set("old");
         m.invite_for_feed("bus-times");
-        assert_eq!(m.section, Section::Settings);
+        assert_eq!(m.section, Section::Hub);
+        assert!(m.helper.open);
         assert!(!m.helper.claude && !m.helper.chatgpt && m.helper.other.text.is_empty());
         assert!(m.helper_feed_choices()[0].ticked);
         let Some(Op::NewHelper(n)) = m.create_helper() else {

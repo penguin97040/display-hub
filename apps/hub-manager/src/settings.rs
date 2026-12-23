@@ -83,18 +83,14 @@ fn read(dir: &Path) -> Result<Option<FileV1>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("couldn't read {}: {e}", path.display())),
     };
-    let file: FileV1 = serde_json::from_slice(&bytes).map_err(|e| {
-        format!(
-            "{} is damaged ({e}). Forget the hub and pair again.",
-            path.display()
-        )
-    })?;
+    let file: FileV1 = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{} is damaged ({e}). Pair with the hub again.", path.display()))?;
     if file.version != VERSION {
         return Err(format!("{} is from a newer version of this app", path.display()));
     }
     if file.hub.as_ref().is_some_and(|h| h.pin().is_none()) {
         return Err(format!(
-            "{} holds an unreadable key. Forget the hub and pair again.",
+            "{} holds an unreadable key. Pair with the hub again.",
             path.display()
         ));
     }

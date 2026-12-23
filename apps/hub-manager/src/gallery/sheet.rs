@@ -291,6 +291,7 @@ impl Sheet {
             Icon::Warning,
             Icon::More,
             Icon::Copy,
+            Icon::Computer,
             Icon::Tick,
         ];
         card().flex_none().w(px(440.0)).child(

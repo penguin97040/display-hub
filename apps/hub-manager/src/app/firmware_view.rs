@@ -1,41 +1,21 @@
-//! The part of Settings about firmware: packages on the hub, makers' keys and publishers. Wording and
-//! layout only. What it shows comes from the model (`model/updates.rs`, `firmware.rs`).
+//! Settings, Advanced: the display firmware on the hub, the keys it is signed with, and publishers.
+//! Wording and layout only. What it shows comes from the model (`model/updates.rs`, `firmware.rs`).
 
 use std::path::PathBuf;
 
-use gpui::accesskit::Role;
-use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, ElementId, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 
-use super::{nz_date, FieldId, Kind, Manager};
-use crate::firmware::{Signer, SignerKind};
-use crate::guidance::{self, size_text, Guidance};
-use crate::model::{Model, Op, PackageSource};
-use crate::theme::*;
-use crate::ui::{self, c, keep_case, Metrics};
-
-/// "the key the hub calls "Kea Displays" (3f9a-01c2-…)".
-pub(super) fn signer_text(s: &Signer) -> String {
-    guidance::signer_phrase(s)
-}
-
-/// "rev-a, rev-b", each in its own case in an upper-case label.
-pub(super) fn hardware_text(revisions: &[String]) -> String {
-    revisions
-        .iter()
-        .map(|r| keep_case(r))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// The maker's own words about a release, marked as theirs and kept apart from the app's.
-fn maker_note(note: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(ui::label("The maker's note"))
-        .child(ui::p_muted(note))
-}
+use super::dialogs::{column, maker_note, signed_by};
+use super::{nz_date, FieldId, Manager};
+use crate::firmware::{hardware_words, SignerKind};
+use crate::guidance::{self, size_text};
+use crate::kit::icon::Icon;
+use crate::kit::tokens::*;
+use crate::kit::{
+    card, card_body, card_head, field_key, heading, list_row, pill, text, Button, Dialog, TextField, Tone,
+    Width,
+};
+use crate::model::{KeyRow, Model, Op, PackageRow};
 
 impl Manager {
     /// Opens the system's file picker, then hands the chosen file to the model.
@@ -83,374 +63,404 @@ impl Manager {
         .detach();
     }
 
-    pub(super) fn firmware(
-        &mut self,
-        m: Metrics,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+    /// The cards of Settings' Advanced part: left column, then right.
+    pub(super) fn firmware(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Vec<Div>, Vec<Div>) {
         if self.model.last.is_none() {
-            return Vec::new();
+            let words = if self.model.online == Some(false) {
+                "The hub hasn't answered yet. Its firmware appears here when it does."
+            } else {
+                "Checking the hub."
+            };
+            return (vec![firmware_card(text::muted(words))], Vec::new());
         }
         if self.model.shelf().is_none() {
             // Installing from a file over USB needs nothing new from the hub, so it stays available.
-            let note = ui::with_ticks(ui::panel(Some(("Firmware on the hub", "")), m).child(ui::body(m).child(
-                ui::p_muted(
-                    "This hub doesn't handle firmware updates yet. Update the hub to the same release as this app \
-                     to keep firmware on it and update displays over Wi-Fi. Installing from a file over USB works \
-                     already.",
-                ),
-            )))
-            .into_any_element();
-            return vec![note];
+            let words = "This hub doesn't handle firmware updates yet. Update the hub software to the same version as \
+                         this app to keep firmware on it and update displays over Wi-Fi. Installing from a file over \
+                         USB works already, from a display's menu.";
+            return (vec![firmware_card(text::muted(words))], Vec::new());
         }
-        let packages = self.packages_panel(m, cx);
-        let keys = self.keys_panel(m, window, cx);
-        let publishers = self.publishers_panel(m, window, cx);
-        vec![
-            packages.into_any_element(),
-            keys.into_any_element(),
-            publishers.into_any_element(),
-        ]
+        (
+            vec![self.packages_card(window, cx)],
+            vec![self.keys_card(window, cx), self.publishers_card(window, cx)],
+        )
     }
 
-    fn packages_panel(&mut self, m: Metrics, cx: &mut Context<Self>) -> Div {
-        let busy = self.model.busy.is_some();
-        let add = self.button(
-            "fw-add",
-            "Add a firmware file",
-            Kind::Primary,
-            !busy,
-            cx,
-            |this, _, cx| this.prompt_open(cx, Model::upload_firmware),
-        );
+    fn packages_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let idle = self.model.busy.is_none();
+        let rows = self.model.package_rows();
+        let mut list = div().flex().flex_col().pt(px(4.0));
+        if rows.is_empty() {
+            list = list.child(
+                text::muted(
+                    "No firmware on the hub yet. Add a .dhfw file from your display's maker, or they can add it \
+                     themselves as a publisher.",
+                )
+                .py(px(8.0)),
+            );
+        }
+        for (i, p) in rows.into_iter().enumerate() {
+            let id = p.id.clone();
+            let remove = Button::secondary(format!("fw-remove-{id}"), "Remove")
+                .spoken(format!("Remove {}", p.title()))
+                .small()
+                .enabled(idle)
+                .on_click(move |this: &mut Self, _, _| this.model.ask_remove_package(&id))
+                .draw(self, window, cx);
+            list = list.child(list_row(
+                i == 0,
+                text::body(p.title()),
+                package_lines(&p),
+                vec![remove.into_any_element()],
+            ));
+        }
+        let add = Button::secondary("fw-add", "Add a firmware file")
+            .icon(Icon::Plus)
+            .enabled(idle)
+            .on_click(|this: &mut Self, _, cx| this.prompt_open(cx, Model::upload_firmware))
+            .draw(self, window, cx);
         // The official firmware that came with the app, until the hub has it.
         let official = self
             .model
             .bundled()
             .filter(|_| !self.model.bundled_on_hub())
-            .map(|b| b.version().to_string())
-            .map(|version| {
-                let add = self.button(
-                    "fw-add-official",
-                    &format!("Add official firmware {}", keep_case(&version)),
-                    Kind::Secondary,
-                    !busy,
-                    cx,
-                    |this, _, cx| {
-                        let op = this.model.upload_bundled();
-                        this.run(op, cx);
-                    },
-                );
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(add)
-                    .child(ui::label(
-                        "Included with the app · So displays can update over Wi-Fi",
-                    ))
-            });
-        let rows = self.model.package_rows();
-        let mut list = div().flex().flex_col();
-        if rows.is_empty() {
-            list = list.child(ui::p_muted(
-                "No firmware on the hub yet. Add a .dhfw file from your display's maker, or they can add it \
-                 themselves as a publisher.",
-            ));
-        }
-        for p in rows {
-            let (a, b) = (p.id.clone(), p.id.clone());
-            let remove = self.button(
-                format!("fw-remove-{}", p.id),
-                "Remove",
-                Kind::Quiet,
-                !busy,
-                cx,
-                move |this, _, _| {
-                    this.model.ask_remove_package(&a);
-                },
-            );
-            let usb = p.for_usb_install().then(|| {
-                self.button(
-                    format!("fw-usb-{}", p.id),
-                    "Install over USB",
-                    Kind::Secondary,
-                    !busy,
-                    cx,
-                    move |this, _, cx| {
-                        let op = this.model.load_package(PackageSource::Hub(b.clone()));
-                        this.run(op, cx);
-                    },
-                )
-            });
-            let mut facts = vec![
-                format!("For {}", hardware_text(&p.hardware_revisions)),
-                size_text(p.size),
-                if p.for_usb_install() {
-                    "Can do a first install over USB".into()
-                } else {
-                    "Updates only".into()
-                },
-                format!("Added {}", nz_date(p.uploaded_at)),
-            ];
-            if !p.offered_to.is_empty() {
-                facts.push(format!("On offer to {}", p.offered_to.join(", ")));
-            }
-            list = list.child(
-                div()
-                    .id(ElementId::Name(format!("fw-{}", p.id).into()))
-                    .role(Role::Group)
-                    .aria_label(SharedString::from(format!("{} {}", p.device_type, p.version)))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.0))
-                    .py(px(12.0))
-                    .border_b_1()
-                    .border_color(c(LINE))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(240.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(ui::h3(format!("{} {}", p.device_type, p.version)))
-                            .child(ui::label(&format!("Signed by {}", signer_text(&p.signer))))
-                            .when_some(p.summary.clone(), |d, s| d.child(maker_note(s)))
-                            .child(ui::label(&facts.join(" · ")))
-                            .when(p.damaged, |d| {
-                                d.child(ui::p(
-                                    "The hub couldn't read this package's details. Add the same file again to repair it.",
-                                ))
-                            }),
-                    )
-                    .child(div().flex().gap(px(8.0)).children(usb).child(remove)),
-            );
-        }
-        let count = self.model.firmware_packages().len().to_string();
-        ui::with_ticks(
-            ui::panel(Some(("Firmware on the hub", &count)), m).child(
-                ui::body(m)
-                    .child(ui::p_muted(
-                        "The app checks a file before it goes to the hub, and each display checks it again with its \
-                         own keys before installing. Nothing installs until you press Update on a display.",
-                    ))
-                    .child(div().flex().child(add))
-                    .children(official)
-                    .child(list),
-            ),
-        )
-    }
-
-    fn keys_panel(&mut self, m: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let busy = self.model.busy.is_some();
-        let editing = self.model.fw.label_edit.as_ref().map(|e| e.key_id.clone());
-        let mut list = div().flex().flex_col();
-        let rows = self.model.key_rows();
-        if rows.is_empty() {
-            list = list.child(ui::p_muted(
-                "No keys yet. They appear with packages and displays.",
-            ));
-        }
-        for k in rows {
-            let mut uses = Vec::new();
-            if k.packages > 0 {
-                uses.push(format!(
-                    "Signs {} package{} on the hub",
-                    k.packages,
-                    if k.packages == 1 { "" } else { "s" }
-                ));
-            }
-            if !k.trusted_by.is_empty() {
-                uses.push(format!("Trusted by {}", k.trusted_by.join(", ")));
-            }
-            let mut row = div()
+            .map(|b| b.version().to_string());
+        let hint = official.is_some();
+        let official = official.map(|version| {
+            Button::secondary("fw-add-official", format!("Add official firmware {version}"))
+                .icon(Icon::Plus)
+                .enabled(idle)
+                .on_click(|this: &mut Self, _, cx| {
+                    let op = this.model.upload_bundled();
+                    this.run(op, cx);
+                })
+                .draw(self, window, cx)
+        });
+        firmware_card(
+            div()
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
-                .py(px(12.0))
-                .border_b_1()
-                .border_color(c(LINE))
+                .child(text::small(
+                    "The hub keeps a copy of each display firmware version, so displays can update over Wi-Fi. The app \
+                     checks a file before it goes to the hub, and each display checks it again with its own keys. \
+                     Nothing installs until you start an update on a \
+                     display.",
+                ))
+                .child(list)
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .items_center()
                         .gap(px(8.0))
-                        .child(ui::h3(k.signer.name()))
-                        .when(k.signer.kind == SignerKind::Official, |d| {
-                            d.child(ui::tag("Built into the app", MUTED))
-                        })
-                        .when(matches!(k.signer.kind, SignerKind::Labelled(_)), |d| {
-                            d.child(ui::tag("The hub's name for it", MUTED))
-                        }),
+                        .pt(px(8.0))
+                        .children(official)
+                        .child(add),
                 )
-                .child(ui::data(k.signer.fingerprint.clone()))
-                .when(!uses.is_empty(), |d| d.child(ui::label(&uses.join(" · "))));
-            if k.signer.kind != SignerKind::Official {
-                if editing.as_deref() == Some(k.signer.key_id.as_str()) {
-                    let field = self.field(
-                        FieldId::SignerLabel,
-                        "Your name for this key",
-                        "Such as the maker's name. Leave it empty to remove the name. Enter saves.",
-                        window,
-                        cx,
-                    );
-                    let save = self.button("label-save", "Save", Kind::Primary, !busy, cx, |this, _, cx| {
-                        let op = this.model.save_label();
-                        this.run(op, cx);
-                    });
-                    let cancel =
-                        self.button("label-cancel", "Cancel", Kind::Quiet, true, cx, |this, _, _| {
-                            this.model.cancel_label()
-                        });
-                    row = row
-                        .child(field)
-                        .child(div().flex().gap(px(8.0)).child(save).child(cancel));
-                } else {
-                    let id = k.signer.key_id.clone();
-                    let name = self.button(
-                        format!("label-{}", k.signer.key_id),
-                        if k.labelled { "Rename" } else { "Name it" },
-                        Kind::Quiet,
-                        !busy,
-                        cx,
-                        move |this, window, cx| {
-                            this.model.begin_label(&id);
-                            let fh = this.fh(format!("field-{:?}", FieldId::SignerLabel), cx);
-                            window.focus(&fh, cx);
-                        },
-                    );
-                    row = row.child(div().flex().child(name));
-                }
-            }
-            list = list.child(row);
-        }
-        ui::with_ticks(
-            ui::panel(Some(("Makers' keys", "Names")), m).child(
-                ui::body(m)
-                    .child(ui::p_muted(
-                        "Each package is signed with its maker's key. The app names its own official keys; you can \
-                         name the others. Names are kept on the hub, so they are only as trustworthy as the hub: \
-                         the fingerprint is what counts. Compare it with the one the maker publishes.",
-                    ))
-                    .child(list),
-            ),
+                .when(hint, |d| {
+                    d.child(
+                        text::small("The official firmware came with this app. Add it so displays can update.")
+                            .pt(px(8.0)),
+                    )
+                }),
         )
     }
 
-    fn publishers_panel(&mut self, m: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let busy = self.model.busy.is_some();
-        let label = self.field(
-            FieldId::PublisherLabel,
-            "Publisher's name",
-            "Such as the maker, or the computer they build firmware on.",
-            window,
-            cx,
-        );
-        let create = self.button(
-            "publisher-create",
-            "Create publisher string",
-            Kind::Secondary,
-            !busy,
-            cx,
-            |this, _, cx| {
-                let op = this.model.create_publisher();
-                this.run(op, cx);
-            },
-        );
-        let mut body = ui::body(m)
-            .child(ui::p_muted(
-                "A publisher is a firmware maker's hub-firmware tool. It can add packages to this hub and list \
-                 them, and nothing else: installing still takes your Update, and each display's own checks.",
-            ))
-            .child(label)
-            .child(div().flex().child(create));
-        if let Some(s) = self.model.fw.publisher_string.clone() {
-            let shown: String = s
-                .as_bytes()
-                .chunks(24)
-                .map(|c| String::from_utf8_lossy(c).into_owned())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let full = s.to_string();
-            let copy = self.button(
-                "publisher-copy",
-                "Copy publisher string",
-                Kind::Primary,
-                true,
-                cx,
-                move |this, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
-                    this.model.notice = Some(Guidance::done(
-                        "Copied the publisher string",
-                        "Paste it where hub-firmware login asks. It works once, within 10 minutes.",
-                    ));
-                },
-            );
-            body = body.child(
-                div()
-                    .id("publisher-string")
-                    .role(Role::Group)
-                    .aria_label("Publisher string")
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .p(px(14.0))
-                    .border_1()
-                    .border_color(c(LINE))
-                    .child(ui::label("Publisher string: works once, within 10 minutes"))
-                    .child(ui::data(shown))
-                    .child(div().flex().child(copy))
-                    .child(ui::p_muted(
-                        "On the maker's computer, run hub-firmware login and paste it. Then hub-firmware add sends \
-                         a package here.",
-                    )),
-            );
+    fn keys_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let rows = self.model.key_rows();
+        let mut list = div().flex().flex_col().pt(px(4.0));
+        if rows.is_empty() {
+            list =
+                list.child(text::muted("No keys yet. They appear with firmware and displays.").py(px(8.0)));
         }
-        let publishers = self.model.publishers().to_vec();
-        if !publishers.is_empty() {
-            let mut list = div().flex().flex_col().gap(px(8.0)).child(ui::label("Set up"));
-            for p in publishers {
-                let id = p.id.clone();
-                let row = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.0))
-                    .py(px(6.0))
-                    .border_t_1()
-                    .border_color(c(LINE))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(200.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(ui::h3(p.label.clone()))
-                            .child(ui::label(&format!("Paired {}", nz_date(p.created_at)))),
-                    );
-                list = list.child(if p.revoked {
-                    row.child(ui::tag("Removed", MUTED))
-                } else {
-                    row.child(self.button(
-                        format!("publisher-revoke-{id}"),
-                        "Remove",
-                        Kind::Quiet,
-                        !busy,
-                        cx,
-                        move |this, _, _| {
-                            this.model.ask_revoke_publisher(&id);
-                        },
+        for (i, k) in rows.into_iter().enumerate() {
+            list = list.child(self.key_row(i == 0, k, window, cx));
+        }
+        card()
+            .child(card_head("Trusted firmware keys", None, None))
+            .child(
+                card_body()
+                    .pt(px(4.0))
+                    .child(text::small(
+                        "A display only installs firmware signed with a key it trusts.",
                     ))
-                });
-            }
-            body = body.child(list);
-        }
-        ui::with_ticks(ui::panel(Some(("Publishers", "Makers")), m).child(body))
+                    .child(list),
+            )
     }
+
+    fn key_row(&mut self, first: bool, k: KeyRow, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let id = k.signer.key_id.clone();
+        let naming = self.model.fw.label_edit.as_ref().is_some_and(|e| e.key_id == id);
+        // A name is only given with the fingerprint in sight.
+        let open = naming || self.key_details.as_deref() == Some(id.as_str());
+        let official = k.signer.kind == SignerKind::Official;
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(text::body(k.signer.name()).min_w_0().truncate())
+            .when(official, |d| d.child(pill(Tone::Quiet, "Built into this app")))
+            .when(matches!(k.signer.kind, SignerKind::Labelled(_)), |d| {
+                d.child(pill(Tone::Quiet, "The hub's name for it"))
+            });
+        let mut lines: Vec<AnyElement> = Vec::new();
+        lines.push(
+            text::small(if k.trusted_by.is_empty() {
+                "No display trusts it".to_string()
+            } else {
+                format!("Trusted by {}", guidance::all_of(&k.trusted_by))
+            })
+            .into_any_element(),
+        );
+        if open {
+            lines.push(text::fingerprint(k.signer.fingerprint.clone()).into_any_element());
+            if k.packages > 0 {
+                let s = if k.packages == 1 { "" } else { "s" };
+                lines.push(
+                    text::small(format!("Signs {} package{s} on the hub", k.packages)).into_any_element(),
+                );
+            }
+        }
+        let mut buttons = Vec::new();
+        if !official && !naming {
+            let key = id.clone();
+            buttons.push(
+                Button::quiet(
+                    format!("label-{id}"),
+                    if k.labelled { "Rename" } else { "Name it" },
+                )
+                .spoken(format!("Name the key {}", k.signer.fingerprint))
+                .small()
+                .enabled(self.model.busy.is_none())
+                .on_click(move |this: &mut Self, _, _| {
+                    this.model.begin_label(&key);
+                    this.kit.focus_on(field_key::<Self>(FieldId::SignerLabel));
+                })
+                .draw(self, window, cx)
+                .into_any_element(),
+            );
+        }
+        if !naming {
+            buttons.push(self.details_button(&id, open, window, cx));
+        }
+        let row = list_row(first, title, lines, buttons);
+        if !naming {
+            return row;
+        }
+        let field = TextField::new(FieldId::SignerLabel, "Your name for this key")
+            .hint("Such as the maker's name. Leave it empty to remove the name.")
+            .draw(self, window, cx);
+        let cancel = Button::secondary("label-cancel", "Cancel")
+            .small()
+            .on_click(move |this: &mut Self, _, _| {
+                this.model.cancel_label();
+                this.kit.focus_on(format!("label-{id}"));
+            })
+            .draw(self, window, cx);
+        let save = Button::main("label-save", "Save")
+            .small()
+            .enabled(self.model.busy.is_none())
+            .on_click(|this: &mut Self, _, cx| {
+                let op = this.model.save_label();
+                this.run(op, cx);
+            })
+            .draw(self, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .pb(px(10.0))
+            .child(row)
+            .child(text::small(
+                "Names are kept on the hub, so they are only as trustworthy as the hub: the fingerprint is what counts. \
+                 Compare it with the one the maker publishes.",
+            ))
+            .child(field)
+            .child(div().flex().justify_end().gap(px(8.0)).child(cancel).child(save))
+    }
+
+    /// Shows or hides the details of a key: `id` is the key's.
+    pub(super) fn details_button(
+        &mut self,
+        id: &str,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = id.to_string();
+        let label = if open {
+            "Hide key details"
+        } else {
+            "Show key details"
+        };
+        Button::quiet(format!("key-details-{id}"), label)
+            .small()
+            .on_click(move |this: &mut Self, _, _| this.key_details = (!open).then(|| key.clone()))
+            .draw(self, window, cx)
+            .into_any_element()
+    }
+
+    fn publishers_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let idle = self.model.busy.is_none();
+        let mut list = div().flex().flex_col().pt(px(4.0));
+        for (i, p) in self.model.publishers().to_vec().into_iter().enumerate() {
+            let id = p.id.clone();
+            let mut buttons = Vec::new();
+            if !p.revoked {
+                buttons.push(
+                    Button::secondary(format!("publisher-remove-{id}"), "Remove")
+                        .spoken(format!("Remove the publisher {}", p.label))
+                        .small()
+                        .enabled(idle)
+                        .on_click(move |this: &mut Self, _, _| this.model.ask_revoke_publisher(&id))
+                        .draw(self, window, cx)
+                        .into_any_element(),
+                );
+            }
+            let title = div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(text::body(p.label.clone()).min_w_0().truncate())
+                .when(p.revoked, |d| d.child(pill(Tone::Quiet, "Removed")));
+            let added = text::small(format!("Added {}", nz_date(p.created_at)));
+            list = list.child(list_row(i == 0, title, vec![added.into_any_element()], buttons));
+        }
+        let add = Button::secondary("publisher-add", "Add a publisher")
+            .enabled(!self.model.working())
+            .on_click(|this: &mut Self, _, _| this.model.open_publisher())
+            .draw(self, window, cx);
+        card().child(card_head("Firmware publishers", None, None)).child(
+            card_body()
+                .pt(px(4.0))
+                .child(text::small(
+                    "For people who build their own firmware. A publisher's build tool can add firmware files to this \
+                     hub and list them. It can't install anything: that still takes your Update, and each display's \
+                     own checks.",
+                ))
+                .child(list)
+                .child(div().flex().pt(px(8.0)).child(add)),
+        )
+    }
+
+    // ---- add a publisher ---------------------------------------------------------------------------
+
+    pub(super) fn publisher_dialog(&mut self) -> Dialog<Self> {
+        let string = self.model.fw.publisher_string.clone();
+        let made = string.is_some();
+        // As in `helper_dialog`.
+        let (id, title, start) = if made {
+            (
+                "publisher-string",
+                "Paste this string into hub-firmware",
+                SharedString::from("publisher-copy"),
+            )
+        } else {
+            (
+                "publisher",
+                "Add a publisher",
+                field_key::<Self>(FieldId::PublisherLabel),
+            )
+        };
+        Dialog::new(id, title)
+            .width(Width::Wide)
+            .start_on(start)
+            .on_close(|this: &mut Self, _, _| this.model.escape())
+            .body(move |this, window, cx| {
+                let out = column().children(this.problem_here());
+                let Some(s) = string else {
+                    let name = TextField::new(FieldId::PublisherLabel, "Publisher's name")
+                        .hint("Such as the maker, or the computer they build firmware on.")
+                        .draw(this, window, cx);
+                    return out
+                        .child(text::muted(
+                            "A publisher is a firmware maker's hub-firmware tool. It can add packages to this hub and \
+                             list them, and nothing else.",
+                        ))
+                        .child(name);
+                };
+                let copied = this.model.fw.publisher_copied;
+                let shown = this.one_time_string(
+                    "publisher-copy",
+                    "Publisher string",
+                    &s,
+                    copied,
+                    window,
+                    cx,
+                    |this| this.model.fw.publisher_copied = true,
+                );
+                out.child(text::muted(
+                    "It works once, within 10 minutes. It isn't shown again after you close this.",
+                ))
+                .child(shown)
+                .child(heading("On the maker's computer", None).mb_0())
+                .child(text::muted(
+                    "Run hub-firmware login and paste it. Then hub-firmware add sends a package here.",
+                ))
+            })
+            .buttons(move |this, window, cx| {
+                if made {
+                    return vec![this.close_button("Done", window, cx)];
+                }
+                let create = Button::main("publisher-create", "Create publisher string")
+                    .enabled(this.model.busy.is_none())
+                    .on_click(|this: &mut Self, _, cx| {
+                        let op = this.model.create_publisher();
+                        this.run(op, cx);
+                    })
+                    .draw(this, window, cx)
+                    .into_any_element();
+                vec![this.close_button("Cancel", window, cx), create]
+            })
+    }
+}
+
+fn firmware_card(content: Div) -> Div {
+    card()
+        .child(card_head("Display firmware for Wi-Fi updates", None, None))
+        .child(card_body().pt(px(4.0)).child(content))
+}
+
+/// What Settings says about a package on the hub.
+fn package_lines(p: &PackageRow) -> Vec<AnyElement> {
+    let mut lines = vec![
+        text::small(format!(
+            "For {}.",
+            hardware_words(&p.device_type, &p.hardware_revisions)
+        ))
+        .into_any_element(),
+        text::small(format!(
+            "Added {}, {}.{}",
+            nz_date(p.uploaded_at),
+            size_text(p.size),
+            if p.for_usb_install() || p.damaged {
+                ""
+            } else {
+                " It can't be installed over USB."
+            }
+        ))
+        .into_any_element(),
+    ];
+    lines.extend(signed_by(&p.signer));
+    if !p.offered_to.is_empty() {
+        lines.push(
+            text::small(format!("On offer to {}.", guidance::all_of(&p.offered_to)))
+                .text_color(c(TEXT_BODY))
+                .into_any_element(),
+        );
+    }
+    if p.damaged {
+        lines.push(
+            text::small(
+                "The hub couldn't read this package's details. Add the same file again to repair it.",
+            )
+            .text_color(c(WARN_TEXT))
+            .into_any_element(),
+        );
+    }
+    lines.extend(
+        p.summary
+            .clone()
+            .map(|note| maker_note(note).pt(px(4.0)).into_any_element()),
+    );
+    lines
 }

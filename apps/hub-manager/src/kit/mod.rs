@@ -47,9 +47,11 @@ use gpui::{
 };
 
 pub use button::Button;
-pub use card::{band, card, card_body, card_head, heading, AddTile, Tile};
+pub use card::{
+    band, card, card_body, card_head, fact, fact_mono, fact_under, foot, heading, list_row, AddTile, Tile,
+};
 pub use choice::{Segmented, Tick};
-pub use command::{command_box, command_pieces};
+pub use command::{command_box, command_pieces, copy_box};
 pub use dialog::{Dialog, Width};
 pub use field::{field_key, TextField};
 pub use menu::{open as open_menu, Menu};
@@ -147,6 +149,8 @@ pub struct Kit<V: View> {
     /// The control that lost focus only because it was turned off, to have it again if it is turned
     /// on before focus goes anywhere else.
     waiting: Option<FocusHandle>,
+    /// A control to give focus to once it is drawn. See [`Kit::focus_on`].
+    wanted: Option<SharedString>,
     scrolls: HashMap<SharedString, ScrollHandle>,
     /// Focus has just moved by keyboard, so whatever has it may need scrolling into view.
     tabbed: bool,
@@ -181,6 +185,7 @@ impl<V: View> Kit<V> {
             field_bounds: Rc::default(),
             dragging: None,
             waiting: None,
+            wanted: None,
             scrolls: HashMap::new(),
             tabbed: false,
             reached: Rc::default(),
@@ -210,6 +215,12 @@ impl<V: View> Kit<V> {
     /// Scrolls every area back to its top, for a change of section.
     pub fn reset_scroll(&mut self) {
         self.scrolls.clear();
+    }
+
+    /// Gives focus to a control, by its id, once the next frame has drawn it: for a field that the same
+    /// click makes appear.
+    pub fn focus_on(&mut self, id: impl Into<SharedString>) {
+        self.wanted = Some(id.into());
     }
 
     /// The control's focus handle. Behind an open dialog it isn't a tab stop.
@@ -242,6 +253,10 @@ impl<V: View> Kit<V> {
             .waiting
             .as_ref()
             .and_then(|w| usable(&self.focus, |_, h| h == w));
+        let wanted = self
+            .wanted
+            .take()
+            .and_then(|id| usable(&self.focus, |i, _| *i == id));
         let lost = end_frame(&mut self.focus, |h| h.is_focused(window));
         if off.is_some() {
             self.waiting = off;
@@ -254,6 +269,14 @@ impl<V: View> Kit<V> {
                 window.focus(&again, cx);
                 cx.notify();
             });
+        }
+        if let Some(wanted) = wanted {
+            self.waiting = None;
+            cx.defer_in(window, move |_, window, cx| {
+                window.focus(&wanted, cx);
+                cx.notify();
+            });
+            return;
         }
         if lost || window.focused(cx).is_none() {
             window.focus(&holder, cx);

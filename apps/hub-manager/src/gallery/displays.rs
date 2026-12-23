@@ -17,15 +17,17 @@ use hub_protocol::{DataQuality, Page, Snapshot};
 
 use super::sample::{now, number, page, pages, words, DAY, HOUR, MINUTE};
 use crate::app::Manager;
-use crate::firmware::{fingerprint, ProgressCell, Step, OFFICIAL_KEYS};
+use crate::firmware::{
+    bundle_firmware, fingerprint, Bundled, Loaded, ProgressCell, Step, OFFICIAL_BOARD, OFFICIAL_KEYS,
+};
 use crate::kit;
-use crate::model::{Busy, EnrolStage, Failure, InstallStage, Model, Outcome, PortInfo, Refresh, Shelf};
+use crate::model::{
+    Busy, EnrolStage, Failure, InstallStage, Model, Outcome, PendingKeys, PortInfo, Refresh, Shelf,
+};
 use crate::settings::SavedHub;
 
-const KIND: &str = "desk-display";
-const BOARD: &str = "rev-a";
-const OLD: &str = "0.1.0";
-const NEW: &str = "0.1.1";
+pub(super) const OLD: &str = "0.1.0";
+pub(super) const NEW: &str = "0.1.1";
 
 /// Makes a scene's model from the two usual displays: Desk, up to date, and Kitchen, with an update
 /// waiting.
@@ -47,13 +49,13 @@ pub(super) fn after(
 /// What the hub holds besides displays.
 pub(super) struct Hub {
     pub pages: Vec<PageView>,
-    packages: Vec<FirmwarePackageView>,
+    pub packages: Vec<FirmwarePackageView>,
     /// The keys the owner has named.
-    signers: Vec<SignerView>,
+    pub signers: Vec<SignerView>,
     /// The setup checklist still shows.
-    checklist: bool,
+    pub checklist: bool,
     /// A hub from before signed updates and page ticks.
-    old: bool,
+    pub old: bool,
 }
 
 /// One display, and the pages ticked on it.
@@ -98,7 +100,7 @@ pub(super) fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
     }
     let refresh = Refresh {
         status: HubStatus {
-            version: "0.1.1".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
             started_at: now().plus_seconds(-9 * DAY),
             now: now(),
             clock_synchronised: Some(true),
@@ -132,8 +134,8 @@ pub(super) fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
         }),
         firmware_error: None,
     };
-    let saved = SavedHub::new("raspberrypi.local", 8443, &[0xab; 32], "This computer", now());
-    let mut model = Model::new(Some(saved), "This computer").with_guide_dismissed(!hub.checklist);
+    let saved = SavedHub::new("raspberrypi.local", 8443, &[0xab; 32], "Study PC", now());
+    let mut model = Model::new(Some(saved), "Study PC").with_guide_dismissed(!hub.checklist);
     model.finish(Ok(Outcome::Refreshed(Some(refresh))), Instant::now());
     model
 }
@@ -167,9 +169,9 @@ pub(super) fn display(id: &str, name: &str, version: &str, seen: i64, ticked: &[
             enrolled_at: now().plus_seconds(-30 * DAY),
             last_seen_at: Some(now().plus_seconds(-seen)),
             device: Some(DeviceInfo {
-                device_type: KIND.into(),
+                device_type: OFFICIAL_BOARD.device_type.into(),
                 firmware_version: version.into(),
-                hardware_revision: BOARD.into(),
+                hardware_revision: OFFICIAL_BOARD.hardware_revision.into(),
                 protocol_version: 1,
                 firmware: Some(FirmwareInfo {
                     key_ids: vec![OFFICIAL_KEYS[0].into()],
@@ -194,8 +196,8 @@ pub(super) fn package(id: char, version: &str, note: Option<&str>) -> FirmwarePa
     let key = OFFICIAL_KEYS[0].to_string();
     FirmwarePackageView {
         package_id: id.to_string().repeat(64),
-        device_type: KIND.into(),
-        hardware_revisions: vec![BOARD.into()],
+        device_type: OFFICIAL_BOARD.device_type.into(),
+        hardware_revisions: vec![OFFICIAL_BOARD.hardware_revision.into()],
         firmware_version: version.into(),
         security_counter: 1,
         summary: note.map(Into::into),
@@ -480,7 +482,7 @@ pub fn update_unknown_maker(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 fn not_official(maker: Option<&str>, cx: &mut App) -> AnyView {
-    const KEY: &str = "0123456789abcdef0123456789abcdef";
+    const KEY: &str = OTHER_KEY;
     after(
         |hub, displays| {
             let mut p = package('b', NEW, Some("Adds a bus timetable page."));
@@ -556,7 +558,7 @@ pub fn add(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol();
+            m.open_enrol(Instant::now());
         },
         cx,
     )
@@ -567,7 +569,7 @@ pub fn add_problem(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol();
+            m.open_enrol(Instant::now());
             m.enrol.name.clear();
             m.create_setup();
         },
@@ -586,36 +588,41 @@ pub fn add_ports(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol();
+            m.open_enrol(Instant::now());
             m.enrol.stage = EnrolStage::Ready;
             m.enrol.scanned = true;
             m.enrol.ports = ports();
-            m.enrol.bundle = Some(Bundle {
-                format: String::new(),
-                version: 1,
-                hub: HubLocation {
-                    hosts: Vec::new(),
-                    port: 8443,
-                    server_name: String::new(),
-                    trust_anchors: Vec::new(),
-                },
-                enrolment: Enrolment {
-                    secret: String::new(),
-                    expires_at: now().plus_seconds(10 * MINUTE),
-                },
-                wifi: None,
-                firmware: None,
-            });
+            m.enrol.bundle = Some(bundle());
         },
         cx,
     )
+}
+
+/// Setup details that hold nothing.
+fn bundle() -> Bundle {
+    Bundle {
+        format: String::new(),
+        version: 1,
+        hub: HubLocation {
+            hosts: Vec::new(),
+            port: 8443,
+            server_name: String::new(),
+            trust_anchors: Vec::new(),
+        },
+        enrolment: Enrolment {
+            secret: String::new(),
+            expires_at: now().plus_seconds(10 * MINUTE),
+        },
+        wifi: None,
+        firmware: None,
+    }
 }
 
 pub fn add_waiting(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol();
+            m.open_enrol(Instant::now());
             m.enrol.stage = EnrolStage::Waiting {
                 how: "Sent the setup details to COM5".into(),
             };
@@ -624,8 +631,199 @@ pub fn add_waiting(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// Another maker's package, for hardware the app doesn't know, with a key it doesn't either.
+pub(super) fn another_makers(id: char, version: &str, note: Option<&str>) -> FirmwarePackageView {
+    let mut p = package(id, version, note);
+    p.device_type = "kea-timetable".into();
+    p.hardware_revisions = vec!["rev-a".into(), "rev-b".into()];
+    p.signer_key_id = OTHER_KEY.into();
+    p.signer_fingerprint = fingerprint(OTHER_KEY);
+    p
+}
+
+pub(super) const OTHER_KEY: &str = "0123456789abcdef0123456789abcdef";
+
 pub fn install(_: &mut Window, cx: &mut App) -> AnyView {
-    after(|_, _| {}, Model::open_install, cx)
+    after(
+        |hub, _| hub.packages.push(another_makers('d', "2.4.0", None)),
+        Model::open_install,
+        cx,
+    )
+}
+
+/// The same from a display's own menu, with the official firmware that came with the app.
+pub fn reinstall(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |hub, _| hub.packages.push(another_makers('d', "2.4.0", None)),
+        |m| {
+            m.fw.bundled = Some(bundled());
+            m.open_reinstall("kitchen");
+        },
+        cx,
+    )
+}
+
+/// A package made and signed here, in memory, with a new key that nothing trusts.
+fn made_up() -> Loaded {
+    use firmware_package::{build_and_sign, Release, SigningKey, UsbLayout, UsbPartFile};
+    let part = |name: &str, offset, bytes| UsbPartFile {
+        name: name.into(),
+        offset,
+        bytes,
+    };
+    let release = Release {
+        device_type: OFFICIAL_BOARD.device_type.into(),
+        hardware_revisions: vec![OFFICIAL_BOARD.hardware_revision.into()],
+        firmware_version: NEW.into(),
+        security_counter: 1,
+        summary: Some("A made-up release, for this picture.".into()),
+        key_set: None,
+        usb_install: Some(UsbLayout {
+            chip: "esp32s3".into(),
+            min_flash_bytes: 16 * 1024 * 1024,
+            app_offset: 0x10000,
+            parts: vec![
+                part("bootloader", 0, vec![1; 300]),
+                part("partition-table", 0x8000, vec![2; 200]),
+            ],
+        }),
+    };
+    let key = SigningKey::generate().expect("a key").0;
+    let built = build_and_sign(&key, &release, &[9; 5000]).expect("a package");
+    Loaded::check(built.bytes).expect("a good package")
+}
+
+pub(super) fn bundled() -> Bundled {
+    Bundled {
+        loaded: made_up(),
+        board: OFFICIAL_BOARD,
+    }
+}
+
+/// A package chosen for an install, and the display's details to fill in.
+pub fn install_ready(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_install();
+            m.fw.install.loaded = Some(made_up());
+            m.fw.install.stage = InstallStage::Ready;
+            m.fw.install.scanned = true;
+            m.enrol.ports = ports();
+        },
+        cx,
+    )
+}
+
+/// Add a display carrying on after an install whose setup details weren't sent.
+pub fn add_unfinished(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, unfinished, cx)
+}
+
+/// The same once it has been closed.
+pub fn unfinished_closed(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            unfinished(m);
+            m.escape();
+        },
+        cx,
+    )
+}
+
+fn unfinished(m: &mut Model) {
+    let loaded = made_up();
+    m.open_enrol(Instant::now());
+    m.enrol.name.set("Hall");
+    m.enrol.stage = EnrolStage::Ready;
+    m.enrol.scanned = true;
+    m.enrol.ports = ports();
+    m.enrol.bundle = Some(bundle());
+    m.pending_firmware = Some(PendingKeys {
+        firmware: bundle_firmware(&loaded.checked),
+        port: "COM5".into(),
+        keys: loaded.trusted_keys(&[]),
+        include: true,
+    });
+}
+
+/// A display's details, trusting two keys.
+pub fn details(_: &mut Window, cx: &mut App) -> AnyView {
+    let model = model(|_, displays| {
+        if let Some(f) = displays[1].view.device.as_mut().and_then(|i| i.firmware.as_mut()) {
+            f.key_ids.push(OTHER_KEY.into());
+        }
+    });
+    with_details(model, cx)
+}
+
+/// The same for a display that has never checked in.
+pub fn details_unknown(_: &mut Window, cx: &mut App) -> AnyView {
+    let model = model(|_, displays| {
+        displays[1].view.device = None;
+        displays[1].view.last_seen_at = None;
+    });
+    with_details(model, cx)
+}
+
+fn with_details(model: Model, cx: &mut App) -> AnyView {
+    cx.new(|cx| {
+        let mut view = Manager::for_gallery(model, cx);
+        view.show_details("kitchen");
+        view
+    })
+    .into()
+}
+
+/// A change that didn't reach the hub, after the check that followed failed too.
+pub fn lost(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.toggle_tick("desk", "note");
+            m.save_due_ticks();
+            let error = || Failure::Client(ClientError::Unreachable("made up".into()));
+            m.finish(Err(error()), Instant::now());
+            m.refresh();
+            m.finish(Err(error()), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// An update under way on one display and waiting for the other.
+pub fn two_updates(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| {
+            let mut hall = display("hall", "Hall", OLD, MINUTE, &["note"]);
+            give(&mut hall, offer(NEW, "downloading", MINUTE));
+            displays[0] = hall;
+        },
+        cx,
+    )
+}
+
+/// Something being done, with no dialog open and with one.
+pub fn working(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.busy = Some(Busy::Offering { done: String::new() });
+        },
+        cx,
+    )
+}
+
+pub fn add_working(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol(Instant::now());
+            m.create_setup();
+        },
+        cx,
+    )
 }
 
 pub fn installing(_: &mut Window, cx: &mut App) -> AnyView {

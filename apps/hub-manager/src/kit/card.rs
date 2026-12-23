@@ -57,6 +57,75 @@ pub fn band(title: impl Into<SharedString>, aside: Option<AnyElement>) -> Div {
         .child(heading(title, aside))
 }
 
+/// The last part of a card, below a divider: a few words, and a button at the right.
+pub fn foot(words: impl Into<SharedString>, button: impl IntoElement) -> Div {
+    card_body()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .border_t_1()
+        .border_color(c(LINE_RULE))
+        .child(text::small(words).flex_1().min_w_0())
+        .child(button)
+}
+
+/// How wide a fact's name is, so that facts under each other line up.
+const FACT_NAME: f32 = 144.0;
+
+/// One fact in a list of them: what it is, and its value.
+pub fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
+    fact_of(name, text::body(value))
+}
+
+/// The same for something typed or copied, such as an address.
+pub fn fact_mono(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
+    fact_of(name, text::mono(value))
+}
+
+/// A second line under a fact's value.
+pub fn fact_under(line: Div) -> Div {
+    line.pl(px(FACT_NAME + 8.0))
+}
+
+fn fact_of(name: impl Into<SharedString>, value: Div) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(8.0))
+        .py(px(4.0))
+        .child(text::muted(name).flex_none().w(px(FACT_NAME)))
+        .child(value.flex_1().min_w_0())
+}
+
+/// A row in a card's or a dialog's list: what it is and the lines under that, then its buttons. Every
+/// row but the first has a divider above it.
+pub fn list_row(
+    first: bool,
+    title: impl IntoElement,
+    lines: Vec<AnyElement>,
+    buttons: Vec<AnyElement>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .py(px(10.0))
+        .when(!first, |d| d.border_t_1().border_color(c(LINE_RULE)))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .flex_col()
+                .gap(px(2.0))
+                .min_w_0()
+                .child(title)
+                .children(lines),
+        )
+        .when(!buttons.is_empty(), |d| {
+            d.child(div().flex().flex_none().gap(px(8.0)).children(buttons))
+        })
+}
+
 /// A section heading inside a card, with something after it. To push that to the right edge, wrap
 /// it in an element with `ml_auto`.
 pub fn heading(title: impl Into<SharedString>, aside: Option<AnyElement>) -> Div {

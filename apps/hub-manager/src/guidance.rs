@@ -158,7 +158,7 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             format!(
                 "The server at {address} answered with a different key from the hub you paired with. Something may \
                  be pretending to be your hub, so nothing was sent. If you reinstalled the hub without restoring its \
-                 backup, forget it in Settings and pair again. Otherwise, check your network."
+                 backup, use Disconnect from hub in Settings, then pair again. Otherwise, check your network."
             ),
             Next::None,
         ),
@@ -264,10 +264,15 @@ pub fn from_pairing(e: &PairingError) -> Guidance {
         PairingError::Damaged => "Part of the pairing string is missing or mistyped",
         PairingError::NoHost => "The pairing string has no hub address",
     };
+    // A sentence of its own here, though not where it comes from.
+    let mut why = e.to_string();
+    if let Some(first) = why.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
     Guidance::problem(
         title,
         format!(
-            "{e}. On the Pi, run sudo -u display-hub hubd pair-admin, then copy the whole line starting with dh1."
+            "{why}. On the Pi, run sudo -u display-hub hubd pair-admin, then copy the whole line starting with dh1."
         ),
         Next::None,
     )
@@ -396,6 +401,15 @@ pub fn from_install(e: &InstallError, port: &str) -> Guidance {
     }
 }
 
+/// "Desk", "Desk and Kitchen", "Desk, Kitchen and Hall".
+pub fn all_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// How the app's sentences name a signing key: by the app's own name for an official key, by the
 /// hub's name for a key the owner named (which is only as trustworthy as the hub), and always with
 /// its fingerprint.
@@ -407,11 +421,20 @@ pub fn signer_phrase(s: &Signer) -> String {
     }
 }
 
+/// Who signed something, in the app's words, for a place that gives the fingerprint a line of its own.
+pub fn signer_words(s: &Signer) -> String {
+    match &s.kind {
+        SignerKind::Official => s.name().to_string(),
+        SignerKind::Labelled(l) => format!("the key the hub calls \"{l}\""),
+        SignerKind::Unknown => "a maker this app doesn't know".into(),
+    }
+}
+
 /// What a display card says when the display has used up its update attempts for now.
 pub fn paused_words(name: &str) -> String {
     format!(
-        "{name} has tried five updates recently and is pausing to protect its memory. It will try again after \
-         about four hours switched on. To update now, use Reinstall firmware over USB in its … \
+        "{name} has tried 5 updates recently and is pausing to protect its memory. It will try again after \
+         about 4 hours switched on. To update now, use Reinstall firmware over USB in its … \
          menu."
     )
 }
@@ -450,7 +473,7 @@ pub fn offer_words(
         ),
         Phase::Restarting => (
             format!("Downloading and installing firmware {v}"),
-            "It should be starting the new firmware by now. If that doesn't start properly within five minutes, \
+            "It should be starting the new firmware by now. If that doesn't start properly within 5 minutes, \
              it goes back by itself."
                 .into(),
         ),

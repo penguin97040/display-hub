@@ -1,42 +1,36 @@
 //! The window, drawn from the model: the top bar, the section under it and the dialogs over it.
 //! Clicks and keys become model calls, and any resulting operation runs on the worker (`run`).
 //!
-//! Displays, Pages, the top bar, notices and dialogs are drawn with the kit. The other sections and pairing
-//! still draw themselves with `ui` and `theme`, inside [`Manager::old_section`].
+//! Each section has a file of its own here, and `setup` is what shows until the app is paired.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::accesskit::{Role, Toggled};
-use gpui::{
-    canvas, div, fill, font, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context, CursorStyle,
-    Div, ElementId, FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, ShapedLine, SharedString, Stateful, TextRun, Window,
-};
+use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, KeyDownEvent, SharedString, Window};
 
 use crate::field::Field;
-use crate::guidance::{Guidance, Next, Tone};
+use crate::guidance::{Next, Tone};
 use crate::kit::icon::Icon;
-use crate::kit::{self, scroll_area, Button, Kit, Notice, Tab, TopBar, View};
-use crate::model::{self, Failure, Model, Op, Section};
-use crate::shown::{self, Shown};
-use crate::theme::*;
-use crate::ui::{self, c, Metrics};
+use crate::kit::tokens::{SPACE_GAP, SPACE_WINDOW};
+use crate::kit::{
+    self, command_box, copy_box, narrow, scroll_area, window_padding, Button, Kit, Notice, Tab, TopBar, View,
+};
+use crate::model::{Failure, Model, Op, Section, SettingsTab};
 use crate::worker::{self, Ctx};
-use usage::Service;
 
 mod dialogs;
 mod displays;
 mod firmware_view;
+mod hub;
 mod pages;
+mod settings_view;
+mod setup;
 
 const MAC: bool = cfg!(target_os = "macos");
 
-type HoverListener = Box<dyn Fn(&bool, &mut Window, &mut App)>;
-const FIELD_TEXT: f32 = 16.0;
+/// Room for the focus ring of a control at the top of what scrolls, which cuts off what is above it.
+const RING: f32 = 4.0;
 
 /// Which form a template's settings are on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -80,11 +74,14 @@ pub enum FieldId {
     HelperOther,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Primary,
-    Secondary,
-    Quiet,
+/// A dialog that only the window keeps: it asks for nothing the model would do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Over {
+    /// "Install another version" on a display, by its id.
+    Versions(String),
+    /// "Display details", by its id.
+    Details(String),
+    UpdateHub,
 }
 
 pub struct Manager {
@@ -92,22 +89,15 @@ pub struct Manager {
     /// What operations run with. `None` in the gallery, where they go nowhere.
     ctx: Option<Arc<Ctx>>,
     kit: Kit<Self>,
-    /// The section that was last drawn, to start a new one from its top.
-    drawn: Section,
+    /// The section and the part of Settings last drawn, to start a new one from its top.
+    drawn: (Section, SettingsTab),
     /// The page each display's preview is on, by the display's id.
     previewing: HashMap<String, String>,
-    /// The display "Install another version" is open for.
-    versions_for: Option<String>,
-    // The rest is for the old controls (`fh`, `button`, `field`); the kit has its own.
-    /// Focus handles by element, and whether this frame drew them.
-    focus: HashMap<SharedString, (FocusHandle, bool)>,
-    /// The control under the pointer. Hover colours are decided at render from this, because GPUI
-    /// applies a hover style's text colour too late for text inside the element.
-    hovered: Option<SharedString>,
-    /// Where each field was last drawn, for placing the caret on a click.
-    field_bounds: Rc<RefCell<HashMap<FieldId, Bounds<Pixels>>>>,
-    /// The field a pressed mouse button is selecting in, until the button is released.
-    dragging: Option<FieldId>,
+    over: Option<Over>,
+    /// Whose key details are showing in Settings: a key's id, or `settings_view::HUB_KEY`.
+    key_details: Option<String>,
+    /// The command to update the hub was put on the clipboard.
+    update_copied: bool,
     smoke_test: bool,
 }
 
@@ -148,18 +138,22 @@ impl Manager {
         Self::with(model, None, cx)
     }
 
+    /// Shows a key's details in Settings, by the key's id, or the hub's with `None`.
+    #[cfg(feature = "dev-gallery")]
+    pub fn show_key_details(&mut self, key: Option<&str>) {
+        self.key_details = Some(key.unwrap_or(settings_view::HUB_KEY).to_string());
+    }
+
     fn with(model: Model, ctx: Option<Arc<Ctx>>, cx: &mut Context<Self>) -> Self {
         Self {
-            drawn: model.section,
+            drawn: (model.section, model.settings_tab),
             model,
             ctx,
             kit: Kit::new(cx),
             previewing: HashMap::new(),
-            versions_for: None,
-            focus: HashMap::new(),
-            hovered: None,
-            field_bounds: Rc::default(),
-            dragging: None,
+            over: None,
+            key_details: None,
+            update_copied: false,
             smoke_test: false,
         }
     }
@@ -193,62 +187,6 @@ impl Manager {
             });
         })
         .detach();
-    }
-
-    fn is_hot(&self, id: &SharedString) -> bool {
-        self.hovered.as_ref() == Some(id)
-    }
-
-    fn track_hover(id: SharedString, cx: &mut Context<Self>) -> HoverListener {
-        Box::new(cx.listener(move |this, over: &bool, _, cx| {
-            if *over {
-                this.hovered = Some(id.clone());
-            } else if this.hovered.as_ref() == Some(&id) {
-                this.hovered = None;
-            }
-            cx.notify();
-        }))
-    }
-
-    fn fh(&mut self, key: impl Into<SharedString>, cx: &mut Context<Self>) -> FocusHandle {
-        // Nothing behind a dialog is a tab stop.
-        let stop = !self.kit.dialog_open();
-        let e = self
-            .focus
-            .entry(key.into())
-            .or_insert_with(|| (cx.focus_handle(), false));
-        e.0 = e.0.clone().tab_stop(stop);
-        e.1 = true;
-        e.0.clone()
-    }
-
-    /// Drops handles this frame didn't draw. If one had focus, the kit takes it for the window.
-    fn prune_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut lost = false;
-        self.focus.retain(|_, (h, used)| {
-            let keep = std::mem::replace(used, false);
-            lost |= !keep && h.is_focused(window);
-            keep
-        });
-        if lost {
-            window.blur(cx);
-        }
-    }
-
-    /// The text offset in a field under a window x position, allowing for the field's scroll.
-    /// A position outside the field clamps to its start or end.
-    fn field_at(&mut self, id: FieldId, x: Pixels, window: &Window) -> Option<usize> {
-        let b = *self.field_bounds.borrow().get(&id)?;
-        let f = self.field_mut(id)?;
-        let (shown, caret) = (f.shown(), f.shown_offset(f.caret));
-        let at = caret_index(
-            &shown,
-            caret,
-            f32::from(x - b.origin.x),
-            f32::from(b.size.width),
-            window,
-        );
-        Some(f.text_offset(at))
     }
 
     /// Enter in a field submits its form.
@@ -298,263 +236,41 @@ impl Manager {
         cx.notify();
     }
 
-    // ---- interactive parts ------------------------------------------------------------------------
-
-    #[allow(clippy::too_many_arguments)]
-    fn button(
-        &mut self,
-        id: impl Into<SharedString>,
-        text: &str,
-        kind: Kind,
-        enabled: bool,
-        cx: &mut Context<Self>,
-        on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
-        let id: SharedString = id.into();
-        let fh = self.fh(id.clone(), cx);
-        let hot = enabled && self.is_hot(&id);
-        let (fg, bg, border) = match (kind, enabled, hot) {
-            (_, false, _) => (MUTED, BLACK, LINE),
-            (Kind::Primary, _, false) => (BLACK, BEAK, BEAK),
-            (Kind::Primary, _, true) => (BLACK, TEXT, TEXT),
-            (Kind::Secondary, _, false) => (BEAK, BLACK, BEAK),
-            (Kind::Secondary, _, true) => (BLACK, BEAK, BEAK),
-            (Kind::Quiet, _, false) => (MUTED, BLACK, MUTED),
-            (Kind::Quiet, _, true) => (TEXT, BLACK, TEXT),
-        };
-        let face = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_h(px(TARGET_MIN - 4.0))
-            .px(px(18.0))
-            .bg(c(bg))
-            .border_1()
-            .border_color(c(border))
-            .text_color(c(fg))
-            .font_family(FONT_MONO)
-            .text_size(px(BUTTON_SIZE))
-            .child(ui::spaced(&ui::caps(text), BUTTON_SIZE, BUTTON_TRACKING_EM));
-        div()
-            .id(ElementId::Name(id.clone()))
-            .on_hover(Self::track_hover(id, cx))
-            .role(Role::Button)
-            .aria_label(SharedString::from(ui::plain(text)))
-            .when(!enabled, |d| {
-                d.a11y_synthetic_children(|b| b.parent_node().set_disabled())
-            })
-            // Disabled controls aren't tab stops.
-            .when(enabled, |d| d.track_focus(&fh))
-            .flex_none()
-            // The 2 px focus frame sits just outside the button, like `outline-offset`.
-            .p(px(2.0))
-            .border_2()
-            .border_color(c(BLACK))
-            .focus_visible(|s| s.border_color(c(BEAK)))
-            .when(enabled, |d| d.cursor_pointer())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if enabled {
-                    on(this, window, cx);
-                    cx.notify();
-                }
-            }))
-            .child(face)
-    }
-
-    /// A labelled single-line text field.
-    fn field(
-        &mut self,
-        id: FieldId,
-        label: &str,
-        hint: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let key: SharedString = format!("field-{id:?}").into();
-        let fh = self.fh(key.clone(), cx);
-        let focused = fh.is_focused(window);
-        let Some(f) = self.field_mut(id).cloned() else {
-            return div();
-        };
-        let shown = f.shown();
-        let bounds_store = self.field_bounds.clone();
-        let fh_click = fh.clone();
-        let input = div()
-            .id(ElementId::Name(key))
-            .role(Role::TextInput)
-            .aria_label(SharedString::from(label.to_string()))
-            .when(!f.masked(), |d| d.aria_value(SharedString::from(f.text.clone())))
-            .when(!hint.is_empty(), |d| {
-                d.aria_description(SharedString::from(hint.to_string()))
-            })
-            .track_focus(&fh)
-            .w_full()
-            .p(px(1.0))
-            .border_1()
-            .border_color(c(if focused { BEAK } else { BLACK }))
-            .cursor(CursorStyle::IBeam)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.focus(&fh_click, cx);
-                    let at = this.field_at(id, e.position.x, window);
-                    if let Some(f) = this.field_mut(id) {
-                        if e.click_count >= 3 {
-                            f.select_all();
-                        } else if e.click_count == 2 {
-                            f.select_word(at.unwrap_or(0));
-                        } else {
-                            f.begin_drag(at.unwrap_or(0), e.modifiers.shift);
-                        }
-                    }
-                    // Only a single click starts a drag: a double or triple click keeps its word or
-                    // whole selection however the pointer moves before the button is let go.
-                    this.dragging = (e.click_count == 1).then_some(id);
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                let k = e.keystroke.key.as_str();
-                if matches!(k, "tab" | "escape" | "f5") {
-                    return;
-                }
-                if k == "enter" {
-                    cx.stop_propagation();
-                    return this.send_form(id, cx);
-                }
-                let md = e.keystroke.modifiers;
-                let command = if MAC { md.platform } else { md.control };
-                let word = if MAC { md.alt } else { md.control };
-                let typed = e.keystroke.key_char.clone();
-                let mut pasted = None;
-                let edit = {
-                    let Some(f) = this.field_mut(id) else { return };
-                    let mut clip = |w: Option<String>| match w {
-                        Some(t) => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(t));
-                            None
-                        }
-                        None => {
-                            let t = cx.read_from_clipboard().and_then(|c| c.text());
-                            pasted.clone_from(&t);
-                            t
-                        }
-                    };
-                    f.key(k, md.shift, word, command, typed.as_deref(), &mut clip)
-                };
-                // A pairing string is secret: once it's in the field, clear it from the clipboard.
-                if id == FieldId::Pairing && pasted.is_some_and(|t| t.trim().starts_with("dh1.")) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                }
-                if edit.changed {
-                    this.model.typing();
-                }
-                if edit.handled {
-                    cx.stop_propagation();
-                }
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .h(px(TARGET_MIN - 4.0))
-                    .px(px(12.0))
-                    .flex()
-                    .items_center()
-                    .border_1()
-                    .border_color(c(if focused { BEAK } else { MUTED }))
-                    .bg(c(BLACK))
-                    .child(field_canvas(f, shown, focused, id, bounds_store)),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .w_full()
-            .child(ui::label(label))
-            .child(input)
-            .when(!hint.is_empty(), |d| {
-                d.child(ui::p_muted(hint.to_string()).text_size(px(14.0)))
-            })
-    }
-
     // ---- frame --------------------------------------------------------------------------------------
-
-    /// The app head: mark, title, one sentence and the page's actions.
-    fn head(&mut self, title: &str, lead: &str, m: Metrics, cx: &mut Context<Self>) -> Div {
-        let can_refresh = self.model.connected() && self.model.busy.is_none();
-        let refresh = self.button(
-            "refresh",
-            "Refresh",
-            Kind::Secondary,
-            can_refresh,
-            cx,
-            |this, _, cx| {
-                let op = this.model.refresh();
-                this.run(op, cx);
-            },
-        );
-        ui::with_ticks(
-            div()
-                .relative()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(20.0))
-                .p(px(m.pad))
-                .bg(c(BLACK))
-                .border_1()
-                .border_color(c(LINE))
-                .child(ui::mark("mark", (m.h1 * 1.05).clamp(40.0, 80.0), BEAK))
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("h1-{title}").into()))
-                        .role(Role::Heading)
-                        .aria_level(1)
-                        .aria_label(SharedString::from(title.to_string()))
-                        .child(ui::h1(title.to_string(), m)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(260.0))
-                        .max_w(px(640.0))
-                        .child(ui::p_muted(lead.to_string())),
-                )
-                .when(self.model.connected(), |d| {
-                    d.child(div().ml_auto().child(refresh))
-                }),
-        )
-    }
 
     /// The top bar's sections, with what needs looking at. None are lit, or lead anywhere, until the
     /// app is paired.
     fn top_bar(&self) -> TopBar {
+        let now = Instant::now();
+        let updates = (self.model.updates_waiting(now), self.model.updates_under_way(now));
+        // Checking the hub goes on by itself, every few seconds at times, so it isn't said.
+        let working = self
+            .model
+            .busy
+            .as_ref()
+            .filter(|_| self.model.working())
+            .map(|b| SharedString::from(b.label()));
         let tabs = Section::ALL.into_iter().map(|s| {
             let tab = Tab::new(s.label());
             match (s, self.model.online) {
                 (Section::Settings, _) => tab.icon(Icon::Gear),
-                (Section::Displays, _) => match self.model.updates_waiting(Instant::now()) {
-                    0 => tab,
-                    1 => tab.state(kit::Tone::Warn, "1 display firmware update available"),
-                    n => tab.state(kit::Tone::Warn, format!("{n} display firmware updates available")),
+                (Section::Displays, _) => match updates {
+                    (0, 0) => tab,
+                    (0, 1) => tab.state(kit::Tone::Warn, "1 display firmware update under way"),
+                    (0, n) => tab.state(kit::Tone::Warn, format!("{n} display firmware updates under way")),
+                    (1, _) => tab.state(kit::Tone::Warn, "1 display firmware update available"),
+                    (n, _) => tab.state(kit::Tone::Warn, format!("{n} display firmware updates available")),
                 },
                 (Section::Hub, Some(true)) => tab.state(kit::Tone::Good, "Hub online"),
                 (Section::Hub, Some(false)) => tab.state(kit::Tone::Bad, "Can't reach the hub"),
                 _ => tab,
             }
         });
-        if self.model.connected() {
-            TopBar {
-                tabs: tabs.collect(),
-                current: self.model.section as usize,
-            }
-        } else {
-            TopBar {
-                tabs: Vec::new(),
-                current: 0,
-            }
+        let connected = self.model.connected();
+        TopBar {
+            tabs: if connected { tabs.collect() } else { Vec::new() },
+            current: if connected { self.model.section as usize } else { 0 },
+            working,
         }
     }
 
@@ -563,7 +279,11 @@ impl Manager {
     fn notice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let n = self.model.notice.clone()?;
         // Said in the dialog instead.
-        let in_dialog = self.model.fw.install.open || self.model.enrol.open;
+        let in_dialog = self.model.connected()
+            && (self.model.fw.install.open
+                || self.model.enrol.open
+                || self.model.helper.open
+                || self.model.fw.publisher_open);
         if (n.tone != Tone::Done && in_dialog) || self.model.new_page_shown() {
             return None;
         }
@@ -605,387 +325,109 @@ impl Manager {
         )
     }
 
-    // ---- screens --------------------------------------------------------------------------------------
+    // ---- shared by the sections -------------------------------------------------------------------
 
-    fn connect(&mut self, m: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let busy = self.model.busy.is_some();
-        let pairing = self.field(FieldId::Pairing, "Pairing string", "", window, cx);
-        let name = self.field(FieldId::PcName, "This PC's name on the hub", "", window, cx);
-        let paste = self.button(
-            "paste",
-            "Paste",
-            Kind::Secondary,
-            !busy,
-            cx,
-            |this, window, cx| {
-                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    this.model.pairing.set(t.trim());
-                    if t.trim().starts_with("dh1.") {
-                        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                    }
-                }
-                let fh = this.fh("pair", cx);
-                window.focus(&fh, cx);
-            },
-        );
-        let pair = self.button("pair", "Pair", Kind::Primary, !busy, cx, |this, _, cx| {
-            let op = this.model.submit_pairing();
-            this.run(op, cx);
-        });
-        let first = self.model.first_run();
-        let lead = if self.model.needs_pairing {
-            "This PC's credential no longer works. Pair again with a new string from the hub."
-        } else if first {
-            "Three short steps get your hub going. On the Pi there's just one command to run."
-        } else {
-            "Connect this PC to the hub on your Raspberry Pi. You need its pairing string, which you make on the Pi."
-        };
-        let form_title = if first {
-            "3. Connect this app to your hub"
-        } else {
-            "Paste the string"
-        };
-        let form = ui::with_ticks(
-            ui::panel(Some((form_title, "Works once")), m).child(
-                ui::body(m)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(div().flex().items_end().gap(px(8.0)).child(div().flex_1().min_w_0().child(pairing)).child(paste))
-                            .child(ui::p_muted(
-                                "It starts with dh1. and works once, for 10 minutes. The clipboard is cleared once \
-                                 it's pasted.",
-                            ).text_size(px(14.0)))
-                            .when(first, |d| {
-                                d.child(ui::p(
-                                    "The pairing string is a one-time code that lets this app manage your hub. The \
-                                     installer on the Pi printed it at the end. Copy that whole line, starting with \
-                                     dh1., and paste it here.",
-                                ))
-                            }),
-                    )
-                    .child(name)
-                    .child(div().flex().child(pair)),
-            ),
-        );
-        let steps = [
-            (
-                "1",
-                "On the Pi, over SSH, run:",
-                Some("sudo -u display-hub hubd pair-admin"),
-            ),
-            ("2", "Copy the whole line it prints, starting with dh1.", None),
-            ("3", "Paste it here and choose Pair.", None),
-        ];
-        if first {
-            let mut out = vec![self.head("Set up Display Hub", lead, m, cx).into_any_element()];
-            let guide = self.first_run_steps(m, cx);
-            out.extend(guide.into_iter().map(|d| d.into_any_element()));
-            out.push(div().w_full().max_w(px(860.0)).child(form).into_any_element());
-            let again = ui::with_ticks(
-                ui::panel(Some(("If the string has gone", "On the Pi")), m).child(
-                    ui::body(m)
-                        .child(ui::p(
-                            "A string only lasts 10 minutes and works once. If yours has run out or the screen \
-                             has cleared, make a new one by running this on the Pi:",
-                        ))
-                        .child(
-                            ui::data(model::NEW_PAIRING_COMMAND)
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .border_1()
-                                .border_color(c(LINE)),
-                        )
-                        .child(ui::p_muted(
-                            "The string carries the hub's key, so this app only ever talks to that hub. Anything \
-                             else answering at that address is refused before anything is sent.",
-                        )),
-                ),
-            );
-            out.push(div().w_full().max_w(px(860.0)).child(again).into_any_element());
-            return out;
-        }
-        let help = ui::with_ticks(
-            ui::panel(Some(("How to get one", "On the Pi")), m).child(
-                ui::body(m)
-                    .children(steps.iter().map(|(n, t, code)| {
-                        div()
-                            .flex()
-                            .gap(px(16.0))
-                            .child(ui::data(n.to_string()).text_color(c(BEAK)).pt(px(3.0)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(6.0))
-                                    .child(ui::p(t.to_string()))
-                                    .when_some(*code, |d, code| {
-                                        d.child(ui::data(code).px(px(10.0)).py(px(6.0)).border_1().border_color(c(LINE)))
-                                    }),
-                            )
-                    }))
-                    .child(ui::p_muted(
-                        "The string carries the hub's key, so this app only ever talks to that hub. Anything else \
-                         answering at that address is refused before anything is sent.",
-                    )),
-            ),
-        );
-        let row = if m.wide {
+    /// Hub's and Settings' cards: two columns, or one after the other in a narrow window.
+    fn columns(&mut self, id: &'static str, left: Vec<Div>, right: Vec<Div>, window: &mut Window) -> Div {
+        let stacked = narrow(window);
+        let column = |cards: Vec<Div>| {
             div()
                 .flex()
-                .gap(px(m.gap))
-                .child(div().flex_1().min_w_0().child(form))
-                .child(div().w(px(460.0)).flex_none().child(help))
-        } else {
-            div().flex().flex_col().gap(px(m.gap)).child(form).child(help)
+                .flex_col()
+                .gap(px(SPACE_GAP))
+                .min_w_0()
+                .children(cards)
         };
-        vec![
-            self.head("Pair with your hub", lead, m, cx).into_any_element(),
-            row.into_any_element(),
-        ]
+        let (left, right) = (column(left), column(right));
+        let content = div()
+            .flex()
+            .gap(px(SPACE_GAP))
+            .px(px(window_padding(window)))
+            .pt(px(RING))
+            .pb(px(SPACE_WINDOW))
+            .map(|d| {
+                if stacked {
+                    d.flex_col().child(left).child(right)
+                } else {
+                    d.items_start().child(left.flex_1()).child(right.flex_1())
+                }
+            });
+        scroll_area(self, id, content).flex_1().mt(px(-RING))
     }
 
-    /// A command in its own box, with a Copy button under it and any `extra` buttons beside that.
-    fn command_box(
+    /// Something to copy in its box, with a Copy button under it that then says so.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_command(
         &mut self,
-        id: &str,
+        id: &'static str,
         command: &str,
         copied: bool,
-        extra: Option<gpui::AnyElement>,
+        window: &mut Window,
         cx: &mut Context<Self>,
         on_copy: impl Fn(&mut Self) + 'static,
     ) -> Div {
-        let text = command.to_string();
-        let copy = self.button(
-            id.to_string(),
-            if copied { "Copied" } else { "Copy command" },
-            Kind::Primary,
-            true,
+        let shown = command_box(format!("{id}-text"), command);
+        self.with_copy(
+            shown,
+            id,
+            "Copy command",
+            command.to_string(),
+            copied,
+            window,
             cx,
-            move |this, _, cx| {
+            on_copy,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn with_copy(
+        &mut self,
+        shown: impl IntoElement,
+        id: &'static str,
+        label: &'static str,
+        text: String,
+        copied: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_copy: impl Fn(&mut Self) + 'static,
+    ) -> Div {
+        let copy = Button::secondary(id, if copied { "Copied" } else { label })
+            .small()
+            .icon(if copied { Icon::Tick } else { Icon::Copy })
+            .on_click(move |this: &mut Self, _, cx| {
                 on_copy(this);
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-            },
-        );
+                this.copy(text.clone(), cx);
+            })
+            .draw(self, window, cx);
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .id(ElementId::Name(format!("{id}-text").into()))
-                    .role(Role::Group)
-                    .aria_label(SharedString::from(format!("Command to run: {command}")))
-                    .p(px(12.0))
-                    .border_1()
-                    .border_color(c(MUTED))
-                    .bg(c(BLACK))
-                    .child(ui::command(command)),
-            )
-            .child(div().flex().flex_wrap().gap(px(8.0)).child(copy).children(extra))
+            .gap(px(8.0))
+            .child(shown)
+            .child(div().flex().child(copy))
     }
 
-    /// Steps 1 and 2 of the first-run guide. Step 3, the pairing form, follows them.
-    fn first_run_steps(&mut self, m: Metrics, cx: &mut Context<Self>) -> Vec<Div> {
-        let need = |text: &'static str| {
-            div()
-                .flex()
-                .gap(px(12.0))
-                .child(ui::data("-").text_color(c(BEAK)))
-                .child(div().flex_1().min_w_0().child(ui::p(text)))
-        };
-        let needs = ui::with_ticks(
-            ui::panel(Some(("1. What you need", "")), m).child(
-                ui::body(m)
-                    .child(ui::p(
-                        "Display Hub has a small hub that runs all day, and this app that manages it. For that you need:",
-                    ))
-                    .child(need(
-                        "A computer that stays on all the time. A Raspberry Pi is the best choice, and it's what \
-                         this guide uses.",
-                    ))
-                    .child(need("A Display Hub screen. You'll add it a little later, from this app."))
-                    .child(need("This PC, on the same home network as the Pi.")),
-            ),
-        );
-        let copied = self.model.install_copied;
-        let downloads = self.model.install_downloads();
-        let line = self.model.install_command();
-        let command = self.command_box("install-copy", line, copied, None, cx, |this| {
-            this.model.copy_install();
-        });
-        let (before, after, more) = if downloads {
-            (
-                "The hub keeps your pages and sends them to your displays. Open a terminal on the Pi (connecting \
-                 over SSH from this PC is easiest, so you can paste) and run this one line:",
-                "It downloads the hub's files for this version of the app, checks them against the checksum built \
-                 into this app, and installs them only if they match. It takes about a minute, and ends by printing \
-                 a pairing string for the next step.",
-                "Every step in detail, and how to copy the files over yourself instead: docs/install.md and \
-                 docs/deploy-raspberry-pi.md on the project's GitHub page.",
-            )
-        } else {
-            (
-                "The hub keeps your pages and sends them to your displays. First copy the display-hub-pi \
-                 folder onto the Pi (the full guide says how). Then open a terminal on the Pi and run this \
-                 one command:",
-                "It takes about a minute, and ends by printing a pairing string for the next step.",
-                "Every step in detail, including getting the files: docs/deploy-raspberry-pi.md.",
-            )
-        };
-        let install = ui::with_ticks(
-            ui::panel(Some(("2. Set up the hub on the Pi", "")), m).child(
-                ui::body(m)
-                    .child(ui::p(before))
-                    .child(command)
-                    .child(ui::p(after))
-                    .child(ui::p_muted(more)),
-            ),
-        );
-        vec![
-            div().w_full().max_w(px(860.0)).child(needs),
-            div().w_full().max_w(px(860.0)).child(install),
-        ]
+    /// A string that works once, shown in a dialog until it closes, with its Copy button.
+    #[allow(clippy::too_many_arguments)]
+    fn one_time_string(
+        &mut self,
+        id: &'static str,
+        what: &'static str,
+        string: &str,
+        copied: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_copy: impl Fn(&mut Self) + 'static,
+    ) -> Div {
+        let shown = copy_box(format!("{id}-text"), what, string);
+        self.with_copy(shown, id, "Copy", string.to_string(), copied, window, cx, on_copy)
     }
 
-    fn hub(&mut self, m: Metrics, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let head = self
-            .head(
-                "Hub",
-                "What your displays show now, and how the hub is doing.",
-                m,
-                cx,
-            )
-            .into_any_element();
-        let Some(r) = self.model.last.clone() else {
-            return vec![head, waiting(m).into_any_element()];
-        };
-        let s = &r.status;
-        let clock = match s.clock_synchronised {
-            Some(true) => "Synchronised",
-            Some(false) => "Not synchronised",
-            None => "Unknown",
-        };
-        let stats = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(m.gap))
-            .child(stat_panel(s.pages.to_string(), "Pages", m))
-            .child(stat_panel(s.displays.to_string(), "Displays", m))
-            .child(stat_panel(
-                format!("{} min", r.preview.refresh_after_seconds / 60),
-                "Displays check every",
-                m,
-            ))
-            .child(stat_panel(s.version.clone(), "Hub version", m));
-        let mut out = vec![head];
-        out.push(stats.into_any_element());
-        if s.clock_synchronised == Some(false) {
-            out.push(
-                self.notice_static(
-                    "The hub's clock isn't synchronised",
-                    "Ages and reset times come from the Pi's clock. Check the Pi can reach a time server \
-                     (timedatectl status), or the figures' ages may be wrong.",
-                    m,
-                )
-                .into_any_element(),
-            );
+    /// Puts text on the clipboard. The gallery leaves the clipboard alone.
+    fn copy(&self, text: String, cx: &mut Context<Self>) {
+        if self.ctx.is_some() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        let cards: Vec<_> = r
-            .preview
-            .pages
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let (fresh, stale) = model::preview_freshness(p, &r.preview);
-                ui::with_ticks(
-                    ui::panel(None, m).flex_1().min_w(px(300.0)).child(
-                        ui::body(m)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .child(ui::label(&format!("{:02}", i + 1)))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .gap(px(6.0))
-                                            .when(stale, |d| d.child(ui::tag("Stale", TEXT)))
-                                            .child(ui::tag(p.data_quality.label(), MUTED)),
-                                    ),
-                            )
-                            .child(ui::h2(p.title.clone()))
-                            .children(preview_body(p, r.preview.generated_at))
-                            .when_some(self.model.preview_note(p), |d, n| d.child(ui::p_muted(n)))
-                            .child(ui::label(&fresh)),
-                    ),
-                )
-                .into_any_element()
-            })
-            .collect();
-        let shows = ui::with_ticks(ui::panel(Some(("What displays show", "In order")), m).child(
-            if cards.is_empty() {
-                ui::body(m).child(ui::p_muted(
-                    "No pages yet. Add one under Pages, and displays show it at their next check-in.",
-                ))
-            } else {
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(m.gap))
-                    .p(px(m.gap))
-                    .children(cards)
-            },
-        ));
-        out.push(shows.into_any_element());
-        let hub = ui::with_ticks(
-            ui::panel(Some(("Hub", clock)), m).child(
-                ui::body(m)
-                    .child(kv("Address", self.model.address()))
-                    .child(kv(
-                        "Looks for displays at",
-                        format!("{} (port {})", s.hosts.join(", "), s.port),
-                    ))
-                    .child(kv("Paired PCs", s.admins.to_string()))
-                    .child(kv("Started", nz_date_time(s.started_at))),
-            ),
-        );
-        out.push(hub.into_any_element());
-        out
-    }
-
-    fn notice_static(&self, title: &str, detail: &str, m: Metrics) -> impl IntoElement {
-        ui::with_ticks(
-            div()
-                .id(ElementId::Name(format!("warn-{title}").into()))
-                .role(Role::Alert)
-                .aria_label(SharedString::from(format!("{title}. {detail}")))
-                .relative()
-                .flex()
-                .gap(px(16.0))
-                .items_center()
-                .p(px(m.pad))
-                .bg(c(BLACK))
-                .border_1()
-                .border_color(c(LINE))
-                .child(ui::tag("Check", TEXT))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(ui::h3(title.to_string()))
-                        .child(ui::p_muted(detail.to_string())),
-                ),
-        )
     }
 
     fn prompt_save(&mut self, cx: &mut Context<Self>) {
@@ -1003,385 +445,6 @@ impl Manager {
             }
         })
         .detach();
-    }
-
-    fn settings(&mut self, m: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let head = self
-            .head("Settings", "This PC's connection to the hub.", m, cx)
-            .into_any_element();
-        let Some(hub) = self.model.hub.clone() else {
-            return vec![head];
-        };
-        let fingerprint = hub.fingerprint();
-        let copy_fp = self.button(
-            "copy-fp",
-            "Copy key fingerprint",
-            Kind::Secondary,
-            true,
-            cx,
-            move |this, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(fingerprint.clone()));
-                this.model.notice = Some(Guidance::done(
-                    "Copied the key fingerprint",
-                    "Compare it with hubd fingerprint on the Pi.",
-                ));
-            },
-        );
-        let copy_diag = self.button(
-            "copy-diag",
-            "Copy diagnostics",
-            Kind::Secondary,
-            true,
-            cx,
-            |this, _, cx| {
-                let d = this
-                    .model
-                    .diagnostics(env!("CARGO_PKG_VERSION"), std::env::consts::OS);
-                cx.write_to_clipboard(ClipboardItem::new_string(d));
-                this.model.notice = Some(Guidance::done(
-                    "Copied diagnostics",
-                    "They hold no credentials, secrets or Wi-Fi details.",
-                ));
-            },
-        );
-        let forget = self.button(
-            "forget",
-            "Forget this hub",
-            Kind::Quiet,
-            self.model.busy.is_none(),
-            cx,
-            |this, _, _| {
-                this.model.forget();
-            },
-        );
-        let hub_panel = ui::with_ticks(
-            ui::panel(Some(("Hub", "Paired")), m).child(
-                ui::body(m)
-                    .child(kv("Address", format!("{}:{}", hub.host, hub.port)))
-                    .child(kv("Key fingerprint (SHA-256)", hub.fingerprint()))
-                    .child(kv("This PC's name on the hub", hub.label.clone()))
-                    .child(kv("Paired", nz_date(hub.paired_at)))
-                    .child(ui::p_muted(
-                        "This app accepts only this key from the hub. The credential is in the system's credential \
-                         store, not in a file.",
-                    ))
-                    .child(div().flex().flex_wrap().gap(px(8.0)).child(copy_fp).child(copy_diag).child(forget)),
-            ),
-        );
-        let again = self.button(
-            "guide-again",
-            "Show the setup guide again",
-            Kind::Secondary,
-            true,
-            cx,
-            |this, _, cx| {
-                let op = this.model.show_guide_again();
-                this.run(op, cx);
-            },
-        );
-        let guide_panel = ui::with_ticks(
-            ui::panel(Some(("Setup guide", "")), m).child(
-                ui::body(m)
-                    .child(ui::p_muted(
-                        "The checklist under Displays shows what's left to set up: a display, a page, and what the \
-                         display shows.",
-                    ))
-                    .child(div().flex().child(again)),
-            ),
-        );
-        let helper_panel = self.helper_panel(m, window, cx);
-        let about = ui::with_ticks(
-            ui::panel(Some(("About", "")), m).child(
-                ui::body(m)
-                    .child(kv("Version", env!("CARGO_PKG_VERSION").to_string()))
-                    .child(ui::p_muted(
-                        "Display Hub is MIT licensed. Geist and Geist Mono are under the SIL Open Font License. \
-                         The app makes no requests except to your hub, and collects nothing.",
-                    ))
-                    .child(div().flex().flex_col().gap(px(4.0)).child(ui::label("Keys")).child(ui::p_muted(
-                        "Tab moves between controls. Enter or Space activates. Ctrl+1 to 4 switch sections, Ctrl+R \
-                         refreshes, Alt+Up and Alt+Down move a page, Esc cancels.",
-                    ))),
-            ),
-        );
-        let row = if m.wide {
-            div()
-                .flex()
-                .items_start()
-                .gap(px(m.gap))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(m.gap))
-                        .child(hub_panel)
-                        .child(guide_panel)
-                        .child(helper_panel),
-                )
-                .child(div().w(px(460.0)).flex_none().child(about))
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(m.gap))
-                .child(hub_panel)
-                .child(guide_panel)
-                .child(helper_panel)
-                .child(about)
-        };
-        vec![head, row.into_any_element()]
-    }
-
-    /// An on/off control, for choices that aren't exclusive.
-    fn toggle(
-        &mut self,
-        id: &str,
-        text: &str,
-        on: bool,
-        cx: &mut Context<Self>,
-        set: impl Fn(&mut Self) + 'static,
-    ) -> impl IntoElement {
-        let key: SharedString = id.to_string().into();
-        let fh = self.fh(key.clone(), cx);
-        let hot = self.is_hot(&key);
-        div()
-            .id(ElementId::Name(key.clone()))
-            .on_hover(Self::track_hover(key, cx))
-            .role(Role::CheckBox)
-            .aria_label(SharedString::from(text.to_string()))
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .track_focus(&fh)
-            .p(px(2.0))
-            .border_2()
-            .border_color(c(BLACK))
-            .focus_visible(|s| s.border_color(c(BEAK)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                set(this);
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .min_h(px(TARGET_MIN - 4.0))
-                    .px(px(14.0))
-                    .border_1()
-                    .border_color(c(if on {
-                        BEAK
-                    } else if hot {
-                        TEXT
-                    } else {
-                        MUTED
-                    }))
-                    .text_color(c(if on {
-                        BEAK
-                    } else if hot {
-                        TEXT
-                    } else {
-                        MUTED
-                    }))
-                    .font_family(FONT_MONO)
-                    .text_size(px(BUTTON_SIZE))
-                    .child(
-                        div()
-                            .size(px(10.0))
-                            .when(on, |d| d.bg(c(BEAK)))
-                            .when(!on, |d| d.border_1().border_color(c(MUTED))),
-                    )
-                    .child(ui::spaced(&text.to_uppercase(), BUTTON_SIZE, BUTTON_TRACKING_EM)),
-            )
-    }
-
-    fn helper_panel(&mut self, m: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let busy = self.model.busy.is_some();
-        let claude = self.toggle(
-            "helper-claude",
-            "Claude Max (Claude Code)",
-            self.model.helper.claude,
-            cx,
-            |this| this.model.helper.claude = !this.model.helper.claude,
-        );
-        let chatgpt = self.toggle(
-            "helper-chatgpt",
-            "ChatGPT Plus (Codex)",
-            self.model.helper.chatgpt,
-            cx,
-            |this| this.model.helper.chatgpt = !this.model.helper.chatgpt,
-        );
-        let create = self.button(
-            "helper-create",
-            "Create helper string",
-            Kind::Secondary,
-            !busy,
-            cx,
-            |this, _, cx| {
-                let op = this.model.create_helper();
-                this.run(op, cx);
-            },
-        );
-        let mut own = div().flex().flex_wrap().gap(px(8.0));
-        let choices = self.model.helper_feed_choices();
-        for choice in &choices {
-            let feed = choice.feed.clone();
-            let label = if choice.pages.is_empty() {
-                choice.feed.clone()
-            } else {
-                format!("{} (fills: {})", choice.feed, choice.pages.join(", "))
-            };
-            own = own.child(self.toggle(
-                &format!("helper-feed-{}", choice.feed),
-                &label,
-                choice.ticked,
-                cx,
-                move |this| this.model.toggle_helper_feed(&feed),
-            ));
-        }
-        let other = self.field(
-            FieldId::HelperOther,
-            "Other feeds (optional)",
-            "Feeds no page has yet, separated by spaces, such as garden-weather.",
-            window,
-            cx,
-        );
-        let mut body = ui::body(m)
-            .child(ui::p_muted(
-                "A helper is a small program that sends figures to your pages, and you can do without it. Pages whose \
-                 figures are set to Helper show what it sends, marked REPORTED. Choose the feeds it may send to, then \
-                 make a helper string for it here. (Helpers on the hub's Pi are set up there, with \
-                 display-hub-helper, and need no string.)",
-            ))
-            .child(ui::label("Usage limits, sent by usage-helper"))
-            .child(ui::p_muted(
-                "usage-helper runs on a computer where Claude Code or Codex is signed in, and passes on the plan limits \
-                 they report there. It reads nothing else: no browser data, passwords or other apps' tokens.",
-            ))
-            .child(div().flex().flex_wrap().gap(px(8.0)).child(claude).child(chatgpt))
-            .child(ui::label("Your own helper, sending with hub-send"))
-            .when(choices.iter().all(|c| c.pages.is_empty()), |d| {
-                d.child(ui::p_muted(
-                    "No page takes a feed of your own yet. Make one in Pages, with A page for your own helper, or type \
-                     its feed below.",
-                ))
-            })
-            .child(own)
-            .child(other)
-            .child(div().flex().child(create));
-        if let Some(s) = self.model.helper.string.clone() {
-            let shown: String = s
-                .as_bytes()
-                .chunks(24)
-                .map(|c| String::from_utf8_lossy(c).into_owned())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let full = s.to_string();
-            let copy = self.button(
-                "helper-copy",
-                "Copy helper string",
-                Kind::Primary,
-                true,
-                cx,
-                move |this, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
-                    this.model.notice = Some(Guidance::done(
-                        "Copied the helper string",
-                        "Paste it where usage-helper login or hub-send login asks. It works once, within 10 minutes.",
-                    ));
-                },
-            );
-            let (usage, own) = self.model.invite_programs();
-            let own_line = own.then(|| {
-                format!(
-                    "For your own helper (feeds: {}), run hub-send login on that computer and paste it. Your \
-                     helper then sends with hub-send page: docs/helpers.md has the steps.",
-                    self.model.invited_own_feeds().join(", ")
-                )
-            });
-            let mut how: Vec<&str> = Vec::new();
-            if usage {
-                how.push(
-                    "For the usage limits, run usage-helper login on that computer and paste it. Then add usage-helper \
-                     claude-statusline as Claude Code's status line, or schedule usage-helper-sync for Codex: \
-                     docs/providers.md has the steps.",
-                );
-            }
-            if let Some(line) = &own_line {
-                how.push(line);
-            }
-            if usage && own {
-                how.push("A string works once, for one program: to set up both, make a string for each.");
-            }
-            body = body.child(
-                div()
-                    .id("helper-string")
-                    .role(Role::Group)
-                    .aria_label("Helper string")
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .p(px(14.0))
-                    .border_1()
-                    .border_color(c(LINE))
-                    .child(ui::label("Helper string: works once, within 10 minutes"))
-                    .child(ui::data(shown))
-                    .child(div().flex().child(copy))
-                    .child(ui::p_muted(how.join(" "))),
-            );
-        }
-        let helpers = self.model.helpers().to_vec();
-        if !helpers.is_empty() {
-            let mut list = div().flex().flex_col().gap(px(8.0)).child(ui::label("Set up"));
-            for h in helpers {
-                // A service's feed shows as the service; any other feed by its name.
-                let services = h
-                    .feeds
-                    .iter()
-                    .map(|f| Service::from_slug(f).map_or(f.as_str(), |s| s.default_title()))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let id = h.id.clone();
-                let row = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.0))
-                    .py(px(6.0))
-                    .border_t_1()
-                    .border_color(c(LINE))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(200.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(ui::h3(h.label.clone()))
-                            .child(ui::label(&format!(
-                                "{services} · paired {}",
-                                nz_date(h.created_at)
-                            ))),
-                    );
-                list = list.child(if h.revoked {
-                    row.child(ui::tag("Removed", MUTED))
-                } else {
-                    row.child(self.button(
-                        format!("helper-revoke-{id}"),
-                        "Remove",
-                        Kind::Quiet,
-                        !busy,
-                        cx,
-                        move |this, _, _| {
-                            this.model.ask_revoke_helper(&id);
-                        },
-                    ))
-                });
-            }
-            body = body.child(list);
-        }
-        ui::with_ticks(ui::panel(Some(("Helper", "On this computer")), m).child(body))
     }
 }
 
@@ -1402,8 +465,9 @@ impl Render for Manager {
             };
             window.set_window_title(&title);
         }
-        if self.drawn != self.model.section {
-            self.drawn = self.model.section;
+        let showing = (self.model.section, self.model.settings_tab);
+        if self.drawn != showing {
+            self.drawn = showing;
             self.kit.reset_scroll();
         }
         let dialog = self.dialog();
@@ -1411,11 +475,12 @@ impl Render for Manager {
             let bar = this.top_bar().draw(this, window, cx);
             let notice = this.notice(window, cx);
             let section = match this.model.section {
-                Section::Displays if this.model.connected() => this.displays(window, cx),
-                Section::Pages if this.model.connected() => this.pages(window, cx),
-                _ => this.old_section(window, cx),
+                _ if !this.model.connected() => this.setup(window, cx),
+                Section::Displays => this.displays(window, cx),
+                Section::Pages => this.pages(window, cx),
+                Section::Hub => this.hub(window, cx),
+                Section::Settings => this.settings(window, cx),
             };
-            this.prune_focus(window, cx);
             div()
                 .flex()
                 .flex_col()
@@ -1516,7 +581,11 @@ impl View for Manager {
         })
     }
 
-    fn edited(&mut self, _: FieldId, _: bool, _: &mut Context<Self>) {
+    fn edited(&mut self, id: FieldId, pasted: bool, cx: &mut Context<Self>) {
+        // A pairing string is secret: once it's in the field, clear it from the clipboard.
+        if id == FieldId::Pairing && pasted && self.model.pairing.trimmed().starts_with("dh1.") {
+            self.copy(String::new(), cx);
+        }
         self.model.typing();
     }
 
@@ -1547,60 +616,6 @@ impl View for Manager {
     }
 }
 
-impl Manager {
-    /// Pairing and the sections not yet drawn with the kit, as they were, in the new window.
-    fn old_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let m = Metrics::for_width(f32::from(window.viewport_size().width));
-        let content = if self.model.connected() {
-            match self.model.section {
-                Section::Displays | Section::Pages => Vec::new(),
-                Section::Hub => self.hub(m, cx),
-                Section::Settings => {
-                    let mut all = self.settings(m, window, cx);
-                    all.extend(self.firmware(m, window, cx));
-                    all
-                }
-            }
-        } else {
-            self.connect(m, window, cx)
-        };
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(px(m.gap))
-            .px(px(m.gutter))
-            .py(px(m.gap))
-            .w_full()
-            .max_w(px(2400.0))
-            .text_color(c(TEXT))
-            .font_family(FONT_MONO)
-            // A press that began in a field keeps selecting wherever the pointer goes, until release.
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
-                let Some(id) = this.dragging else { return };
-                if !e.dragging() {
-                    this.dragging = None;
-                    return;
-                }
-                if let Some(at) = this.field_at(id, e.position.x, window) {
-                    if let Some(f) = this.field_mut(id) {
-                        f.drag_to(at);
-                    }
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.dragging = None),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.dragging = None),
-            )
-            .children(content);
-        scroll_area(self, "section", content).flex_1()
-    }
-}
-
 /// How a notice looks, by how bad its news is.
 fn notice_tone(tone: Tone) -> kit::Tone {
     match tone {
@@ -1610,33 +625,11 @@ fn notice_tone(tone: Tone) -> kit::Tone {
     }
 }
 
-fn stat_panel(value: String, caption: &str, m: Metrics) -> impl IntoElement {
-    ui::with_ticks(
-        ui::panel(None, m)
-            .flex_1()
-            .min_w(px(200.0))
-            .child(ui::body(m).child(ui::stat(value, caption))),
-    )
-}
-
-fn kv(k: &str, v: String) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(ui::label(k))
-        .child(ui::data(v))
-}
-
-fn waiting(m: Metrics) -> impl IntoElement {
-    ui::with_ticks(ui::panel(None, m).child(ui::body(m).child(ui::p_muted("Checking the hub."))))
-}
-
 /// DD/MM/YYYY and a 24-hour time in the PC's time zone, or UTC when it isn't known.
 fn nz_date_time(t: hub_protocol::Timestamp) -> String {
     let utc = time::OffsetDateTime::from_unix_timestamp(t.unix()).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
     let local = crate::LOCAL_OFFSET.get().map_or(utc, |o| utc.to_offset(*o));
-    format!("{} {:02}:{:02}", nz_date(t), local.hour(), local.minute())
+    format!("{}, {:02}:{:02}", nz_date(t), local.hour(), local.minute())
 }
 
 /// DD/MM/YYYY in the PC's time zone, or UTC when it isn't known.
@@ -1649,126 +642,4 @@ fn nz_date(t: hub_protocol::Timestamp) -> String {
         u8::from(local.month()),
         local.year()
     )
-}
-
-// ---- drawing a field -----------------------------------------------------------------------------------
-
-fn shape(text: &str, colour: Hsla, sel: Option<(usize, usize)>, window: &Window) -> ShapedLine {
-    let f = font(FONT_MONO);
-    let run = |len: usize, c: Hsla| TextRun {
-        len,
-        font: f.clone(),
-        color: c,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let runs: Vec<TextRun> = match sel {
-        Some((a, b)) if a < b => [(a, colour), (b - a, c(BLACK)), (text.len() - b, colour)]
-            .into_iter()
-            .filter(|r| r.0 > 0)
-            .map(|(l, c)| run(l, c))
-            .collect(),
-        _ => vec![run(text.len(), colour)],
-    };
-    window
-        .text_system()
-        .shape_line(text.to_string().into(), px(FIELD_TEXT), &runs, None)
-}
-
-/// The byte offset in `shown` under `x` (from the field's left edge), given the field is scrolled to
-/// keep the caret at `caret` in view of a `width` wide box (as `field_canvas` draws it).
-fn caret_index(shown: &str, caret: usize, x: f32, width: f32, window: &Window) -> usize {
-    if shown.is_empty() {
-        return 0;
-    }
-    let line = shape(shown, c(TEXT), None, window);
-    let scroll = (f32::from(line.x_for_index(caret.min(shown.len()))) - width + 2.0).max(0.0);
-    line.closest_index_for_x(px((x + scroll).max(0.0)))
-}
-
-/// The field's text, selection and a steady caret, scrolled so the caret stays in view.
-fn field_canvas(
-    f: Field,
-    shown: String,
-    focused: bool,
-    id: FieldId,
-    store: Rc<RefCell<HashMap<FieldId, Bounds<Pixels>>>>,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window, cx: &mut App| {
-            store.borrow_mut().insert(id, bounds);
-            let line_h = px(FIELD_TEXT * 1.3);
-            let y = bounds.origin.y + (bounds.size.height - line_h) / 2.0;
-            let (a, b) = f.selection();
-            let (a, b, caret) = (f.shown_offset(a), f.shown_offset(b), f.shown_offset(f.caret));
-            let line = shape(&shown, c(TEXT), (focused && a < b).then_some((a, b)), window);
-            let caret_x = f32::from(line.x_for_index(caret));
-            let width = f32::from(bounds.size.width);
-            let scroll = (caret_x - width + 2.0).max(0.0);
-            let ox = bounds.origin.x - px(scroll);
-            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                if focused && a < b {
-                    let (xa, xb) = (f32::from(line.x_for_index(a)), f32::from(line.x_for_index(b)));
-                    window.paint_quad(fill(
-                        Bounds::new(point(ox + px(xa), y), size(px(xb - xa), line_h)),
-                        c(BEAK),
-                    ));
-                }
-                let _ = line.paint(point(ox, y), line_h, gpui::TextAlign::Left, None, window, cx);
-                if focused && a == b {
-                    window.paint_quad(fill(
-                        Bounds::new(point(ox + px(caret_x), y), size(px(1.5), line_h)),
-                        c(BEAK),
-                    ));
-                }
-            });
-        },
-    )
-    .flex_1()
-    .h_full()
-}
-
-/// The page's content in the manager's preview: what a display would show, as far as the manager
-/// can draw it. A custom kind is drawn by its display's own design, so the manager only says so.
-fn preview_body(page: &hub_protocol::Page, generated_at: hub_protocol::Timestamp) -> Vec<gpui::Div> {
-    match page.content() {
-        Ok(Some(content)) => shown_view(&Shown::from_content(&content, Some(generated_at))),
-        Ok(None) => Vec::new(),
-        Err(cant) => cant.card_lines().iter().map(|l| ui::p_muted(*l)).collect(),
-    }
-}
-
-/// A page's content as the Hub section draws it.
-fn shown_view(content: &Shown) -> Vec<gpui::Div> {
-    match content {
-        Shown::Empty => Vec::new(),
-        Shown::Meter(rows) => rows
-            .iter()
-            .map(|r| ui::meter(&r.label, r.used_percent, &r.resets))
-            .collect(),
-        Shown::BigNumber { value, caption } => {
-            let mut out = vec![ui::data(value.clone()).text_size(px(34.0)).line_height(px(40.0))];
-            if let Some(c) = caption {
-                out.push(ui::p_muted(c.clone()).text_size(px(14.0)));
-            }
-            out
-        }
-        Shown::Text(t) => vec![ui::p(t.clone())],
-        Shown::List(lines) => lines
-            .iter()
-            .map(|l| {
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(ui::p(l.text.clone()))
-                    .when_some(l.detail.clone(), |d, x| d.child(ui::p_muted(x)))
-            })
-            .collect(),
-        Shown::Custom => vec![ui::p_muted(shown::CUSTOM_CARD)],
-        Shown::Unreadable => vec![ui::p_muted("What this page holds can't be read.")],
-    }
 }

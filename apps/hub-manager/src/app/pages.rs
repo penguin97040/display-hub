@@ -3,9 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{
-    div, prelude::*, px, AnyElement, ClipboardItem, Context, Div, KeyDownEvent, SharedString, Window,
-};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, KeyDownEvent, SharedString, Window};
 use hub_core::Source;
 use hub_protocol::shapes::{classify_kind, KindClass, KIND_BIG_NUMBER, KIND_LIST, KIND_METER, KIND_TEXT};
 use hub_protocol::{
@@ -13,14 +11,14 @@ use hub_protocol::{
     TextBlock,
 };
 
-use super::{notice_tone, FieldId, FormSlot, Manager};
+use super::{notice_tone, FieldId, FormSlot, Manager, RING};
 use crate::forms::{Input, Shape, TemplateForm, HELPER_PAGE_KINDS};
 use crate::kit::icon::Icon;
 use crate::kit::preview::{preview, size_at, Screen, Showing};
 use crate::kit::tokens::*;
 use crate::kit::{
-    self, card, card_head, command_box, dot, field_key, heading, narrow, pill, scroll_area, text,
-    window_padding, AddTile, Button, Dialog, Menu, Notice, Segmented, TextField, Tick, Tile, Tone, Width,
+    self, card, card_head, dot, field_key, heading, narrow, pill, scroll_area, text, window_padding, AddTile,
+    Button, Dialog, Menu, Notice, Segmented, TextField, Tick, Tile, Tone, Width,
 };
 use crate::model::{self, FeedSteps, PageRow, Section, SetupNote, HUB_PAGE_LIMIT};
 use crate::shown::kind_label;
@@ -34,8 +32,6 @@ const TILE_WORDS: f32 = 78.0;
 /// The screens beside the templates.
 const THUMB: f32 = 0.16;
 const GAP: f32 = 12.0;
-/// Room above the first row for the focus ring, which the scroll area would cut off.
-const RING: f32 = 4.0;
 /// The narrowest a page's tile gets, in a wide window and a narrow one.
 const TILE: f32 = 208.0;
 const TILE_NARROW: f32 = 172.0;
@@ -104,11 +100,12 @@ impl Manager {
             n => format!("{n} pages"),
         };
         let room = self.model.can_add_page();
-        let note = match &self.model.busy {
-            Some(busy) if self.model.working() => busy.label().to_string(),
-            _ if !room => format!("The hub holds at most {HUB_PAGE_LIMIT}. Remove one to add another."),
-            _ if n == 0 => String::new(),
-            _ => "Displays show their pages in this order".into(),
+        let note = if !room {
+            format!("The hub holds at most {HUB_PAGE_LIMIT}. Remove one to add another.")
+        } else if n == 0 {
+            String::new()
+        } else {
+            "Displays show their pages in this order".into()
         };
         let new = Button::main("new-page", "New page")
             .icon(Icon::Plus)
@@ -299,7 +296,7 @@ impl Manager {
             .on_click(|this: &mut Self, _, _| this.model.discard_edit(Instant::now()))
             .draw(self, window, cx);
         let save = Button::main("edit-save", "Save")
-            .enabled(self.model.busy.is_none())
+            .enabled(changed && self.model.busy.is_none())
             .on_click(|this: &mut Self, _, cx| {
                 let op = this.model.save_edit(Instant::now());
                 this.run(op, cx);
@@ -979,7 +976,7 @@ impl Manager {
                     |this| this.model.copy_feed_command(true),
                 );
                 let feed = steps.feed.clone();
-                let invite = Button::secondary("feed-invite", "Invite a helper")
+                let invite = Button::secondary("feed-invite", "Connect a helper")
                     .small()
                     .on_click(move |this: &mut Self, _, _| this.model.invite_for_feed(&feed))
                     .draw(this, window, cx);
@@ -1007,7 +1004,7 @@ impl Manager {
                     ))
                     .child(heading("On another computer", None).mb_0().mt(px(4.0)))
                     .child(text::muted(format!(
-                        "1. Invite a helper for {} in Settings. On that computer, run hub-send login and paste the \
+                        "1. Connect a helper for {}, under Hub. On that computer, run hub-send login and paste the \
                          helper string.",
                         steps.feed
                     )))
@@ -1027,36 +1024,6 @@ impl Manager {
             .on_click(|this: &mut Self, _, _| this.model.close_new_page())
             .draw(self, window, cx)
             .into_any_element()
-    }
-
-    /// A command in its box, with a Copy button under it.
-    fn copy_command(
-        &mut self,
-        id: &'static str,
-        command: &str,
-        copied: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        on_copy: impl Fn(&mut Self) + 'static,
-    ) -> Div {
-        let text = command.to_string();
-        let copy = Button::secondary(id, if copied { "Copied" } else { "Copy command" })
-            .small()
-            .icon(if copied { Icon::Tick } else { Icon::Copy })
-            .on_click(move |this: &mut Self, _, cx| {
-                on_copy(this);
-                // The gallery leaves the clipboard alone.
-                if this.ctx.is_some() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                }
-            })
-            .draw(self, window, cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(command_box(format!("{id}-text"), command))
-            .child(div().flex().child(copy))
     }
 }
 

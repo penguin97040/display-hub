@@ -44,6 +44,8 @@ impl Tab {
 pub struct TopBar {
     pub tabs: Vec<Tab>,
     pub current: usize,
+    /// What is being done now, beside the last tab.
+    pub working: Option<SharedString>,
 }
 
 impl TopBar {
@@ -62,13 +64,24 @@ impl TopBar {
             .border_b_1()
             .border_color(c(LINE_RULE))
             .child(mark());
+        let working = self.working.map(|words| {
+            text::small(words.clone())
+                .id("working")
+                .role(Role::Status)
+                .aria_label(words)
+                .min_w_0()
+                .truncate()
+                .px(px(8.0))
+        });
+        let none = self.tabs.is_empty();
+        let mut end = Some(div().flex().flex_1().min_w_0().justify_end().children(working));
         for (i, tab) in self.tabs.into_iter().enumerate() {
             if i == last && i > 0 {
-                row = row.child(div().flex_1());
+                row = row.children(end.take());
             }
             row = row.child(draw_tab(tab, i, i == self.current, view, window, cx));
         }
-        row
+        row.when(none, |row| row.children(end))
     }
 }
 

@@ -35,6 +35,20 @@ pub fn muted(text: impl Into<SharedString>) -> Div {
     plain(text, BODY, TEXT_MUTED)
 }
 
+/// Something typed or copied, such as an address.
+pub fn mono(text: impl Into<SharedString>) -> Div {
+    plain(text, SMALL, TEXT_BODY)
+        .line_height(px(BODY.line))
+        .font_family(FONT_MONO)
+}
+
+/// A key's fingerprint, on a line of its own: broken over two it is hard to compare.
+pub fn fingerprint(text: impl Into<SharedString>) -> Div {
+    plain(text, META, TEXT_MUTED)
+        .font_family(FONT_MONO)
+        .whitespace_nowrap()
+}
+
 /// A card's or a screen's title.
 pub fn title(text: impl Into<SharedString>) -> Div {
     strong(text, TITLE)
@@ -52,6 +66,13 @@ pub fn setup_title(text: impl Into<SharedString>) -> Div {
 /// A section heading inside a card.
 pub(super) fn section(text: impl Into<SharedString>) -> Div {
     strong(text, BODY)
+}
+
+/// Secondary text that starts with a sentence in SemiBold.
+pub fn small_lead(strong: &str, rest: &str) -> Div {
+    sized(div(), SMALL)
+        .text_color(c(TEXT_MUTED))
+        .child(lead(strong, rest))
 }
 
 /// A sentence in SemiBold, then the rest in the element's own weight and colour.

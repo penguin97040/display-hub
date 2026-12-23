@@ -890,7 +890,7 @@ mod tests {
         assert_eq!(m.pages()[1].id, "opencode-go-plus");
 
         // A display, set up from the bundle the model builds.
-        m.open_enrol();
+        m.open_enrol(Instant::now());
         let op = m.create_setup();
         run(&mut m, &ctx, op).await;
         let mut bundle = m.enrol.bundle.clone().expect("a bundle");

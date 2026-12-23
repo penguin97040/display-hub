@@ -29,6 +29,7 @@ enum Kind {
 pub struct Button<V: View> {
     id: SharedString,
     label: SharedString,
+    spoken: Option<SharedString>,
     kind: Kind,
     icon: Option<Icon>,
     small: bool,
@@ -41,6 +42,7 @@ impl<V: View> Button<V> {
         Self {
             id: id.into(),
             label: label.into(),
+            spoken: None,
             kind,
             icon: None,
             small: false,
@@ -99,6 +101,12 @@ impl<V: View> Button<V> {
         self
     }
 
+    /// What a screen reader says instead of the label, where a list has the same button on each row.
+    pub fn spoken(mut self, words: impl Into<SharedString>) -> Self {
+        self.spoken = Some(words.into());
+        self
+    }
+
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -128,7 +136,7 @@ impl<V: View> Button<V> {
         let strong = matches!(self.kind, Kind::Main | Kind::DangerFinal);
         sized(ctl.element(RADIUS_CONTROL, 1.0, self.on_click, cx), SMALL)
             .role(Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(self.spoken.unwrap_or(self.label.clone()))
             .flex()
             .flex_none()
             .items_center()

@@ -20,7 +20,7 @@ use crate::firmware::{
     self, bundle_firmware, display_firmware, package_title, Bundled, DisplayFirmware, Loaded, Plan, Progress,
     ProgressCell, Signer, SignerKind,
 };
-use crate::guidance::{signer_phrase, Guidance, Next, Tone};
+use crate::guidance::{self, signer_phrase, Guidance, Next, Tone};
 
 /// How often the open app checks the hub while a display has an update on offer.
 pub const FIRMWARE_WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
@@ -118,6 +118,8 @@ pub enum InstallStage {
 /// Install firmware over USB.
 pub struct InstallFlow {
     pub open: bool,
+    /// The display whose "…" menu it was opened from, by id.
+    pub display: Option<String>,
     pub stage: InstallStage,
     pub loaded: Option<Loaded>,
     pub name: Field,
@@ -139,6 +141,7 @@ impl Default for InstallFlow {
         name.set("Desk");
         Self {
             open: false,
+            display: None,
             stage: InstallStage::Choose,
             loaded: None,
             name,
@@ -178,7 +181,11 @@ pub struct FirmwareUi {
     pub bundled: Option<Bundled>,
     pub install: InstallFlow,
     pub label_edit: Option<LabelEdit>,
+    /// The "Add a publisher" dialog is showing.
+    pub publisher_open: bool,
     pub publisher_label: Field,
+    /// The publisher string was put on the clipboard.
+    pub publisher_copied: bool,
     /// The `dh1.` string for `hub-firmware login`. A secret until used or expired.
     pub publisher_string: Option<Zeroizing<String>>,
     pub publisher_expires: Option<Timestamp>,
@@ -190,7 +197,9 @@ impl Default for FirmwareUi {
             bundled: None,
             install: InstallFlow::default(),
             label_edit: None,
+            publisher_open: false,
             publisher_label: Field::new(48),
+            publisher_copied: false,
             publisher_string: None,
             publisher_expires: None,
         }
@@ -218,6 +227,16 @@ pub struct PackageRow {
 }
 
 impl PackageRow {
+    /// "Official Display Hub firmware 0.1.1", or for another maker's the device type it gives, quoted
+    /// as everywhere: a package can't name itself.
+    pub fn title(&self) -> String {
+        if self.signer.kind == SignerKind::Official {
+            format!("{} {}", firmware::OFFICIAL_NAME, self.version)
+        } else {
+            package_title(&self.device_type, &self.version)
+        }
+    }
+
     /// Whether the app offers it for an install over USB.
     pub fn for_usb_install(&self) -> bool {
         self.usb_install && !self.damaged
@@ -360,6 +379,27 @@ impl Model {
             .count()
     }
 
+    /// How many displays have an update on its way: offered, or being installed.
+    pub fn updates_under_way(&self, now: Instant) -> usize {
+        self.displays()
+            .iter()
+            .filter_map(|d| self.display_firmware(&d.id, now))
+            .filter(DisplayFirmware::updating)
+            .count()
+    }
+
+    /// Whether a package is for a display's kind of hardware, by its last report. `None` when the
+    /// display hasn't said what it is.
+    pub fn made_for(&self, display: &str, device_type: &str, revisions: &[String]) -> Option<bool> {
+        let info = self
+            .displays()
+            .iter()
+            .find(|d| d.id == display)?
+            .device
+            .as_ref()?;
+        Some(info.device_type == device_type && revisions.contains(&info.hardware_revision))
+    }
+
     /// Whether a display is known to run the newest firmware there is for it. With nothing to
     /// compare its version with, that isn't known, so the app doesn't say it.
     pub fn up_to_date(&self, id: &str, now: Instant) -> bool {
@@ -387,7 +427,7 @@ impl Model {
         firmware::any_open_offer(self.displays(), self.hub_now(now))
     }
 
-    /// "within about 5 minutes", from how often displays check.
+    /// "5 minutes", as in "within 5 minutes", from how often displays check.
     pub fn poll_text(&self) -> String {
         minutes(
             self.last
@@ -446,19 +486,18 @@ impl Model {
             return;
         };
         let mut detail = format!(
-            "This is the package for hardware {}. It is deleted from the hub. Displays already running it keep \
-             it.",
-            quoted_list(&p.hardware_revisions)
+            "It is for {}. It is deleted from the hub. Displays already running it keep it.",
+            firmware::hardware_words(&p.device_type, &p.hardware_revisions)
         );
         if !p.offered_to.is_empty() {
             detail.push_str(&format!(
                 " It is on offer to {}: that update is cancelled.",
-                p.offered_to.join(", ")
+                guidance::all_of(&p.offered_to)
             ));
         }
         self.confirm = Some(Confirm::RemovePackage {
             id: id.to_string(),
-            title: package_title(&p.device_type, &p.version),
+            title: p.title(),
             detail,
         });
     }
@@ -489,7 +528,7 @@ impl Model {
         let current = fw.version.clone().unwrap_or_else(|| "its current version".into());
         let when = if fw.paused {
             format!(
-                "{name} has used up its update attempts for now, so it waits about four hours switched on \
+                "{name} has used up its update attempts for now, so it waits about 4 hours switched on \
                  before it installs it."
             )
         } else {
@@ -601,7 +640,7 @@ impl Model {
             .find(|p| p.package_id == package)
             .map_or_else(String::new, |p| format!(" {}", p.firmware_version));
         let done = format!(
-            "Offered{version} to {name}. It installs it at its next check-in, within about {}. Its card shows how it \
+            "Offered{version} to {name}. It installs it at its next check-in, within {}. Its card shows how it \
              goes.",
             self.poll_text()
         );
@@ -665,6 +704,21 @@ impl Model {
 
     // ---- publishers --------------------------------------------------------------------------------
 
+    pub fn open_publisher(&mut self) {
+        self.fw.publisher_label.clear();
+        self.fw.publisher_string = None;
+        self.fw.publisher_open = true;
+        // As for `open_enrol`.
+        self.notice = None;
+    }
+
+    /// Closes "Add a publisher". The string goes with it: it was shown once.
+    pub fn close_publisher(&mut self) {
+        self.fw.publisher_open = false;
+        self.fw.publisher_string = None;
+        self.drop_form_notice();
+    }
+
     pub fn create_publisher(&mut self) -> Option<Op> {
         let Some(label) = clean_title(self.fw.publisher_label.trimmed()) else {
             return self.problem(Guidance {
@@ -675,6 +729,8 @@ impl Model {
             });
         };
         self.fw.publisher_string = None;
+        self.fw.publisher_copied = false;
+        self.notice = None;
         self.start(Busy::Saving { done: String::new() }, Op::NewPublisher { label })
     }
 
@@ -713,9 +769,22 @@ impl Model {
         self.section = super::Section::Displays;
     }
 
+    /// Install firmware for a display that is already set up: it keeps its name, and the packages for
+    /// its hardware can be told apart.
+    pub fn open_reinstall(&mut self, display: &str) {
+        self.open_install();
+        let i = &mut self.fw.install;
+        if i.stage == InstallStage::Choose {
+            i.display = Some(display.to_string());
+            let name = self.display_name(display);
+            self.fw.install.name.set(&name);
+        }
+    }
+
     pub fn close_install(&mut self) {
         if !matches!(self.fw.install.stage, InstallStage::Running { .. }) {
             self.fw.install = InstallFlow::default();
+            self.drop_form_notice();
         }
     }
 
@@ -936,8 +1005,9 @@ impl Model {
             Busy::Installing { port: port.clone() },
             Op::Install(Box::new(job)),
         )?;
-        // Keys left from an earlier install are for that display, not this one.
+        // Keys and setup details left from an earlier install are for that display, not this one.
         self.pending_firmware = None;
+        self.enrol = super::Enrol::default();
         self.fw.install.progress = progress;
         self.fw.install.stage = InstallStage::Running { port };
         self.fw.install.password.clear();
@@ -1009,6 +1079,7 @@ impl Model {
                 // The firmware is in; only the setup details are missing. They are kept for Send
                 // under Displays, and the keys wait to go with them to this port.
                 bundle.firmware = None;
+                self.enrol.name.set(&name);
                 self.enrol.bundle = Some(*bundle);
                 self.enrol.stage = EnrolStage::Ready;
                 self.enrol.ports = Vec::new();
@@ -1018,10 +1089,10 @@ impl Model {
                 let why = crate::guidance::from_usb(&error);
                 self.notice = Some(Guidance {
                     tone: Tone::Problem,
-                    title: "The firmware is installed, but the setup details weren't sent".into(),
+                    title: format!("{INSTALLED_BUT} the setup details weren't sent"),
                     detail: format!(
-                        "{}: {} Under Displays, Add a display has them ready to send again to {port}, with the \
-                         firmware's keys.{unsaved}",
+                        "{}: {} Under Displays, Finish setting up {name} has them ready to send again to {port}, \
+                         with the firmware's keys.{unsaved}",
                         why.title, why.detail
                     ),
                     next: Next::None,
@@ -1038,9 +1109,9 @@ impl Model {
                 let why = crate::guidance::from_client(&e, crate::guidance::Doing::Other, &self.address());
                 self.notice = Some(Guidance {
                     tone: Tone::Problem,
-                    title: "The firmware is installed, but the hub couldn't make setup details".into(),
+                    title: format!("{INSTALLED_BUT} the hub couldn't make setup details"),
                     detail: format!(
-                        "{}. {} Set the display up under Displays, Add a display, and send the details to {port}: \
+                        "{}. {} Choose Finish setting up {name} under Displays, and send the details to {port}: \
                          the app adds the firmware's keys.{unsaved}",
                         why.title, why.detail
                     ),
@@ -1055,7 +1126,7 @@ impl Model {
     /// The sentence for a notice when the owner's name for the maker's key wasn't saved, with a
     /// space before it; empty if it was, or there was none.
     fn maker_not_saved(&self, maker: &str, label: MakerName) -> String {
-        let later = "You can name the key under Settings, in Makers' keys";
+        let later = "You can name the key under Settings, Advanced, in Trusted firmware keys";
         match label {
             MakerName::Done => String::new(),
             MakerName::Failed(e) => {
@@ -1092,6 +1163,36 @@ impl Model {
                 .map(|p| p.firmware.clone());
         }
         b
+    }
+
+    /// The name of a display that Add a display would carry on with: its firmware is installed, but it
+    /// still waits for its setup details.
+    pub fn unfinished_setup(&self) -> Option<&str> {
+        self.pending_firmware.as_ref()?;
+        Some(self.enrol.name.trimmed()).filter(|n| !n.is_empty())
+    }
+
+    /// What to say once Add a display is closed on a display whose firmware is installed but whose
+    /// setup details aren't sent: nothing is lost, and where to go on. The notice about the install
+    /// itself says more, so it stays if it is still there.
+    pub(super) fn setup_unfinished(&mut self) {
+        let Some(p) = &self.pending_firmware else { return };
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.title.starts_with(INSTALLED_BUT))
+        {
+            return;
+        }
+        self.notice = Some(Guidance {
+            tone: Tone::Problem,
+            title: format!("The display on {} still needs its setup details", p.port),
+            detail: format!(
+                "Its firmware is installed. Under Displays, Finish setting up {} carries on where you left off.",
+                self.enrol.name.trimmed()
+            ),
+            next: Next::None,
+        });
     }
 
     /// Keys waiting from an install, for the Add a display form to show.
@@ -1135,14 +1236,8 @@ impl Model {
     }
 }
 
-/// "\"rev-a\", \"rev-b\"": the maker's names, quoted.
-fn quoted_list(items: &[String]) -> String {
-    items
-        .iter()
-        .map(|i| format!("\"{i}\""))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
+/// How the notices about an install that is only half done start.
+const INSTALLED_BUT: &str = "The firmware is installed, but";
 
 /// A name the app keeps for its own official keys.
 fn reserved_name() -> Guidance {
@@ -1299,6 +1394,7 @@ mod tests {
         for state in ["offered", "downloading"] {
             give_offer(&mut m, offered("1.3.0-beta.1", state));
             assert_eq!(m.updates_waiting(now), 0, "{state}");
+            assert_eq!(m.updates_under_way(now), 1, "{state}");
             assert!(!m.up_to_date("d", now), "{state}");
         }
         give_offer(&mut m, offered("1.3.0-beta.1", "failed"));
@@ -1584,7 +1680,7 @@ mod tests {
         let (title, detail, _) = m.confirm.as_ref().unwrap().question();
         assert_eq!(title, "Remove \"desk\" 1.3.0-beta.1?");
         assert!(detail.contains("on offer to D"), "{detail}");
-        assert!(detail.contains("for hardware \"rev-a\""), "{detail}");
+        assert!(detail.contains("is for \"rev-a\""), "{detail}");
         assert_eq!(m.package_rows()[0].hardware_revisions, ["rev-a"]);
         assert!(matches!(m.confirm_yes(), Some(Op::RemoveFirmware { .. })));
     }
@@ -1652,12 +1748,12 @@ mod tests {
         assert!(fw.available.is_some(), "the offer is never blocked");
         assert_eq!(
             crate::guidance::paused_words("D"),
-            "D has tried five updates recently and is pausing to protect its memory. It will try again after \
-             about four hours switched on. To update now, use Reinstall firmware over USB in its … menu."
+            "D has tried 5 updates recently and is pausing to protect its memory. It will try again after \
+             about 4 hours switched on. To update now, use Reinstall firmware over USB in its … menu."
         );
         m.ask_update("d", &"c".repeat(64), now);
         let (_, detail, _) = m.confirm.as_ref().unwrap().question();
-        assert!(detail.contains("waits about four hours switched on"), "{detail}");
+        assert!(detail.contains("waits about 4 hours switched on"), "{detail}");
 
         let d = &mut m.last.as_mut().unwrap().displays[0];
         d.device
@@ -2499,10 +2595,11 @@ mod tests {
         assert!(m.pending_keys().is_none());
         assert!(!m.notice.as_ref().unwrap().detail.contains("keys"));
 
-        // Cancelling Add a display drops them; so does starting another install.
+        // Setting up a different display drops them; so does starting another install.
         let (mut m, _) = keys_waiting();
-        m.close_enrol();
-        assert!(m.pending_keys().is_none());
+        m.set_up_another();
+        assert!(m.pending_keys().is_none() && m.enrol.bundle.is_none());
+        assert!(m.enrol.open && m.enrol.stage == EnrolStage::Form);
         let (mut m, _) = keys_waiting();
         running(&mut m);
         assert!(m.pending_keys().is_none());
@@ -2513,6 +2610,95 @@ mod tests {
         m.finish(Ok(Outcome::Sent(usb_display())), Instant::now());
         assert!(m.notice.as_ref().unwrap().detail.contains("now trusts the keys"));
         assert!(m.pending_keys().is_none());
+    }
+
+    #[test]
+    fn closing_after_a_half_done_install_keeps_what_add_a_display_needs_to_carry_on() {
+        let (mut m, now) = keys_waiting();
+        let name = m.enrol.name.text.clone();
+        assert_eq!(m.unfinished_setup(), Some(name.as_str()));
+        m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2027-11-10T20:10:00Z");
+        // What was said about the install is still true once the dialog has closed, so it stays.
+        m.escape();
+        assert!(!m.enrol.open);
+        assert!(m.notice.as_ref().unwrap().title.starts_with(INSTALLED_BUT));
+        // Later, with something else said since, closing says it again in a few words.
+        m.open_enrol(now);
+        assert!(m.enrol.open && m.enrol.stage == EnrolStage::Ready);
+        assert_eq!(m.pending_keys().unwrap().port, "COM5");
+        m.escape();
+        let n = m.notice.as_ref().unwrap();
+        assert!(
+            n.title.contains("COM5 still needs its setup details"),
+            "{}",
+            n.title
+        );
+        // Carrying on sends the same details, with the keys.
+        m.open_enrol(now);
+        assert!(matches!(m.send_usb("COM5"), Some(Op::SendUsb { bundle, .. }) if bundle.firmware.is_some()));
+        m.finish(Ok(Outcome::Sent(usb_display())), now);
+        assert!(m.unfinished_setup().is_none());
+
+        // Setup details that ran out meanwhile are made again, under the same name and with the keys.
+        let (mut m, now) = keys_waiting();
+        m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
+        m.escape();
+        m.open_enrol(now);
+        assert_eq!(m.enrol.stage, EnrolStage::Form);
+        assert!(m.enrol.bundle.is_none() && m.pending_keys().is_some());
+        assert_eq!(m.enrol.name.text, name);
+    }
+
+    #[test]
+    fn an_update_can_be_cancelled_before_it_starts_and_once_it_goes_quiet() {
+        let (mut m, _) = with_firmware();
+        let mut at = |state: &str, updated: &str| {
+            let mut o = offered("1.3.0-beta.1", state);
+            o.updated_at = ts(updated);
+            give_offer(&mut m, o);
+            let d = &m.displays()[0];
+            let fw = display_firmware(d, None, &[], Some(ts("2026-11-10T20:00:00Z")));
+            (fw.can_cancel(), fw.started())
+        };
+        assert_eq!(at("offered", "2026-11-10T19:59:00Z"), (true, false));
+        assert_eq!(at("downloading", "2026-11-10T19:59:30Z"), (false, true));
+        assert_eq!(
+            at("downloading", "2026-11-10T19:30:00Z"),
+            (true, true),
+            "gone quiet"
+        );
+        assert_eq!(at("installed", "2026-11-10T19:30:00Z"), (false, false));
+    }
+
+    #[test]
+    fn a_package_is_matched_to_a_displays_hardware_and_a_reinstall_keeps_its_name() {
+        let (mut m, _) = with_firmware();
+        let revs = |r: &str| vec![r.to_string()];
+        assert_eq!(m.made_for("d", "desk", &revs("rev-a")), Some(true));
+        assert_eq!(m.made_for("d", "desk", &revs("rev-b")), Some(false));
+        assert_eq!(m.made_for("d", "wall", &revs("rev-a")), Some(false));
+        m.open_reinstall("d");
+        assert_eq!(m.fw.install.display.as_deref(), Some("d"));
+        assert_eq!(m.fw.install.name.text, "D");
+        m.close_install();
+        m.open_install();
+        assert!(m.fw.install.display.is_none());
+        m.last.as_mut().unwrap().displays[0].device = None;
+        assert_eq!(m.made_for("d", "desk", &revs("rev-a")), None, "it hasn't said");
+    }
+
+    #[test]
+    fn a_publisher_string_goes_when_its_dialog_closes() {
+        let (mut m, _) = with_firmware();
+        m.section = Section::Settings;
+        m.open_publisher();
+        assert!(m.create_publisher().is_none());
+        m.escape();
+        assert!(!m.fw.publisher_open && m.notice.is_none());
+        m.open_publisher();
+        m.fw.publisher_string = Some(Zeroizing::new("dh1.x".into()));
+        m.escape();
+        assert!(m.fw.publisher_string.is_none());
     }
 
     #[test]

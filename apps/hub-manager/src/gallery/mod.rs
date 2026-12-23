@@ -13,8 +13,11 @@
 //! [`SCENES`]. `tools/winshot.ps1` takes the pictures.
 
 mod displays;
+mod hub;
 mod pages;
 mod sample;
+mod settings;
+mod setup;
 mod sheet;
 
 use gpui::{
@@ -35,6 +38,56 @@ const SCENES: &[(&str, Scene)] = &[
     ("previews-states", |_, cx| sheet::view(sheet::Shown::States, cx)),
     ("previews-sizes", |_, cx| sheet::view(sheet::Shown::Sizes, cx)),
     ("previews-planned", |_, cx| sheet::view(sheet::Shown::Planned, cx)),
+    ("displays-reinstall", displays::reinstall),
+    ("displays-install-ready", displays::install_ready),
+    ("displays-unfinished", displays::add_unfinished),
+    ("displays-unfinished-closed", displays::unfinished_closed),
+    ("displays-details", displays::details),
+    ("displays-details-unknown", displays::details_unknown),
+    ("displays-lost", displays::lost),
+    ("displays-two-updates", displays::two_updates),
+    ("displays-working", displays::working),
+    ("displays-add-working", displays::add_working),
+    ("hub", hub::usual),
+    ("hub-clock", hub::clock),
+    ("hub-no-answer", hub::no_answer),
+    ("hub-unreachable", hub::unreachable),
+    ("hub-lost", hub::lost),
+    ("hub-older", hub::older),
+    ("hub-no-helpers", hub::no_helpers),
+    ("hub-helper", hub::helper),
+    ("hub-helper-feed", hub::helper_feed),
+    ("hub-helper-problem", hub::helper_problem),
+    ("hub-helper-string", hub::helper_string),
+    ("hub-helper-remove", hub::helper_remove),
+    ("hub-update", hub::update),
+    ("hub-update-release", hub::update_release),
+    ("settings", settings::general),
+    ("settings-key", settings::general_key),
+    ("settings-disconnect", settings::disconnect),
+    ("settings-copied", settings::copied),
+    ("settings-advanced", settings::advanced),
+    ("settings-advanced-none", settings::none),
+    ("settings-advanced-official", settings::official),
+    ("settings-advanced-many", settings::many),
+    ("settings-advanced-remove", settings::remove),
+    ("settings-advanced-old-hub", settings::old_hub),
+    ("settings-naming", settings::naming),
+    ("settings-naming-problem", settings::naming_problem),
+    ("settings-publisher", settings::publisher_form),
+    ("settings-publisher-problem", settings::publisher_problem),
+    ("settings-publisher-string", settings::publisher_string),
+    ("settings-publisher-remove", settings::publisher_remove),
+    ("settings-about", settings::about),
+    ("setup-release", setup::release),
+    ("setup-developer", setup::developer),
+    ("setup-again", setup::again),
+    ("setup-bad-string", setup::bad_string),
+    ("setup-mistyped", setup::mistyped),
+    ("setup-no-name", setup::no_name),
+    ("setup-expired", setup::expired),
+    ("setup-used", setup::used),
+    ("setup-pairing", setup::pairing),
     ("displays", displays::two),
     ("displays-one", displays::one),
     ("displays-three", displays::three),

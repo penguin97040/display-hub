@@ -7,13 +7,16 @@ use std::time::Instant;
 use gpui::accesskit::Role;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 
-use super::firmware_view::signer_text;
-use super::{notice_tone, FieldId, Manager};
-use crate::firmware::{Signer, SignerKind};
+use super::{notice_tone, nz_date, FieldId, Manager, Over};
+use crate::firmware::{hardware_words, known_board, Signer, SignerKind, Trust, OFFICIAL_NAME};
 use crate::guidance::{self, Tone as Said};
 use crate::kit::tokens::*;
-use crate::kit::{field_key, heading, text, Button, Dialog, Notice, TextField, Tone, Width};
-use crate::model::{Confirm, EnrolStage, InstallStage, PackageRow, PackageSays, PackageSource};
+use crate::kit::{
+    fact, fact_mono, fact_under, field_key, heading, list_row, text, Button, Dialog, Notice, TextField, Width,
+};
+use crate::model::{
+    Busy, Confirm, EnrolStage, InstallStage, PackageRow, PackageSays, PackageSource, Section,
+};
 
 const PORT_HINT: &str = "Such as COM5, /dev/ttyACM0 or /dev/cu.usbmodem1101.";
 
@@ -21,6 +24,18 @@ impl Manager {
     /// The dialog to show now, if any. A question comes first: it may be about the form under it,
     /// which is still there if the answer is Cancel.
     pub(super) fn dialog(&mut self) -> Option<Dialog<Self>> {
+        let working = match &self.model.busy {
+            // Its dialog shows each step as it goes.
+            Some(Busy::Installing { .. }) => None,
+            // Said in the list of ports, while that is empty.
+            Some(Busy::Ports) if self.model.enrol.ports.is_empty() => None,
+            Some(busy) if self.model.working() => Some(busy.label()),
+            _ => None,
+        };
+        Some(self.dialog_now()?.working(working))
+    }
+
+    fn dialog_now(&mut self) -> Option<Dialog<Self>> {
         if let Some(confirm) = self.model.confirm.clone() {
             return Some(question(confirm));
         }
@@ -36,7 +51,17 @@ impl Manager {
         if self.model.new_page_shown() {
             return Some(self.new_page_dialog());
         }
-        self.versions_dialog()
+        if self.model.helper.open && self.model.section == Section::Hub {
+            return Some(self.helper_dialog());
+        }
+        if self.model.fw.publisher_open && self.model.section == Section::Settings {
+            return Some(self.publisher_dialog());
+        }
+        match self.over.clone()? {
+            Over::Versions(display) => self.versions_dialog(&display),
+            Over::Details(display) => self.details_dialog(&display),
+            Over::UpdateHub => Some(self.update_hub_dialog()),
+        }
     }
 
     /// What went wrong with the form in the dialog, in the dialog: the window's own notice is behind
@@ -53,10 +78,10 @@ impl Manager {
     // ---- other versions ----------------------------------------------------------------------------
 
     /// "Install another version": what else on the hub a display would accept.
-    fn versions_dialog(&mut self) -> Option<Dialog<Self>> {
-        let id = self.versions_for.clone()?;
+    fn versions_dialog(&mut self, id: &str) -> Option<Dialog<Self>> {
+        let id = id.to_string();
         let Some(fw) = self.model.display_firmware(&id, Instant::now()) else {
-            self.versions_for = None;
+            self.over = None;
             return None;
         };
         let name = self.model.display_name(&id);
@@ -66,66 +91,186 @@ impl Manager {
             choices.extend(fw.others.iter().cloned());
         }
         let words = if fw.updating() {
-            "An update is already on its way to it. Wait for that to finish, or cancel it first."
+            match (fw.can_cancel(), fw.started()) {
+                (true, false) => "An update is already on its way to it. Cancel that on its card first, or wait for it to finish.",
+                (true, true) => {
+                    "Its last update hasn't finished. Give it a few more minutes, or cancel that on its card first."
+                }
+                _ => "It is installing an update now. Wait for that to finish.",
+            }
         } else if fw.hub_unaware {
             "Update the hub software to update displays over Wi-Fi."
         } else if choices.is_empty() {
-            "The hub has no other firmware this display would accept. You can add a firmware file under Settings."
+            "The hub has no other firmware this display would accept. You can add a firmware file under \
+             Settings, Advanced."
         } else {
-            "These are on the hub, and signed with a key this display trusts."
+            "These are on the hub, made for this display's hardware and signed with a key it trusts."
         };
         Some(
             Dialog::new("versions", format!("Install another version on {name}"))
                 .start_on("cancel")
-                .on_close(|this: &mut Self, _, _| this.versions_for = None)
+                .on_close(|this: &mut Self, _, _| this.over = None)
                 .body(move |this, window, cx| {
-                    let mut out = column().child(text::muted(words));
-                    for choice in choices {
-                        let mut facts = vec![format!("Signed by {}", signer_text(&choice.signer))];
-                        if choice.older {
-                            facts.insert(0, "Older".into());
-                        }
+                    let mut list = div().flex().flex_col();
+                    for (i, choice) in choices.into_iter().enumerate() {
+                        let mut facts = Vec::new();
                         if choice.pre_release {
-                            facts.insert(0, "Pre-release".into());
+                            facts.push("Pre-release.");
                         }
+                        if choice.older {
+                            facts.push("Older than what it runs.");
+                        }
+                        let mut lines = Vec::new();
+                        if !facts.is_empty() {
+                            lines.push(text::small(facts.join(" ")).into_any_element());
+                        }
+                        lines.extend(signed_by(&choice.signer));
                         let (display, package) = (id.clone(), choice.package_id.clone());
-                        let install = Button::secondary(
-                            format!("version-{package}"),
-                            format!("Install {}", choice.version),
-                        )
-                        .small()
-                        .enabled(!this.model.working())
-                        .on_click(move |this: &mut Self, _, _| {
-                            this.versions_for = None;
-                            this.model.ask_update(&display, &package, Instant::now());
-                        })
-                        .draw(this, window, cx);
-                        out = out.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_1()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .child(text::body(choice.version.clone()))
-                                        .child(text::small(facts.join(". "))),
-                                )
-                                .child(install),
-                        );
+                        let install = Button::secondary(format!("version-{package}"), "Install")
+                            .spoken(format!("Install {}", choice.version))
+                            .small()
+                            .enabled(!this.model.working())
+                            .on_click(move |this: &mut Self, _, _| {
+                                this.over = None;
+                                this.model.ask_update(&display, &package, Instant::now());
+                            })
+                            .draw(this, window, cx);
+                        list = list.child(list_row(
+                            i == 0,
+                            text::body(choice.version.clone()),
+                            lines,
+                            vec![install.into_any_element()],
+                        ));
                     }
-                    out
+                    column().child(text::muted(words)).child(list)
                 })
-                .buttons(|this, window, cx| {
-                    vec![Button::secondary("cancel", "Cancel")
-                        .on_click(|this: &mut Self, _, _| this.versions_for = None)
-                        .draw(this, window, cx)
-                        .into_any_element()]
-                }),
+                .buttons(|this, window, cx| vec![this.over_button("Cancel", window, cx)]),
         )
+    }
+
+    /// Closes a dialog that only the window keeps.
+    fn over_button(
+        &mut self,
+        label: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        Button::secondary("cancel", label)
+            .on_click(|this: &mut Self, _, _| this.over = None)
+            .draw(self, window, cx)
+            .into_any_element()
+    }
+
+    /// "Display details": what someone needs to pick firmware for a display, or to report a problem.
+    fn details_dialog(&mut self, id: &str) -> Option<Dialog<Self>> {
+        let Some((d, fw)) = self
+            .model
+            .displays()
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .zip(self.model.display_firmware(id, Instant::now()))
+        else {
+            self.over = None;
+            return None;
+        };
+        Some(
+            Dialog::new("details", format!("{}'s details", d.name))
+                .width(Width::Wide)
+                .start_on("cancel")
+                .on_close(|this: &mut Self, _, _| this.over = None)
+                .body(move |_, _, _| {
+                    let mut facts = div().flex().flex_col();
+                    match &d.device {
+                        Some(info) => {
+                            let board = known_board(&info.device_type, &info.hardware_revision);
+                            facts = facts
+                                .children(board.map(|b| fact("Hardware", b)))
+                                .child(fact_mono("Display type", info.device_type.clone()))
+                                .child(fact_mono("Hardware revision", info.hardware_revision.clone()));
+                        }
+                        None => {
+                            facts = facts.child(fact(
+                                "Hardware",
+                                "Not known yet. The display says when it checks in.",
+                            ));
+                        }
+                    }
+                    facts = facts
+                        .child(fact_mono("Display ID", d.id.clone()))
+                        .child(fact("Added", nz_date(d.enrolled_at)));
+                    let mut firmware = div().flex().flex_col().gap(px(8.0));
+                    if let Some(version) = &fw.version {
+                        firmware = firmware.child(fact("Installed", version.clone()));
+                    }
+                    firmware = match (&fw.signed_by, &fw.version) {
+                        (Some(signer), _) => firmware.child(key("Signed by", signer)),
+                        // Only a copy on the hub tells who signed it.
+                        (None, Some(_)) => firmware.child(fact(
+                            "Signed by",
+                            "Not known: the hub has no copy of this version to compare with.",
+                        )),
+                        (None, None) => firmware,
+                    };
+                    firmware = match &fw.trust {
+                        Trust::NotReported => {
+                            firmware.child(fact("Trusts", "It hasn't said which keys it trusts."))
+                        }
+                        Trust::NoKeys => {
+                            firmware.child(fact("Trusts", "No keys, so it refuses every update over Wi-Fi."))
+                        }
+                        Trust::Keys(keys) => firmware.children(
+                            keys.iter()
+                                .enumerate()
+                                .map(|(i, k)| key(if i == 0 { "Trusts" } else { "" }, k)),
+                        ),
+                    };
+                    column()
+                        .child(facts)
+                        .child(heading("Display firmware", None).mb_0())
+                        .child(firmware)
+                })
+                .buttons(|this, window, cx| vec![this.over_button("Close", window, cx)]),
+        )
+    }
+
+    /// "How to update the hub": the installer upgrades a hub it finds (`docs/install.md`, Upgrading).
+    fn update_hub_dialog(&mut self) -> Dialog<Self> {
+        let command = self.model.install_command();
+        let version = env!("CARGO_PKG_VERSION");
+        let how = if self.model.install_downloads() {
+            format!(
+                "Run this on the Pi, in a terminal there or over SSH. It downloads the hub software {version}, the \
+                 same version as this app, checks the download and installs it."
+            )
+        } else {
+            "Copy the new display-hub-pi folder onto the Pi, as in docs/deploy-raspberry-pi.md. Then run this on \
+             the Pi, in the folder that holds it."
+                .to_string()
+        };
+        Dialog::new("update-hub", "How to update the hub")
+            .width(Width::Wide)
+            .start_on("update-hub-copy")
+            .on_close(|this: &mut Self, _, _| this.over = None)
+            .body(move |this, window, cx| {
+                let copied = this.update_copied;
+                let copy = this.copy_command("update-hub-copy", command, copied, window, cx, |this| {
+                    this.update_copied = true;
+                });
+                column()
+                    .child(text::muted(how))
+                    .child(copy)
+                    .child(text::muted(
+                        "The installer finds the hub that is already there, backs it up, replaces its programs and \
+                         restarts it. Your pages, displays, helpers and settings are kept, and this app stays \
+                         connected. Displays carry on by themselves at their next check-in.",
+                    ))
+                    .child(text::small(
+                        "Update the app and the hub together, to the same version. For a newer version, get the new \
+                         app first: its command here is for that version.",
+                    ))
+            })
+            .buttons(|this, window, cx| vec![this.over_button("Close", window, cx)])
     }
 
     // ---- add a display -----------------------------------------------------------------------------
@@ -133,6 +278,12 @@ impl Manager {
     fn enrol_dialog(&mut self) -> Dialog<Self> {
         let stage = self.model.enrol.stage.clone();
         let title = match &stage {
+            EnrolStage::Form | EnrolStage::Ready if self.model.unfinished_setup().is_some() => {
+                format!(
+                    "Finish setting up {}",
+                    self.model.unfinished_setup().unwrap_or_default()
+                )
+            }
             EnrolStage::Form => "Add a display".to_string(),
             EnrolStage::Ready => "Send the setup details".into(),
             EnrolStage::Waiting { .. } => "Waiting for the display".into(),
@@ -161,21 +312,36 @@ impl Manager {
             })
             .buttons(move |this, window, cx| {
                 let idle = this.model.busy.is_none();
+                // Closing keeps what is waiting, so it isn't called Cancel.
+                let resuming = this.model.pending_keys().is_some();
+                let close = if resuming { "Close" } else { "Cancel" };
                 let mut out = Vec::new();
                 match buttons {
+                    EnrolStage::Form | EnrolStage::Ready if resuming => out.push(
+                        Button::quiet("enrol-another", "Set up a different display")
+                            .enabled(idle)
+                            .on_click(|this: &mut Self, _, _| this.model.set_up_another())
+                            .draw(this, window, cx)
+                            .into_any_element(),
+                    ),
+                    _ => {}
+                }
+                match buttons {
                     EnrolStage::Form => {
-                        out.push(
-                            Button::quiet("enrol-install", "Install firmware first…")
-                                .enabled(idle)
-                                .on_click(|this: &mut Self, _, _| {
-                                    this.model.close_enrol();
-                                    this.model.open_install();
-                                })
-                                .draw(this, window, cx)
-                                .into_any_element(),
-                        );
+                        if !resuming {
+                            out.push(
+                                Button::quiet("enrol-install", "Install firmware first…")
+                                    .enabled(idle)
+                                    .on_click(|this: &mut Self, _, _| {
+                                        this.model.close_enrol();
+                                        this.model.open_install();
+                                    })
+                                    .draw(this, window, cx)
+                                    .into_any_element(),
+                            );
+                        }
                         out.push(div().flex_1().into_any_element());
-                        out.push(this.close_button("Cancel", window, cx));
+                        out.push(this.close_button(close, window, cx));
                         out.push(
                             Button::main("enrol-create", "Create setup details")
                                 .enabled(idle)
@@ -196,7 +362,7 @@ impl Manager {
                                 .into_any_element(),
                         );
                         out.push(div().flex_1().into_any_element());
-                        out.push(this.close_button("Cancel", window, cx));
+                        out.push(this.close_button(close, window, cx));
                     }
                     EnrolStage::Waiting { .. } => out.push(this.close_button("Close", window, cx)),
                     EnrolStage::Joined { .. } => out.push(this.close_button("Done", window, cx)),
@@ -228,6 +394,7 @@ impl Manager {
             .hint("Empty for an open network.")
             .draw(self, window, cx);
         let keys = self.pending_keys(window, cx);
+        let resuming = keys.is_some();
         out.child(text::muted(
             "Plug the display into this computer with a USB cable. The app sends it the hub's details, a one-time \
              secret and your Wi-Fi settings, if you give them.",
@@ -235,10 +402,12 @@ impl Manager {
         .child(name)
         .child(side_by_side(ssid, password))
         .children(keys)
-        .child(
-            text::small("A new board with no firmware on it needs that first: choose Install firmware first.")
-                .text_color(c(TEXT_FAINT)),
-        )
+        .when(!resuming, |d| {
+            d.child(
+                text::small("If the display has no firmware yet, choose Install firmware first.")
+                    .text_color(c(TEXT_FAINT)),
+            )
+        })
     }
 
     fn enrol_ready(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -253,7 +422,7 @@ impl Manager {
             .mono()
             .draw(self, window, cx);
         out.child(text::muted(format!(
-            "The setup details are ready, and work for about {} more. Choose the display's port.",
+            "The setup details are ready, and work for {} more. Choose the display's port.",
             hub_core::short_duration(left.max(0))
         )))
         .children(keys)
@@ -316,7 +485,13 @@ impl Manager {
     /// In Add a display: the keys waiting from an install, and a way to leave them out.
     fn pending_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.model.pending_keys()?.clone();
-        let keys: Vec<String> = p.keys.iter().map(signer_text).collect();
+        let keys: Vec<String> = p.keys.iter().map(guidance::signer_words).collect();
+        // In the order they are named. The app vouches for the official ones itself.
+        let prints = p
+            .keys
+            .iter()
+            .filter(|k| p.include && k.kind != SignerKind::Official);
+        let prints: Vec<Div> = prints.map(|k| text::fingerprint(k.fingerprint.clone())).collect();
         let (lead, rest, label) = if p.include {
             (
                 format!("This display will trust keys from {}.", keys.join("; ")),
@@ -344,9 +519,21 @@ impl Manager {
             .on_click(move |this: &mut Self, _, _| this.model.include_pending_keys(include))
             .draw(self, window, cx);
         Some(
-            Notice::new(Tone::Quiet, lead, rest)
-                .action(toggle)
-                .draw("pending-keys-box")
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .min_w_0()
+                        .child(text::small_lead(&lead, &rest))
+                        .children(prints),
+                )
+                .child(toggle)
                 .into_any_element(),
         )
     }
@@ -356,7 +543,10 @@ impl Manager {
     fn install_dialog(&mut self) -> Dialog<Self> {
         let stage = self.model.fw.install.stage.clone();
         let title = match &stage {
-            InstallStage::Choose => "Install firmware over USB".to_string(),
+            InstallStage::Choose if self.model.fw.install.display.is_some() => {
+                "Reinstall firmware over USB".to_string()
+            }
+            InstallStage::Choose => "Install firmware over USB".into(),
             InstallStage::Ready => self
                 .model
                 .fw
@@ -384,8 +574,8 @@ impl Manager {
                     )
                     .child(
                         Notice::warning(
-                            "Keep the cable plugged in, and leave the app open",
-                            "until it finishes.",
+                            "Keep the cable plugged in, and leave the app open until it finishes.",
+                            "",
                         )
                         .draw("installing"),
                     )
@@ -428,25 +618,34 @@ impl Manager {
 
     fn install_choose(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let idle = self.model.busy.is_none();
-        let mut out = out
-            .child(text::muted(
-                "For a new display, or one that trusts no firmware keys. Afterwards the display trusts its maker's \
-                 keys, so it can update over Wi-Fi.",
-            ))
-            .child(
-                Notice::warning(
-                    "Installing erases everything on the display.",
-                    "It needs its name and your Wi-Fi again.",
-                )
-                .draw("erase-warning"),
-            );
+        let display = self.model.fw.install.display.clone();
+        let words = match &display {
+            Some(id) => format!(
+                "This puts firmware on {} again from the start. Afterwards it trusts its maker's keys, so it can \
+                 update over Wi-Fi.",
+                self.model.display_name(id)
+            ),
+            None => "For a new display, or one that trusts no firmware keys. Afterwards the display trusts its \
+                     maker's keys, so it can update over Wi-Fi."
+                .into(),
+        };
+        let mut out = out.child(text::muted(words)).child(
+            Notice::warning(
+                "Installing erases everything on the display.",
+                "It needs its name and your Wi-Fi again.",
+            )
+            .draw("erase-warning"),
+        );
         // The official firmware that came with the app goes first: no file to find.
-        let official = self
-            .model
-            .bundled()
-            .map(|b| (b.version().to_string(), b.board.described()));
+        let official = self.model.bundled().map(|b| {
+            let man = &b.loaded.checked.manifest;
+            let fits = display
+                .as_ref()
+                .and_then(|d| self.model.made_for(d, &man.device_type, &man.hardware_revisions));
+            (b.version().to_string(), b.board.described(), fits)
+        });
         let has_official = official.is_some();
-        if let Some((version, board)) = official {
+        if let Some((version, board, fits)) = official {
             let button = Button::main("install-official", format!("Use official firmware {version}"))
                 .enabled(idle)
                 .on_click(|this: &mut Self, _, cx| {
@@ -458,6 +657,7 @@ impl Manager {
                 .child(text::body(format!(
                     "Official firmware {version} came with the app. It is for {board}."
                 )))
+                .children(made_for(fits))
                 .child(div().flex().child(button))
                 .child(heading("Firmware from another maker", None).mb_0());
         }
@@ -468,7 +668,6 @@ impl Manager {
         }
         .enabled(idle)
         .on_click(|this: &mut Self, _, cx| {
-            this.model.open_install();
             this.prompt_open(cx, |m, path| m.load_package(PackageSource::File(path)));
         })
         .draw(self, window, cx);
@@ -482,9 +681,12 @@ impl Manager {
         if !usable.is_empty() {
             out = out.child(heading("Or one on the hub", None).mb_0());
         }
-        for p in usable {
+        let mut list = div().flex().flex_col();
+        for (i, p) in usable.into_iter().enumerate() {
             let id = p.id.clone();
+            let title = p.title();
             let button = Button::secondary(format!("install-hub-{}", p.id), "Use this")
+                .spoken(format!("Use {title}"))
                 .small()
                 .enabled(idle)
                 .on_click(move |this: &mut Self, _, cx| {
@@ -492,28 +694,21 @@ impl Manager {
                     this.run(op, cx);
                 })
                 .draw(self, window, cx);
-            out = out.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .flex_col()
-                            .min_w_0()
-                            .child(text::body(format!("{} {}", p.device_type, p.version)))
-                            .child(text::small(format!(
-                                "For {}. Signed by {}",
-                                p.hardware_revisions.join(", "),
-                                signer_text(&p.signer)
-                            ))),
-                    )
-                    .child(button),
-            );
+            let hardware = hardware_words(&p.device_type, &p.hardware_revisions);
+            let fits = display
+                .as_ref()
+                .and_then(|d| self.model.made_for(d, &p.device_type, &p.hardware_revisions));
+            let mut lines = vec![text::small(format!("For {hardware}.")).into_any_element()];
+            lines.extend(made_for(fits).map(IntoElement::into_any_element));
+            lines.extend(signed_by(&p.signer));
+            list = list.child(list_row(
+                i == 0,
+                text::body(title),
+                lines,
+                vec![button.into_any_element()],
+            ));
         }
-        out
+        out.child(list)
     }
 
     /// A package is chosen: who signed it, the display's details, and the port.
@@ -529,7 +724,10 @@ impl Manager {
             return out;
         };
         let man = &loaded.checked.manifest;
-        let mut fits = format!("For hardware {}.", man.hardware_revisions.join(", "));
+        let mut fits = format!(
+            "For {}.",
+            hardware_words(&man.device_type, &man.hardware_revisions)
+        );
         if let Some(u) = &man.usb_install {
             fits.push_str(&format!(
                 " It needs an {} board with at least {} MB of flash.",
@@ -642,7 +840,44 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         })
 }
 
-fn column() -> Div {
+/// Who signed firmware that isn't official, with the fingerprint to compare on a line of its own. Official
+/// firmware is vouched for by the app itself.
+pub(super) fn signed_by(s: &Signer) -> Vec<AnyElement> {
+    if s.kind == SignerKind::Official {
+        return Vec::new();
+    }
+    vec![
+        text::small(format!("Signed by {}.", guidance::signer_words(s))).into_any_element(),
+        text::fingerprint(s.fingerprint.clone()).into_any_element(),
+    ]
+}
+
+/// Whether firmware is for the hardware of the display that a list was opened from.
+fn made_for(fits: Option<bool>) -> Option<Div> {
+    let (words, ink) = if fits? {
+        ("Made for this display's hardware.", GOOD_TEXT)
+    } else {
+        ("Not made for this display's hardware.", WARN_TEXT)
+    };
+    Some(text::small(words).text_color(c(ink)))
+}
+
+/// A key in Display details: whose it is, then its fingerprint.
+fn key(name: &'static str, s: &Signer) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .child(fact(
+            name,
+            match &s.kind {
+                SignerKind::Official => OFFICIAL_NAME.to_string(),
+                _ => s.name(),
+            },
+        ))
+        .child(fact_under(text::fingerprint(s.fingerprint.clone())))
+}
+
+pub(super) fn column() -> Div {
     div().flex().flex_col().gap(px(12.0))
 }
 
@@ -656,7 +891,7 @@ fn side_by_side(a: Div, b: Div) -> Div {
 }
 
 /// The maker's own words about a release, marked as theirs and kept apart from the app's.
-fn maker_note(note: impl Into<SharedString>) -> Div {
+pub(super) fn maker_note(note: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -713,8 +948,8 @@ fn who_signed(s: &Signer) -> impl IntoElement {
         .when(s.kind != SignerKind::Official, |d| {
             d.child(
                 Notice::warning(
-                    "Compare this fingerprint with the one the maker publishes,",
-                    "such as on their website or release page. Go on only if they match.",
+                    "Compare this fingerprint with the one the maker publishes.",
+                    "Look on their website or release page, and go on only if the two match.",
                 )
                 .draw("compare-fingerprint"),
             )
