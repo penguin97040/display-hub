@@ -16,7 +16,7 @@ use crate::kit::{
 };
 use crate::model::{
     Busy, Closing, Confirm, EnrolStage, HubUpdate, InstallStage, PackageRow, PackageSays, PackageSource,
-    Picked, Section,
+    Picked, Section, Unfinished,
 };
 
 const PORT_HINT: &str = "Such as COM5, /dev/ttyACM0 or /dev/cu.usbmodem1101.";
@@ -46,7 +46,7 @@ impl Manager {
 
     fn dialog_now(&mut self) -> Option<Dialog<Self>> {
         // Asked wherever the app is.
-        if let Some(confirm @ Confirm::CloseWindow { .. }) = self.model.confirm.clone() {
+        if let Some(confirm @ Confirm::CloseWindow(_)) = self.model.confirm.clone() {
             return Some(question(confirm));
         }
         if !self.model.connected() {
@@ -301,10 +301,10 @@ impl Manager {
                     .child(text::body(format!(
                         "The hub gives its version as \"{hub}\", which this app can't compare with its own ({version})."
                     )))
-                    .child(text::muted(
+                    .child(text::muted_code(
                         "If the hub is newer, this app's update command would put older hub software on the Pi, which \
                          can't read the newer hub's data. So the app only gives that command for a hub it knows isn't \
-                         newer. docs/deploy-raspberry-pi.md has the steps for upgrading by hand.",
+                         newer. The steps for upgrading by hand are in `docs/deploy-raspberry-pi.md`.",
                     ))
             }),
             HubUpdate::NotKnown => dialog.start_on("cancel").body(|_, _, _| {
@@ -325,14 +325,14 @@ impl Manager {
                  same version as this app, checks the download and installs it."
             )
         } else {
-            "Copy the new display-hub-pi folder onto the Pi, as in docs/deploy-raspberry-pi.md. Then run this on \
+            "Copy the new `display-hub-pi` folder onto the Pi, as in `docs/deploy-raspberry-pi.md`. Then run this on \
              the Pi, in the folder that holds it."
                 .to_string()
         };
         let command = self.model.install_command();
         let copy = self.copy_command("update-hub-copy", command, window, cx);
         column()
-            .child(text::muted(how))
+            .child(text::muted_code(&how))
             .child(copy)
             .child(text::muted(
                 "The installer finds the hub that is already there, backs it up, replaces its programs and restarts \
@@ -392,11 +392,13 @@ impl Manager {
                 let idle = this.model.busy.is_none();
                 // After an install, there is that display to finish first.
                 let installed = this.model.pending_keys().is_some();
+                // The dialog has said it can be closed, so nothing is cancelled.
+                let done = !this.model.joined_meanwhile().is_empty();
+                let close = if done { "Close" } else { "Cancel" };
                 let mut out = Vec::new();
                 match buttons {
                     EnrolStage::Form | EnrolStage::Ready if installed => out.push(
-                        Button::quiet("enrol-another", "Set up a different display")
-                            .flush()
+                        Button::link("enrol-another", "Set up a different display")
                             .enabled(idle)
                             .on_click(|this: &mut Self, _, _| this.model.set_up_another())
                             .draw(this, window, cx)
@@ -408,8 +410,7 @@ impl Manager {
                     EnrolStage::Form => {
                         if !installed {
                             out.push(
-                                Button::quiet("enrol-install", "Install firmware first…")
-                                    .flush()
+                                Button::link("enrol-install", "Install firmware first…")
                                     .enabled(idle)
                                     .on_click(|this: &mut Self, _, _| {
                                         this.model.close_enrol();
@@ -420,7 +421,7 @@ impl Manager {
                             );
                         }
                         out.push(div().flex_1().into_any_element());
-                        out.push(this.close_button("Cancel", window, cx));
+                        out.push(this.close_button(close, window, cx));
                         out.push(
                             Button::main("enrol-create", "Create setup details")
                                 .enabled(idle)
@@ -431,15 +432,14 @@ impl Manager {
                     }
                     EnrolStage::Ready => {
                         out.push(
-                            Button::quiet("bundle-save", "Save as a file…")
-                                .flush()
+                            Button::link("bundle-save", "Save as a file…")
                                 .enabled(idle)
                                 .on_click(|this: &mut Self, _, cx| this.prompt_save(cx))
                                 .draw(this, window, cx)
                                 .into_any_element(),
                         );
                         out.push(div().flex_1().into_any_element());
-                        out.push(this.close_button("Cancel", window, cx));
+                        out.push(this.close_button(close, window, cx));
                     }
                     EnrolStage::Waiting { .. } => out.push(this.close_button("Close", window, cx)),
                     EnrolStage::Joined { .. } => out.push(this.close_button("Done", window, cx)),
@@ -569,7 +569,7 @@ impl Manager {
         let again = Button::link(format!("{id}-rescan"), "Look again")
             .enabled(idle)
             .on_click(|this: &mut Self, _, cx| {
-                let op = this.model.list_ports();
+                let op = this.model.look_again();
                 this.run(op, cx);
             })
             .draw(self, window, cx)
@@ -746,8 +746,7 @@ impl Manager {
                 };
                 if buttons == InstallStage::Ready {
                     out.push(
-                        Button::quiet("install-again", "Choose another package")
-                            .flush()
+                        Button::link("install-again", "Choose another package")
                             .enabled(this.model.busy.is_none())
                             .on_click(|this: &mut Self, _, _| this.model.choose_again())
                             .draw(this, window, cx)
@@ -937,16 +936,17 @@ impl Manager {
 
 /// Whether its answer asks nothing of the hub, so that it needn't wait for a save under way.
 fn local(confirm: &Confirm) -> bool {
-    matches!(confirm, Confirm::DiscardEdit { .. } | Confirm::CloseWindow { .. })
+    matches!(confirm, Confirm::DiscardEdit { .. } | Confirm::CloseWindow(_))
 }
 
 /// A question before something is done: Cancel, and the button that does it.
 fn question(confirm: Confirm) -> Dialog<Manager> {
     let (title, detail, action) = confirm.question();
-    // The second question about the same update is a dialog of its own, so focus starts on Cancel
-    // again and a second Enter can't answer it.
+    // The second question about the same update, and one about closing the window, are dialogs of their own,
+    // so focus starts on Cancel again and a second Enter can't answer them.
     let id = match confirm {
         Confirm::UpdateAgain { .. } => "confirm-again",
+        Confirm::CloseWindow(_) => "confirm-close",
         _ => "confirm",
     };
     let update = matches!(confirm, Confirm::Update { .. } | Confirm::UpdateAgain { .. });
@@ -954,10 +954,11 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
     // What the button that changes nothing says, where Cancel could mean either answer.
     let stay = match &confirm {
         Confirm::StopSetup { .. } => "Keep setting up",
-        Confirm::CloseWindow {
-            why: Closing::Installing { .. },
-        } => "Keep installing",
-        Confirm::CloseWindow { .. } => "Keep the app open",
+        Confirm::CloseWindow(Closing { leaves, .. }) => match leaves {
+            Some(Unfinished::Installing { .. }) => "Keep installing",
+            Some(Unfinished::Setup { .. }) => "Keep setting up",
+            None => "Keep the app open",
+        },
         _ => "Cancel",
     };
     let wrong_hardware = match &confirm {
@@ -994,7 +995,7 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                     let (lead, rest) = guidance::first_sentence(&words);
                     Notice::warning(lead.to_string(), rest.to_string()).draw("wrong-hardware")
                 }))
-                .child(text::muted(detail))
+                .children(detail.split("\n\n").map(|p| text::muted(p.to_string())))
                 .children(signed.map(|words| {
                     let (lead, rest) = guidance::first_sentence(&words);
                     Notice::warning(lead.to_string(), rest.to_string()).draw("not-official")

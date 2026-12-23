@@ -351,11 +351,11 @@ impl Manager {
                     "For the usage limits, run this on the helper's computer and paste the string:",
                 ))
                 .child(self.command("usage-login", USAGE_LOGIN, window, cx))
-                .child(text::muted("For Claude Code, then make this its status line:"))
+                .child(text::muted("For Claude Code, then set this as its status line:"))
                 .child(self.command("usage-statusline", USAGE_STATUS_LINE, window, cx))
-                .child(text::muted("For Codex, then have this run every 15 minutes:"))
+                .child(text::muted("For Codex, then set this to run every 15 minutes:"))
                 .child(self.command("usage-sync", USAGE_SYNC, window, cx))
-                .child(text::small("docs/providers.md has the steps for each."));
+                .child(text::small_code("The steps for each are in `docs/providers.md`."));
         }
         if own {
             how = how
@@ -366,8 +366,8 @@ impl Manager {
                 .child(self.command("own-login", OWN_LOGIN, window, cx))
                 .child(text::muted("Your helper then sends each page with this:"))
                 .child(self.command("own-send", OWN_SEND, window, cx))
-                .child(text::small(
-                    "docs/helpers.md has the steps, and what goes after it.",
+                .child(text::small_code(
+                    "The steps, and what goes after it, are in `docs/helpers.md`.",
                 ));
         }
         if usage && own {

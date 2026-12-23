@@ -89,6 +89,38 @@ fn scroll_to(area: &ScrollHandle, scrolled: f32) {
     area.set_offset(point(area.offset().x, px(-scrolled)));
 }
 
+/// Whether there is something out of view above, and below, in an area that can scroll by `hidden`.
+fn beyond(hidden: f32, scrolled: f32) -> (bool, bool) {
+    // As for `thumb`, less than half a pixel is a rounding left-over.
+    (scrolled >= 0.5, hidden - scrolled >= 0.5)
+}
+
+/// As [`scroll_area`], with a hairline across each edge that content goes on past, for one that sits
+/// between things that stay put.
+pub(super) fn ruled_scroll_area<V: View>(
+    view: &mut V,
+    id: impl Into<SharedString>,
+    content: impl IntoElement,
+    cx: &mut Context<V>,
+) -> Div {
+    let id: SharedString = id.into();
+    let area = view.kit().scrolls.entry(id.clone()).or_default().clone();
+    // Painted after the content is laid out, so the sizes read here are this frame's.
+    let rules = canvas(
+        |_, _, _| {},
+        move |at: Bounds<Pixels>, _, window, _| {
+            let (_, hidden) = measure(&area);
+            let (above, below) = beyond(hidden, -f32::from(area.offset().y));
+            let line = |y| Bounds::new(point(at.left(), y), size(at.size.width, px(1.0)));
+            let edges = [(above, at.top()), (below, at.bottom() - px(1.0))];
+            for (_, y) in edges.into_iter().filter(|(on, _)| *on) {
+                window.paint_quad(fill(line(y), c(LINE_RULE)));
+            }
+        },
+    );
+    scroll_area(view, id, content, cx).child(rules.absolute().top_0().left_0().size_full())
+}
+
 /// The space kept between a control scrolled into view and the area's edge, with room for its ring.
 const MARGIN: f32 = 12.0;
 
@@ -240,6 +272,14 @@ pub(super) fn follow_drag<V: View>(cx: &mut Context<V>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edge_is_ruled_only_where_there_is_more_past_it() {
+        assert_eq!(beyond(0.0, 0.0), (false, false), "it all fits");
+        assert_eq!(beyond(80.0, 0.0), (false, true));
+        assert_eq!(beyond(80.0, 40.0), (true, true));
+        assert_eq!(beyond(80.0, 79.8), (true, false), "at its end, give or take");
+    }
 
     #[test]
     fn a_control_out_of_view_is_scrolled_to_and_one_in_view_is_left() {

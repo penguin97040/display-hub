@@ -81,7 +81,6 @@ const BUTTONS: &[(&str, Make)] = &[
     ("Main", |id, s| Button::main(id, s)),
     ("Main, icon", |id, s| Button::main(id, s).icon(Icon::Plus)),
     ("Secondary", |id, s| Button::secondary(id, s)),
-    ("Quiet", |id, s| Button::quiet(id, s)),
     ("Link", |id, s| Button::link(id, s)),
     ("Danger", |id, s| Button::danger(id, s)),
     ("Danger, final", |id, s| Button::danger_final(id, s)),

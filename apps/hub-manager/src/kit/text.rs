@@ -59,7 +59,7 @@ pub fn muted(text: impl Into<SharedString>) -> Div {
     plain(text, BODY, TEXT_MUTED)
 }
 
-/// As [`small`], with any program's name in it, `like this`, in Geist Mono.
+/// As [`small`], with any name of a program, feed or file in it, `like this`, in Geist Mono.
 pub fn small_code(text: &str) -> Div {
     around(with_code(text), SMALL, TEXT_MUTED)
 }
@@ -79,7 +79,7 @@ fn with_code(text: &str) -> StyledText {
 }
 
 /// The text without its backticks, and where what was between each pair of them is. A line never breaks
-/// inside a name: an invisible word joiner follows each hyphen in one.
+/// inside a name: an invisible word joiner follows each hyphen and slash in one.
 fn code_in(text: &str) -> (String, Vec<Range<usize>>) {
     let mut out = String::with_capacity(text.len());
     let mut code = Vec::new();
@@ -88,7 +88,7 @@ fn code_in(text: &str) -> (String, Vec<Range<usize>>) {
         if i % 2 == 0 {
             out.push_str(part);
         } else {
-            out.push_str(&part.replace('-', "-\u{2060}"));
+            out.push_str(&part.replace('-', "-\u{2060}").replace('/', "/\u{2060}"));
             code.push(start..out.len());
         }
     }
@@ -161,6 +161,9 @@ mod tests {
         );
         let names: Vec<&str> = code.into_iter().map(|at| &words[at]).collect();
         assert_eq!(names, ["hub-\u{2060}send", "usage-\u{2060}helper"]);
+        // Nor does a path break after a slash.
+        let (words, _) = code_in("As in `docs/install.md`.");
+        assert_eq!(words, "As in docs/\u{2060}install.md.");
         assert_eq!(code_in("None here."), ("None here.".into(), vec![]));
     }
 }

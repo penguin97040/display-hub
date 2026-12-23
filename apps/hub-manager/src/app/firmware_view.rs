@@ -322,8 +322,8 @@ impl Manager {
                 .pt(px(4.0))
                 .child(text::small(
                     "For people who build their own firmware. A publisher's build tool can add firmware files to this \
-                     hub and list them. It can't install anything: that still takes your Update, and each display's \
-                     own checks.",
+                     hub and list them. It can't install anything: you still choose each update, and each display \
+                     still makes its own checks.",
                 ))
                 .child(list)
                 .child(div().flex().pt(px(8.0)).child(add)),

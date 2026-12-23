@@ -123,7 +123,7 @@ fn plenty(hub: &mut Hub, displays: &mut [Shown]) {
         NEW,
         Some("Clearer text on small meters, and a steadier clock."),
     );
-    offered.offered_to = vec!["desk".into(), "kitchen".into()];
+    offered.offered_to = vec!["kitchen".into()];
     let mut updates_only = another_makers('e', "2.3.1", None);
     updates_only.usb_install = false;
     let mut damaged = another_makers('f', "2.3.0", None);

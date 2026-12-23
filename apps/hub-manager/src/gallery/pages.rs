@@ -8,7 +8,7 @@ use hub_core::api::PageView;
 use hub_core::Source;
 use hub_protocol::{DataQuality, List, ListItem};
 
-use super::displays::{after, model, stored, Hub, Shown};
+use super::displays::{after, guarded, model, stored, Hub, Shown};
 use super::sample::{meter, page, words, DAY, HOUR, MINUTE};
 use crate::app::Manager;
 use crate::forms::Shape;
@@ -294,8 +294,9 @@ fn type_number(m: &mut Model, value: &str) {
     }
 }
 
-pub fn changed(_: &mut Window, cx: &mut App) -> AnyView {
-    on("queenstown-trip", |_, _| {}, |m| type_number(m, "11"), cx)
+pub fn changed(window: &mut Window, cx: &mut App) -> AnyView {
+    let scene = on("queenstown-trip", |_, _| {}, |m| type_number(m, "11"), cx);
+    guarded(scene, window, cx)
 }
 
 pub fn form_error(_: &mut Window, cx: &mut App) -> AnyView {

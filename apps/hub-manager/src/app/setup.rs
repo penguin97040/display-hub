@@ -79,16 +79,16 @@ impl Manager {
                 "It downloads the hub's files for this version of the app, checks them against the checksum built \
                  into this app, and installs them only if they match. It takes about a minute, and ends by printing \
                  a pairing string for the next step.",
-                "Every step in detail, and how to copy the files over yourself instead: docs/install.md and \
-                 docs/deploy-raspberry-pi.md on the project's GitHub page.",
+                "Every step in detail, and how to copy the files over yourself instead: `docs/install.md` and \
+                 `docs/deploy-raspberry-pi.md` on the project's GitHub page.",
             )
         } else {
             (
-                "The hub keeps your pages and sends them to your displays. First copy the display-hub-pi \
+                "The hub keeps your pages and sends them to your displays. First copy the `display-hub-pi` \
                  folder onto the Pi (the full guide says how). Then open a terminal on the Pi and run this \
                  one command:",
                 "It takes about a minute, and ends by printing a pairing string for the next step.",
-                "Every step in detail, including getting the files: docs/deploy-raspberry-pi.md.",
+                "Every step in detail, including getting the files: `docs/deploy-raspberry-pi.md`.",
             )
         };
         let line = self.model.install_command();
@@ -97,10 +97,12 @@ impl Manager {
             "2. Set up the hub on the Pi",
             None,
             vec![
-                text::muted(before).into_any_element(),
+                text::muted_code(before).into_any_element(),
                 command.into_any_element(),
                 text::muted(after).into_any_element(),
-                text::small(more).text_color(c(TEXT_FAINT)).into_any_element(),
+                text::small_code(more)
+                    .text_color(c(TEXT_FAINT))
+                    .into_any_element(),
             ],
         )
     }

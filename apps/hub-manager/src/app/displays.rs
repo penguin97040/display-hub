@@ -233,7 +233,8 @@ impl Manager {
             .into_any_element();
         let menu = self.display_menu(d, window, cx);
         let fw = self.model.display_firmware(&d.id, now);
-        let updating = fw.as_ref().is_some_and(DisplayFirmware::started);
+        // While the hub can't be reached, whether it still is isn't known.
+        let updating = fw.as_ref().is_some_and(DisplayFirmware::started) && self.model.online != Some(false);
         let pages = match self.model.tick_view(&d.id) {
             Some(ticks) => div()
                 .flex()
@@ -527,17 +528,26 @@ impl Manager {
         };
         let waiting = *phase == Phase::Waiting;
         let step = usize::from(!waiting);
-        let (title, detail) =
-            guidance::offer_words(phase, offer, fw.version.as_deref(), &self.model.poll_text(), None);
+        let known = self.model.online != Some(false);
+        let (title, detail) = if known {
+            guidance::offer_words(phase, offer, fw.version.as_deref(), &self.model.poll_text(), None)
+        } else {
+            guidance::last_known(phase, offer, fw.paused)
+        };
         // With no attempts left it doesn't start at the next check-in, whatever the usual words say.
-        let title = if waiting && fw.paused {
+        let title = if known && waiting && fw.paused {
             "Waiting until this display can try again".to_string()
         } else {
             title
         };
+        let at = format!("step {} of {UPDATE_STEPS}", step + 1);
         let out = band(
             FIRMWARE,
-            Some(aside(format!("Updating, step {} of {UPDATE_STEPS}", step + 1))),
+            Some(aside(if known {
+                format!("Updating, {at}")
+            } else {
+                format!("Was updating, {at}")
+            })),
         )
         .child(text::body(title))
         .child(step_strip(UPDATE_STEPS, step).mt(px(8.0)).mb(px(12.0)));
@@ -555,10 +565,10 @@ impl Manager {
         let out = out.when(!waiting, |out| {
             out.child(warning.draw(format!("updating-{}", d.id)))
         });
-        if self.model.online == Some(false) {
+        if !known {
             // Nor can it be cancelled without the hub.
             return out.child(
-                text::small("How it is going isn't known until the hub answers.")
+                text::small("How it is going now isn't known until the hub answers.")
                     .when(!waiting, |d| d.pt(px(10.0))),
             );
         }

@@ -11,7 +11,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, Div, FocusHandle, SharedStr
 
 use super::text::{self, sized};
 use super::tokens::*;
-use super::{scroll_area, shadow, usable, Action, View};
+use super::{ruled_scroll_area, shadow, usable, Action, View};
 
 /// How wide a dialog gets, if the window has room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +170,7 @@ impl<V: View> Dialog<V> {
             .pt(px(12.0))
             .pb(px(4.0))
             .children(content);
-        let scrolling = scroll_area(view, scroll_id, inside, cx);
+        let scrolling = ruled_scroll_area(view, scroll_id, inside, cx);
         let panel = view.kit().dialog.as_ref().map(|d| d.panel.clone());
         let width = self.width.most();
         div()
@@ -271,6 +271,7 @@ fn step_names(names: Vec<SharedString>, now: usize) -> Div {
 /// The open dialog, as the kit remembers it between frames.
 pub(super) struct Open<V: View> {
     id: SharedString,
+    title: SharedString,
     step: usize,
     over: bool,
     under: Option<Under>,
@@ -309,6 +310,13 @@ fn replacing(
     }
 }
 
+/// Whether the dialog to show, by its id and title, is the one that is open. A question that takes the
+/// place of another is a new one whatever its id, so that focus starts on its safe button and not wherever
+/// it was. Any other dialog may change its title as it goes.
+fn still_open(open: (&str, &str), new: (&str, &str), question: bool) -> bool {
+    open.0 == new.0 && (!question || open.1 == new.1)
+}
+
 /// Whether a dialog's step shows from its top: it has just opened, or been moved on to. One that comes back
 /// after a question about it stays where it was, with the control that has focus again in view.
 /// `open` is the dialog before it, by its id and step, and the one that was asked over.
@@ -332,8 +340,15 @@ pub(super) fn sync<V: View>(
     cx: &mut Context<V>,
 ) -> Moved {
     let kit = view.kit();
+    let same = |open: &Open<V>, new: &Dialog<V>| {
+        still_open((&open.id, &open.title), (&new.id, &new.title), new.over)
+    };
     if let Some(new) = dialog {
-        let open = kit.dialog.as_ref().map(|open| {
+        let open = kit
+            .dialog
+            .as_ref()
+            .filter(|open| open.id != new.id || same(open, new));
+        let open = open.map(|open| {
             let under = open.under.as_ref().map(|u| u.dialog.as_ref());
             (open.id.as_ref(), open.step, under)
         });
@@ -344,7 +359,8 @@ pub(super) fn sync<V: View>(
     match (dialog, &mut kit.dialog) {
         (None, None) => Moved::No,
         (None, Some(_)) => Moved::Closed(kit.dialog.take().and_then(|d| d.back)),
-        (Some(new), Some(open)) if open.id == new.id => {
+        (Some(new), Some(open)) if same(open, new) => {
+            open.title.clone_from(&new.title);
             open.on_close.clone_from(&new.on_close);
             open.step = new.step;
             Moved::No
@@ -368,6 +384,7 @@ pub(super) fn sync<V: View>(
             };
             kit.dialog = Some(Open {
                 id: new.id.clone(),
+                title: new.title.clone(),
                 step: new.step,
                 over: new.over,
                 under,
@@ -428,6 +445,25 @@ mod tests {
         // The question itself, and then what was under it.
         assert!(from_top(Some(("install", 1, None)), "confirm", 0));
         assert!(!from_top(Some(("confirm", 0, Some("install"))), "install", 1));
+    }
+
+    #[test]
+    fn a_question_that_replaces_another_is_a_new_one() {
+        let remove = ("confirm", "Remove Desk?");
+        assert!(still_open(remove, remove, true));
+        assert!(!still_open(remove, ("confirm", "Discard changes to Bins?"), true));
+        assert!(!still_open(
+            remove,
+            ("confirm-close", "Close without saving?"),
+            true
+        ));
+        // A wizard's steps have titles of their own.
+        assert!(still_open(
+            ("enrol", "Add a display"),
+            ("enrol", "Send the setup details"),
+            false
+        ));
+        assert!(!still_open(remove, ("enrol", "Add a display"), false));
     }
 
     #[test]

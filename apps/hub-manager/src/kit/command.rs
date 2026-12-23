@@ -28,7 +28,7 @@ pub fn copy_box(id: impl Into<SharedString>, what: &str, command: &str) -> State
             ("liga".to_string(), 0),
         ])))
         .text_color(c(TEXT_BODY));
-    for word in command.split(' ') {
+    for (word, spaces) in spaced(command) {
         // The pieces of a word sit flush; only its end gets the gap, as a margin rather than a trailing
         // space, which a line end would drop.
         let parts = command_parts(word);
@@ -40,7 +40,11 @@ pub fn copy_box(id: impl Into<SharedString>, what: &str, command: &str) -> State
                     .into_iter()
                     .map(|c| div().whitespace_nowrap().child(c)),
             );
-            words = words.child(if i == last { part.mr(space) } else { part });
+            words = words.child(if i == last {
+                part.mr(space * spaces as f32)
+            } else {
+                part
+            });
         }
     }
     div()
@@ -55,6 +59,18 @@ pub fn copy_box(id: impl Into<SharedString>, what: &str, command: &str) -> State
         .border_1()
         .border_color(c(LINE_RULE))
         .child(words)
+}
+
+/// The words of a command, each with how many spaces follow it: more than one mustn't start a line.
+fn spaced(command: &str) -> Vec<(&str, usize)> {
+    let mut out: Vec<(&str, usize)> = Vec::new();
+    for word in command.split(' ') {
+        match out.last_mut() {
+            Some((_, spaces)) if word.is_empty() => *spaces += 1,
+            _ => out.push((word, 1)),
+        }
+    }
+    out
 }
 
 /// The most characters a piece of a command shows without a place to break.
@@ -85,6 +101,14 @@ mod tests {
 
     fn command_pieces(word: &str) -> Vec<String> {
         command_parts(word).into_iter().flat_map(chunks).collect()
+    }
+
+    #[test]
+    fn two_spaces_stay_at_the_end_of_the_word_before_them() {
+        assert_eq!(
+            spaced("echo 'abc  file' | x"),
+            [("echo", 1), ("'abc", 2), ("file'", 1), ("|", 1), ("x", 1)]
+        );
     }
 
     #[test]

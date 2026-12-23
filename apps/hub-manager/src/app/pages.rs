@@ -967,8 +967,7 @@ impl Manager {
     ) -> Vec<AnyElement> {
         let working = self.model.working();
         vec![
-            Button::quiet("new-page-back", "Back")
-                .flush()
+            Button::link("new-page-back", "Back")
                 .enabled(!working)
                 .on_click(|this: &mut Self, _, _| this.model.leave_form())
                 .draw(self, window, cx)

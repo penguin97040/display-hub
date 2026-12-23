@@ -19,7 +19,7 @@ mod worker;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use gpui::{px, size, App, AppContext, Bounds, Size, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{px, size, App, AppContext, Bounds, QuitMode, Size, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_platform::application;
 
 use crate::guidance::{Guidance, Next, Tone};
@@ -145,7 +145,8 @@ fn main() {
                     next: Next::None,
                 });
             }
-            Err(model::Failure::Store(e)) => problem = Some(guidance::from_store(&e)),
+            // The first check of the hub is what it stopped.
+            Err(model::Failure::Store(e)) => problem = Some(guidance::from_store(&e).stopped_a_check()),
             Err(_) => model.pair_again(),
         }
     }
@@ -156,6 +157,8 @@ fn main() {
 
     application()
         .with_assets(assets::Assets)
+        // On macOS too, where an app otherwise goes on with no window: closing it asks as if it stops.
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             assets::set_up_text(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);

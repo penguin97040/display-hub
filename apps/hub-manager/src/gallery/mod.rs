@@ -46,7 +46,6 @@ const SCENES: &[(&str, Scene)] = &[
     ("displays-reinstall", displays::reinstall),
     ("displays-install-ready", displays::install_ready),
     ("displays-install-problem", displays::install_problem),
-    ("displays-install-elsewhere", displays::install_elsewhere),
     ("displays-not-sent", displays::not_sent),
     ("displays-not-sent-again", displays::not_sent_again),
     ("displays-not-sent-closing", displays::not_sent_closing),

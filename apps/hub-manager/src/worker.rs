@@ -93,6 +93,16 @@ impl Ctx {
         Ok(true)
     }
 
+    /// Picks up the saved hub's credential if start-up couldn't, as when its store didn't work.
+    fn resume_if_needed(&self) -> Result<(), Failure> {
+        if self.session.lock().unwrap().is_none() {
+            if let Some(hub) = settings::load(&self.settings_dir).map_err(Failure::ReadFile)? {
+                self.resume(&hub)?;
+            }
+        }
+        Ok(())
+    }
+
     fn session(&self) -> Result<Session, Failure> {
         self.session.lock().unwrap().clone().ok_or_else(|| {
             Failure::Client(hub_client::ClientError::Status {
@@ -303,7 +313,11 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 refresh: refresh_after(&session).await,
             })
         }
-        Op::Refresh => Ok(Outcome::Refreshed(Some(refresh(&ctx.session()?).await?))),
+        Op::Refresh => {
+            let waiting = ctx.clone();
+            blocking(move || waiting.resume_if_needed()).await?;
+            Ok(Outcome::Refreshed(Some(refresh(&ctx.session()?).await?)))
+        }
         Op::AddPages { pages } => {
             let s = ctx.session()?;
             let total = pages.len();
@@ -965,6 +979,31 @@ mod tests {
         let _ = Outcome::Forgotten;
         let _ = tx.send(());
         server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_credential_that_couldnt_be_read_at_start_up_is_read_at_the_next_check() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing listens there.
+        let saved = SavedHub::new("127.0.0.1", 9, &[7; 32], "Desk PC", SystemClock.now());
+        settings::save(dir.path(), Some(&saved)).unwrap();
+        let store = MemoryStore::default();
+        store.save(&saved.token_account(), "token").unwrap();
+        let broken = MemoryStore {
+            broken: true,
+            ..store.clone()
+        };
+        let ctx = Ctx::new(Arc::new(broken), dir.path().into());
+        assert!(matches!(ctx.resume(&saved), Err(Failure::Store(_))));
+        // Not that this computer has to be paired again.
+        let again = execute(ctx, Op::Refresh).await;
+        assert!(matches!(again, Err(Failure::Store(_))), "{again:?}");
+        // Once the store works, the hub is asked.
+        let ctx = Ctx::new(Arc::new(store), dir.path().into());
+        let Err(Failure::Client(e)) = execute(ctx, Op::Refresh).await else {
+            panic!("asks the hub")
+        };
+        assert!(e.is_connection(), "{e:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

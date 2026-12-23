@@ -134,6 +134,8 @@ pub struct InstallFlow {
     pub scanned: bool,
     /// The displays there were when the install started, to notice the new one.
     pub known: Vec<String>,
+    /// When it started, by the hub's clock.
+    began: Option<Timestamp>,
 }
 
 impl Default for InstallFlow {
@@ -153,6 +155,7 @@ impl Default for InstallFlow {
             progress: ProgressCell::default(),
             scanned: false,
             known: Vec::new(),
+            began: None,
         }
     }
 }
@@ -175,6 +178,8 @@ pub struct PendingKeys {
     pub unsure: bool,
     /// The displays there were when those were sent.
     pub known: Vec<String>,
+    /// The names in those: the hub calls the display by one of them if it took them.
+    pub sent_as: Vec<String>,
 }
 
 impl PendingKeys {
@@ -756,10 +761,10 @@ impl Model {
                 "Give the publisher a name, such as the maker, or the computer they build firmware on.",
             );
         };
+        let op = self.start_asked(Busy::Saving { done: String::new() }, Op::NewPublisher { label })?;
         self.fw.publisher_string = None;
         self.copied = None;
-        self.clear_said();
-        self.start(Busy::Saving { done: String::new() }, Op::NewPublisher { label })
+        Some(op)
     }
 
     pub fn ask_revoke_publisher(&mut self, id: &str) {
@@ -818,9 +823,7 @@ impl Model {
 
     /// Reads and checks a package for a USB install, from a file or the hub.
     pub fn load_package(&mut self, from: PackageSource) -> Option<Op> {
-        let op = self.start(Busy::Loading, Op::LoadPackage { from });
-        self.clear_notice_if(op.is_some());
-        op
+        self.start_asked(Busy::Loading, Op::LoadPackage { from })
     }
 
     /// Whether the package chosen is made for the display the install was opened for. `None` if it wasn't
@@ -943,11 +946,12 @@ impl Model {
             .trusted_keys(self.signer_labels())
             .iter()
             .map(|k| {
-                let mut t = signer_phrase(k);
+                // Its maker and fingerprint are above.
                 if k.key_id == signer.key_id {
-                    t.push_str(", which signed this package");
+                    "the key that signed this package".into()
+                } else {
+                    signer_phrase(k)
                 }
-                t
             })
             .collect();
         let trusts = match keys.as_slice() {
@@ -975,7 +979,7 @@ impl Model {
             port: port.clone(),
             title: format!("Erase the display on {port} and install this firmware?"),
             detail: format!(
-                "{who} Everything on the display is erased: its hub details, Wi-Fi settings and trusted keys. \
+                "{who}\n\nEverything on the display is erased: its hub details, Wi-Fi settings and trusted keys. \
                  {trusts}"
             ),
             wrong_hardware: self.wrong_hardware(),
@@ -1050,7 +1054,7 @@ impl Model {
             label,
             progress: progress.clone(),
         };
-        let op = self.start(
+        let op = self.start_asked(
             Busy::Installing { port: port.clone() },
             Op::Install(Box::new(job)),
         )?;
@@ -1067,6 +1071,7 @@ impl Model {
         self.fw.install.ssid.clear();
         self.fw.install.password.clear();
         self.fw.install.known = self.displays().iter().map(|d| d.id.clone()).collect();
+        self.fw.install.began = self.hub_now(Instant::now());
         Some(op)
     }
 
@@ -1096,6 +1101,7 @@ impl Model {
             include: true,
             unsure: false,
             known: known.clone(),
+            sent_as: Vec::new(),
         });
         let title = self
             .fw
@@ -1112,7 +1118,10 @@ impl Model {
             open: true,
             known,
             called: Some(name.clone()),
-            replaces: self.fw.install.display.clone(),
+            replaces: self.fw.install.display.clone().map(|id| super::Replaced {
+                id,
+                since: self.fw.install.began,
+            }),
             ..super::Enrol::default()
         };
         match after {
@@ -1236,11 +1245,15 @@ impl Model {
     /// installed on and they may have reached the display. Once they may have, a later refusal doesn't
     /// settle it: another board may be on that port by then.
     pub(super) fn doubt_details(&mut self, port: &str, e: &UsbError) -> Option<String> {
+        let called = self.enrol.called.clone();
         let p = self
             .pending_firmware
             .as_mut()
             .filter(|p| super::same_port(&p.port, port))?;
-        p.unsure |= may_have_arrived(e);
+        if may_have_arrived(e) {
+            p.unsure = true;
+            p.sent_as.push(called.unwrap_or_else(|| p.name.clone()));
+        }
         p.unsure.then(|| p.look_for_it())
     }
 
@@ -1305,12 +1318,13 @@ fn not_understood() -> Guidance {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{connected, ts};
+    use super::super::tests::{connected, page, ts};
     use super::*;
     use crate::firmware::tests::usb_package;
     use crate::firmware::{BoardError, InstallError, Phase, Step};
     use crate::model::{Failure, Outcome, Section, SettingsTab};
     use hub_core::api::{DisplayFirmware as HubFirmware, DisplayView, FirmwareOfferView};
+    use hub_core::model::Source;
     use hub_protocol::device::DeviceInfo;
     use hub_protocol::firmware::FirmwareInfo;
 
@@ -1651,6 +1665,16 @@ mod tests {
             "Waiting for it to start firmware 1.3.0-beta.1"
         );
         assert_eq!(words(Phase::Installed).0, "Updated to 1.3.0-beta.1");
+        // While the hub can't be reached, each is only the last thing it said.
+        for (phase, paused) in [
+            (Phase::Waiting, false),
+            (Phase::Waiting, true),
+            (Phase::Downloading, false),
+            (Phase::Restarting, false),
+        ] {
+            let (title, _) = crate::guidance::last_known(&phase, &o, paused);
+            assert!(title.ends_with("when the hub last answered"), "{title}");
+        }
         assert!(words(Phase::Expired).1.contains("24 hours"));
         assert!(words(Phase::Cancelled("package_deleted".into()))
             .1
@@ -2601,7 +2625,7 @@ mod tests {
             m.notice
                 .as_ref()
                 .unwrap()
-                .detail
+                .title
                 .contains("without the firmware's keys"),
             "{:?}",
             m.notice
@@ -3243,14 +3267,14 @@ mod tests {
         assert!(m.joined_meanwhile().is_empty());
 
         // One joins: said, by its name on the hub, and not taken for the one being set up.
-        let r = with_displays(&m, &[("new", "Hall")]);
+        let r = with_displays(&m, &[("new", "Desk")]);
         m.finish(Ok(Outcome::Refreshed(Some(r))), now);
-        assert_eq!(m.joined_meanwhile(), ["Hall"]);
+        assert_eq!(m.joined_meanwhile(), ["Desk"]);
         assert!(m.enrol.stage == EnrolStage::Ready && m.pending_keys().is_some());
         // Still said after another try.
         m.send_usb("COM5").unwrap();
         m.finish(Err(Failure::Usb(UsbError::AlreadyProvisioned)), now);
-        assert_eq!(m.joined_meanwhile(), ["Hall"]);
+        assert_eq!(m.joined_meanwhile(), ["Desk"]);
 
         // Not when the display is known to have nothing.
         let (mut m, now) = keys_waiting();
@@ -3644,7 +3668,7 @@ mod tests {
             m.ask_remove_old();
             let (title, detail, _) = m.confirm.as_ref().unwrap().question();
             assert!(title.contains("the old D"), "{title}");
-            assert!(!detail.contains("BOOT"), "{detail}");
+            assert!(detail.contains("BOOT"), "{detail}");
             assert!(matches!(m.confirm_yes(), Some(Op::RevokeDisplay { id }) if id == "d"));
             let r = with_displays(&m, &[("new", "D")]);
             m.finish(Ok(Outcome::Refreshed(Some(r))), now);
@@ -3748,5 +3772,283 @@ mod tests {
         m.key_details = Some("k".into());
         m.pair_again();
         assert!(m.key_details.is_none());
+    }
+
+    /// A page with a change that hasn't been saved.
+    fn with_a_changed_page() -> (Model, Instant) {
+        let (mut m, now) = connected(vec![page("bins", Source::Manual)]);
+        let title = m.pages()[0].title.clone();
+        m.begin_edit("bins", now);
+        m.edit.as_mut().unwrap().title.set("Rubbish");
+        assert_eq!(m.changed_pages(), [title]);
+        (m, now)
+    }
+
+    fn asked(m: &Model) -> String {
+        let (title, detail, _) = m.confirm.as_ref().expect("a question").question();
+        format!("{title} {detail}")
+    }
+
+    /// An install that has written the firmware, though the display said no to its details.
+    fn installed_without_details() -> Outcome {
+        Outcome::Installed {
+            after: AfterFlash::Usb {
+                error: UsbError::StorageFailed("full".into()),
+                bundle: Box::new(keys_waiting().0.enrol.bundle.unwrap()),
+            },
+            refresh: None,
+            label: MakerName::Done,
+        }
+    }
+
+    #[test]
+    fn closing_while_firmware_is_installing_names_the_changes_it_would_lose_too() {
+        let (mut m, _) = with_a_changed_page();
+        let title = m.pages()[0].title.clone();
+        running(&mut m);
+        assert!(!m.may_close());
+        let words = asked(&m);
+        assert!(
+            words.contains("COM5") && words.contains(&format!("Your changes to {title}")),
+            "{words}"
+        );
+    }
+
+    #[test]
+    fn closing_the_window_asks_about_a_display_whose_setup_isnt_finished() {
+        let (mut m, _) = keys_waiting();
+        assert!(!m.may_close());
+        let words = asked(&m);
+        m.confirm_no();
+        m.escape();
+        let (_, detail, _) = m.confirm.as_ref().unwrap().question();
+        assert!(words.contains(&detail), "the same truth: {words}");
+
+        // While the details are on their way, nobody knows whether they have arrived.
+        let (mut m, now) = keys_waiting();
+        m.send_usb("COM5").unwrap();
+        assert!(!m.may_close());
+        assert!(asked(&m).contains("may not have received"), "{}", asked(&m));
+        // They have by the time it is answered.
+        m.finish(Ok(Outcome::Sent(usb_display())), now);
+        assert!(m.confirm.is_none() && m.may_close());
+
+        // Nor does it hide changes to pages.
+        let (mut m, now) = with_a_changed_page();
+        let title = m.pages()[0].title.clone();
+        running(&mut m);
+        m.finish(Ok(installed_without_details()), now);
+        assert!(!m.may_close());
+        assert!(
+            asked(&m).contains("Desk") && asked(&m).contains(&title),
+            "{}",
+            asked(&m)
+        );
+    }
+
+    #[test]
+    fn the_install_question_gives_an_unknown_makers_key_once() {
+        let (mut m, _) = connected(vec![]);
+        ready_to_install(&mut m, false);
+        m.fw.install.ssid.set("Home");
+        let print = m.install_signer().unwrap().fingerprint;
+        m.ask_install("COM5");
+        let words = asked(&m);
+        assert_eq!(words.matches(&print).count(), 1, "{words}");
+        assert_eq!(words.matches("doesn't know").count(), 1, "{words}");
+        assert!(
+            words.contains("signed by the key that signed this package"),
+            "{words}"
+        );
+    }
+
+    #[test]
+    fn a_question_about_closing_follows_what_has_happened_since() {
+        let (mut m, now) = connected(vec![]);
+        running(&mut m);
+        m.may_close();
+        assert!(asked(&m).contains("Closing the app stops the install"));
+        m.finish(Ok(installed_without_details()), now);
+        let words = asked(&m);
+        assert!(!words.contains("stops the install"), "{words}");
+        assert!(words.contains("no Wi-Fi or hub details"), "{words}");
+        assert!(m.confirm_yes().is_none() && m.closing);
+    }
+
+    #[test]
+    fn an_old_card_that_is_still_in_use_isnt_offered_for_removal() {
+        let (mut m, now) = with_firmware();
+        m.open_reinstall("d");
+        running(&mut m);
+        m.finish(
+            Ok(Outcome::Installed {
+                after: AfterFlash::Sent(usb_display()),
+                refresh: None,
+                label: MakerName::Done,
+            }),
+            now,
+        );
+        let both = |m: &Model, seen: Option<i64>| {
+            let mut r = with_displays(m, &[("d", "D"), ("new", "D")]);
+            r.displays[0].last_seen_at = seen.map(|s| r.status.now.plus_seconds(s));
+            r
+        };
+        let refresh = |m: &mut Model, r| {
+            m.busy = None;
+            m.refresh().unwrap();
+            m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        };
+        // Last seen before the install began.
+        let r = both(&m, Some(-600));
+        refresh(&mut m, r);
+        assert!(m.old_card().is_some());
+        m.ask_remove_old();
+        let words = asked(&m);
+        assert!(!words.contains("no display uses it"), "{words}");
+        for part in [
+            "loses access straight away",
+            "BOOT button for 10 seconds",
+            "hasn't checked in since",
+        ] {
+            assert!(words.contains(part), "{part}: {words}");
+        }
+        // It checks in after all: another board was on the port. The question goes too.
+        let r = both(&m, Some(60));
+        refresh(&mut m, r);
+        assert_eq!(m.old_card(), None);
+        assert!(m.confirm.is_none(), "{:?}", m.confirm);
+        m.ask_remove_old();
+        assert!(m.confirm.is_none());
+    }
+
+    #[test]
+    fn only_a_display_with_the_right_name_may_be_the_one_whose_details_got_no_answer() {
+        let (mut m, now) = keys_waiting();
+        m.send_usb("COM5").unwrap();
+        m.finish(Err(Failure::Usb(UsbError::NoAnswer)), now);
+        let r = with_displays(&m, &[("k", "Kitchen")]);
+        m.refresh().unwrap();
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(m.joined_meanwhile().is_empty());
+        m.escape();
+        assert!(matches!(m.confirm, Some(Confirm::StopSetup { unsure: true, .. })));
+        m.confirm_no();
+
+        // The name it went out with counts, not one typed since.
+        m.enrol.stage = EnrolStage::Form;
+        m.enrol.name.set("Hall");
+        m.enrol.ssid.set("Home");
+        m.create_setup().unwrap();
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        for (name, joined) in [("Hall", false), ("Desk", true)] {
+            let r = with_displays(&m, &[("k", "Kitchen"), ("new", name)]);
+            m.busy = None;
+            m.refresh().unwrap();
+            m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+            assert_eq!(!m.joined_meanwhile().is_empty(), joined, "{name}");
+        }
+    }
+
+    #[test]
+    fn starting_something_in_a_dialog_clears_the_last_problem_there() {
+        let old = || {
+            Some(Guidance {
+                tone: Tone::Problem,
+                title: "The last try failed".into(),
+                detail: String::new(),
+                next: Next::None,
+            })
+        };
+        type Start = fn(&mut Model) -> bool;
+        let starts: [(&str, Start); 8] = [
+            ("helper", |m| {
+                m.open_helper();
+                m.notice = None;
+                true
+            }),
+            ("publisher", |m| {
+                m.open_publisher();
+                m.fw.publisher_label.set("Kea");
+                true
+            }),
+            ("setup", |m| {
+                m.open_enrol();
+                true
+            }),
+            ("send", |m| {
+                *m = keys_waiting().0;
+                true
+            }),
+            ("save", |m| {
+                *m = keys_waiting().0;
+                true
+            }),
+            ("load", |m| {
+                m.open_install();
+                true
+            }),
+            ("install", |m| {
+                m.open_install();
+                ready_to_install(m, false);
+                m.fw.install.ssid.set("Home");
+                m.ask_install("COM5");
+                true
+            }),
+            ("page", |m| {
+                m.section = Section::Pages;
+                m.open_helper_page();
+                let f = m.add.helper_page.as_mut().unwrap();
+                f.title.set("Bus");
+                f.feed.set("bus");
+                true
+            }),
+        ];
+        for (what, ready) in starts {
+            let (mut m, _) = connected(vec![]);
+            assert!(ready(&mut m));
+            let go = |m: &mut Model| match what {
+                "helper" => m.create_helper(),
+                "publisher" => m.create_publisher(),
+                "setup" => m.create_setup(),
+                "send" => m.send_usb("COM5"),
+                "save" => m.save_bundle("x.json".into()),
+                "load" => m.load_package(PackageSource::File("x".into())),
+                "install" => m.confirm_yes(),
+                _ => m.submit_helper_page(),
+            };
+            m.notice = old();
+            assert!(go(&mut m).is_some(), "{what} starts");
+            assert_eq!(m.notice, None, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_file_chosen_for_a_dialog_that_has_moved_on_is_dropped_and_said_to_be() {
+        use crate::model::Picked;
+        // The details went over USB while the file's place was being chosen.
+        let (mut m, now) = keys_waiting();
+        m.send_usb("COM5").unwrap();
+        assert!(m.pick(Picked::SetupFile("setup.json".into())).is_none());
+        m.finish(Ok(Outcome::Sent(usb_display())), now);
+        assert!(m.take_picked().is_none(), "a one-time secret that is used");
+        let n = m.notice.as_ref().unwrap();
+        assert!(n.title.contains("wasn't saved"), "{n:?}");
+        // Or to another port: what that left undone is still said.
+        let (mut m, now) = keys_waiting();
+        m.send_usb("COM9").unwrap();
+        m.pick(Picked::SetupFile("setup.json".into()));
+        m.finish(Ok(Outcome::Sent(usb_display())), now);
+        assert!(m.take_picked().is_none());
+        let said = format!("{:?}", m.notice);
+        assert!(said.contains("wasn't saved") && said.contains("COM5"), "{said}");
+        // They ran out, or the dialog closed.
+        let (mut m, now) = keys_waiting();
+        m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
+        assert!(m.expire_setup(now));
+        assert!(m.pick(Picked::SetupFile("setup.json".into())).is_none());
+        assert!(format!("{:?}", m.notice).contains("wasn't saved"));
+        let (mut m, _) = with_firmware();
+        assert!(m.pick(Picked::Package("x.dhfw".into())).is_none());
+        assert!(m.notice.as_ref().unwrap().title.contains("wasn't loaded"));
     }
 }

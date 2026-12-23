@@ -20,11 +20,10 @@ use super::sample::{now, number, page, pages, words, DAY, HOUR, MINUTE};
 use crate::app::Manager;
 use crate::firmware::{
     bundle_firmware, fingerprint, Bundled, Loaded, ProgressCell, Step, OFFICIAL_BOARD, OFFICIAL_KEYS,
-    OFFICIAL_NAME,
 };
 use crate::kit;
 use crate::model::{
-    Busy, EnrolStage, Failure, InstallStage, Model, Outcome, PendingKeys, PortInfo, Refresh, Shelf,
+    Busy, EnrolStage, Failure, InstallStage, Model, Outcome, PendingKeys, PortInfo, Refresh, Replaced, Shelf,
 };
 use crate::settings::SavedHub;
 
@@ -46,6 +45,14 @@ pub(super) fn after(
     let mut model = model(change);
     then(&mut model);
     cx.new(|cx| Manager::for_gallery(model, cx)).into()
+}
+
+/// The scene, asking before its window closes as the app's own window does.
+pub(super) fn guarded(scene: AnyView, window: &mut Window, cx: &mut App) -> AnyView {
+    if let Ok(view) = scene.clone().downcast::<Manager>() {
+        view.update(cx, |view, cx| view.guard_closing(window, cx));
+    }
+    scene
 }
 
 /// What the hub holds besides displays.
@@ -727,28 +734,6 @@ pub fn install_problem(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
-/// A mistake in the maker's name, whose box went when the key was named from another computer.
-pub fn install_elsewhere(_: &mut Window, cx: &mut App) -> AnyView {
-    after(
-        |_, _| {},
-        |m| {
-            choose_package(m);
-            m.fw.install.ssid.set("Home");
-            m.fw.install.maker.set(OFFICIAL_NAME);
-            m.ask_install("COM5");
-            let signer = m.install_signer().expect("a signer");
-            let shelf = m.last.as_mut().and_then(|r| r.firmware.as_mut());
-            shelf.expect("the hub's firmware").signers.push(SignerView {
-                key_id: signer.key_id,
-                fingerprint: signer.fingerprint,
-                label: "Kea Displays".into(),
-                updated_at: now(),
-            });
-        },
-        cx,
-    )
-}
-
 /// A package chosen for an install, and the display's details to fill in.
 pub fn install_ready(_: &mut Window, cx: &mut App) -> AnyView {
     after(|_, _| {}, choose_package, cx)
@@ -874,6 +859,7 @@ fn installed_only(m: &mut Model) {
         include: true,
         unsure: false,
         known: Vec::new(),
+        sent_as: Vec::new(),
     });
 }
 
@@ -955,8 +941,8 @@ pub fn add_working(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
-pub fn installing(_: &mut Window, cx: &mut App) -> AnyView {
-    after(
+pub fn installing(window: &mut Window, cx: &mut App) -> AnyView {
+    let scene = after(
         |_, _| {},
         |m| {
             m.open_install();
@@ -971,7 +957,8 @@ pub fn installing(_: &mut Window, cx: &mut App) -> AnyView {
             m.busy = Some(Busy::Installing { port: "COM5".into() });
         },
         cx,
-    )
+    );
+    guarded(scene, window, cx)
 }
 
 /// The hub can't be reached while Desk is updating.
@@ -997,11 +984,16 @@ fn reinstalled(m: &mut Model) {
         name: "Desk".into(),
         port: "COM5".into(),
     };
-    m.enrol.replaces = Some("desk".into());
+    m.enrol.replaces = Some(Replaced {
+        id: "desk".into(),
+        since: Some(now().plus_seconds(-10 * MINUTE)),
+    });
     m.enrol.stage = EnrolStage::Joined { name: "Desk".into() };
     let hub = m.last.as_mut().expect("the hub's answer");
     let every = hub.pages.iter().map(|p| p.id.clone()).collect();
     hub.ticks.insert("desk-again".into(), every);
+    // Nothing uses the old card any more.
+    hub.displays[0].last_seen_at = Some(now().plus_seconds(-60 * MINUTE));
     hub.displays.push(display("desk-again", "Desk", NEW, 5, &[]).view);
 }
 

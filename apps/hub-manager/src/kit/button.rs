@@ -10,15 +10,11 @@ use super::text::sized;
 use super::tokens::*;
 use super::{Action, Control, View};
 
-/// Beside a quiet button's words, inside its border.
-const QUIET_PAD: f32 = 8.0;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Main,
     Secondary,
-    Quiet,
-    /// Underlined words that go somewhere, in or after a line of text.
+    /// Underlined words, with no box.
     Link,
     /// Outlined, leading to a dialog that removes something.
     Danger,
@@ -36,7 +32,6 @@ pub struct Button<V: View> {
     kind: Kind,
     icon: Option<Icon>,
     small: bool,
-    flush: bool,
     enabled: bool,
     on_click: Option<Action<V>>,
 }
@@ -50,7 +45,6 @@ impl<V: View> Button<V> {
             kind,
             icon: None,
             small: false,
-            flush: false,
             enabled: true,
             on_click: None,
         }
@@ -65,12 +59,8 @@ impl<V: View> Button<V> {
         Self::new(Kind::Secondary, id, label)
     }
 
-    /// Text only, such as "Back".
-    pub fn quiet(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self::new(Kind::Quiet, id, label)
-    }
-
-    /// Underlined words that go somewhere, to sit in a line of small text.
+    /// Underlined words: every action that is text only, whether in a line of small text or at the left of
+    /// a dialog's buttons, such as "Back".
     pub fn link(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self::new(Kind::Link, id, label)
     }
@@ -106,12 +96,6 @@ impl<V: View> Button<V> {
         self
     }
 
-    /// Moves a quiet button left, so its words start where the text above it does.
-    pub fn flush(mut self) -> Self {
-        self.flush = true;
-        self
-    }
-
     /// What a screen reader says instead of the label, where a list has the same button on each row.
     pub fn spoken(mut self, words: impl Into<SharedString>) -> Self {
         self.spoken = Some(words.into());
@@ -139,7 +123,6 @@ impl<V: View> Button<V> {
             (_, false) => SIZE_CONTROL,
         };
         let pad = match (self.kind, self.small) {
-            (Kind::Quiet, _) => QUIET_PAD,
             (Kind::Link, _) => 0.0,
             (_, true) => 10.0,
             (_, false) => 12.0,
@@ -155,7 +138,6 @@ impl<V: View> Button<V> {
             .gap(px(8.0))
             .h(px(height))
             .map(|d| if words { d.px(px(pad)) } else { d.w(px(height)) })
-            .when(self.flush, |d| d.ml(px(-QUIET_PAD - 1.0)))
             .border_1()
             .border_color(border)
             .bg(bg)
@@ -175,7 +157,7 @@ fn colours(kind: Kind, ctl: &Control) -> (Hsla, Hsla, Hsla) {
         return match kind {
             Kind::Main | Kind::DangerFinal => (c(TEXT_FAINT), c(SURFACE_RAISED), c(SURFACE_RAISED)),
             Kind::Secondary | Kind::Danger | Kind::Pager => (c(TEXT_FAINT), none, c(LINE_RULE)),
-            Kind::Quiet | Kind::Icon | Kind::Link => (c(LINE_EDGE), none, none),
+            Kind::Icon | Kind::Link => (c(LINE_EDGE), none, none),
         };
     }
     let pick = |rest: Hsla, hot: u32, down: u32| {
@@ -201,6 +183,6 @@ fn colours(kind: Kind, ctl: &Control) -> (Hsla, Hsla, Hsla) {
         Kind::Secondary => (c(TEXT_BODY), raise(), c(LINE_EDGE)),
         Kind::Danger => (c(BAD_TEXT), raise(), c(BAD_BUTTON_OUTLINE)),
         Kind::Pager => (pick(c(TEXT_MUTED), TEXT_BODY, TEXT_BODY), raise(), c(LINE_EDGE)),
-        Kind::Quiet | Kind::Icon => (pick(c(TEXT_MUTED), TEXT_BODY, TEXT_BODY), raise(), none),
+        Kind::Icon => (pick(c(TEXT_MUTED), TEXT_BODY, TEXT_BODY), raise(), none),
     }
 }

@@ -1586,6 +1586,7 @@ mod tests {
                 include: true,
                 unsure: false,
                 known: Vec::new(),
+                sent_as: Vec::new(),
             });
         };
         let install = |m: &mut Model| {

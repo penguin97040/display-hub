@@ -58,6 +58,14 @@ impl Guidance {
         }
     }
 
+    /// What stopped a check of the hub, whatever it was, the next one that works has put right.
+    pub fn stopped_a_check(mut self) -> Self {
+        if self.tone == Tone::Problem && self.next == Next::None {
+            self.next = Next::Retry;
+        }
+        self
+    }
+
     fn problem(title: &str, detail: impl Into<String>, next: Next) -> Self {
         Self {
             tone: Tone::Problem,
@@ -400,19 +408,19 @@ pub fn not_set_up(name: &str, unsure: bool) -> String {
 }
 
 /// Setup details went to `to`, though it was on `from` that firmware was just installed for `name`. The
-/// display there may be the same one, back on another port, or not.
+/// display there may be the same one, back on another port, or not: a line for each.
 pub fn sent_elsewhere(name: &str, from: &str, to: &str, unsure: bool) -> Guidance {
     let other = if unsure {
-        format!("{name}, on {from}, may not be set up: if it doesn't appear under Displays in a few minutes,")
+        format!("{name}, on {from}, may not be set up. If it doesn't appear under Displays in a few minutes, install")
     } else {
-        format!("{name}, on {from}, still isn't set up:")
+        format!("{name}, on {from}, still isn't set up. Install")
     };
     Guidance::problem(
-        &format!("The setup details went to {to}, not {from}"),
+        &format!("The setup details went to {to} instead of {from}, without the firmware's keys"),
         format!(
-            "They went without the firmware's keys, which are only for {from}. If the display on {to} is {name}, plugged \
-             in again, it is set up but accepts no updates: to give it its keys, choose Reinstall firmware over USB in \
-             its … menu. If it's a different display, {other} install its firmware over USB again."
+            "\nIf the display on {to} is {name}, plugged in again, it is set up but accepts no updates. To give it its keys, \
+             choose Reinstall firmware over USB in its … menu.\nIf it is a different display, {other} {name}'s firmware \
+             over USB again."
         ),
         Next::None,
     )
@@ -566,6 +574,36 @@ pub fn first_sentence(words: &str) -> (&str, &str) {
     (first, rest.trim_start())
 }
 
+/// As [`offer_words`], for an update still open when the hub stopped answering: what it last said. `paused`
+/// is whether the display was waiting until it can try again.
+pub fn last_known(phase: &Phase, offer: &FirmwareOfferView, paused: bool) -> (String, String) {
+    let v = &offer.firmware_version;
+    match phase {
+        Phase::Waiting if paused => (
+            "Was waiting until it could try again when the hub last answered".into(),
+            String::new(),
+        ),
+        Phase::Waiting => (
+            "Was waiting for its next check-in when the hub last answered".into(),
+            String::new(),
+        ),
+        Phase::Downloading => (
+            format!("Was downloading and installing firmware {v} when the hub last answered"),
+            String::new(),
+        ),
+        Phase::Restarting => (
+            format!("Hadn't said that it started firmware {v} when the hub last answered"),
+            "It may be starting the new firmware. If that doesn't start properly, the display goes back to the old \
+             one by itself."
+                .into(),
+        ),
+        _ => (
+            format!("Was updating to firmware {v} when the hub last answered"),
+            String::new(),
+        ),
+    }
+}
+
 /// How to try an offer's package again, by the button the card shows for it.
 fn try_again(retry: Option<&Retry>) -> String {
     match retry {
@@ -716,6 +754,15 @@ pub fn install_step(p: &Progress) -> String {
 mod tests {
     use super::*;
     use hub_protocol::ErrorBody;
+
+    #[test]
+    fn a_credential_store_that_didnt_work_at_start_up_can_be_tried_again() {
+        assert_eq!(from_store("locked").next, Next::None, "after anything else");
+        assert_eq!(from_store("locked").stopped_a_check().next, Next::Retry);
+        // Being told to pair again, or that something worked, stays as it is.
+        let done = Guidance::done("Paired", "").stopped_a_check();
+        assert_eq!(done.next, Next::None);
+    }
 
     #[test]
     fn writing_names_the_part_and_never_calls_it_the_app() {
