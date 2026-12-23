@@ -273,6 +273,13 @@ pub enum Busy {
     Saving {
         done: String,
     },
+    /// Saving an edit of a page. The editor stays open until the hub has it, so a save that fails
+    /// loses nothing: `sent` is what it held.
+    SavingPage {
+        done: String,
+        id: String,
+        sent: EditState,
+    },
     /// Saving the pages ticked on a display: `sent` is all of them.
     Ticking {
         display: String,
@@ -316,7 +323,9 @@ impl Busy {
         match self {
             Busy::Pairing => "Pairing",
             Busy::Refreshing => "Checking the hub",
-            Busy::Saving { .. } | Busy::Ticking { .. } | Busy::Naming { .. } => "Saving",
+            Busy::Saving { .. } | Busy::SavingPage { .. } | Busy::Ticking { .. } | Busy::Naming { .. } => {
+                "Saving"
+            }
             Busy::Offering { .. } => "Offering the update",
             Busy::Adding { .. } => "Adding",
             Busy::Enrolling => "Preparing setup details",
@@ -357,7 +366,12 @@ pub enum Confirm {
         display: String,
         package: String,
         title: String,
+        /// When it starts.
         detail: String,
+        /// What happens if it goes wrong.
+        fallback: String,
+        /// Who signed it, by name and then fingerprint, unless it is official firmware.
+        signed: Option<String>,
         says: PackageSays,
         second: Option<(String, String)>,
     },
@@ -456,9 +470,9 @@ impl Confirm {
 /// Where a page's content comes from, as the edit form words it.
 pub fn source_label(s: Source) -> &'static str {
     match s {
-        Source::Demo => "Demo",
+        Source::Demo => "Sample data",
         Source::Manual => "Typed in",
-        Source::Helper => "Helper",
+        Source::Helper => "A helper",
         Source::None => "Nothing yet",
     }
 }
@@ -591,6 +605,9 @@ pub fn example_data(kind: &str) -> Option<&'static str> {
 /// Adding pages from a template, or a page for the maker's own helper: pick one, fill in its form,
 /// then perhaps a setup step.
 pub struct AddFlow {
+    /// The New page dialog is open. It shows on Pages only, so its steps are still there after a trip
+    /// to Settings to invite a helper.
+    pub open: bool,
     /// The templates that come with the app.
     pub templates: Vec<Template>,
     /// The chosen template's form. Without one (or `helper_page`), the picker shows.
@@ -603,8 +620,19 @@ pub struct AddFlow {
     pub feed: Option<FeedSteps>,
 }
 
+/// Everything an edit can change, to tell whether it did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditState {
+    title: String,
+    source: Source,
+    answers: Option<hub_core::model::Settings>,
+    texts: Vec<String>,
+}
+
 /// A page being edited.
 pub struct EditPage {
+    /// What it held when it was opened.
+    original: EditState,
     pub id: String,
     pub kind: String,
     pub feed: Option<String>,
@@ -625,6 +653,20 @@ pub struct EditPage {
 }
 
 impl EditPage {
+    fn state(&self) -> EditState {
+        EditState {
+            title: self.title.text.clone(),
+            source: self.source,
+            answers: self.form.as_ref().map(TemplateForm::answers),
+            texts: self.content.as_ref().map(ContentEdit::texts).unwrap_or_default(),
+        }
+    }
+
+    /// Whether anything was changed since it was opened.
+    pub fn is_changed(&self) -> bool {
+        self.state() != self.original
+    }
+
     /// Where the content will come from once saved: the template's answers decide, when it has a form.
     pub fn effective_source(&self) -> Source {
         self.form
@@ -637,11 +679,11 @@ impl EditPage {
     /// The sources to offer for a page with no settings form.
     pub fn source_choices(&self) -> Vec<Source> {
         let mut out = vec![Source::Manual];
-        if self.can_demo {
-            out.push(Source::Demo);
-        }
         if self.feed.is_some() {
             out.push(Source::Helper);
+        }
+        if self.can_demo {
+            out.push(Source::Demo);
         }
         out.push(Source::None);
         if !out.contains(&self.source) {
@@ -707,6 +749,20 @@ fn typed_title(typed: &str) -> Result<String, EditError> {
         return Err(EditError::Notice(bad_title()));
     }
     clean_title(typed).ok_or_else(|| EditError::Notice(bad_title()))
+}
+
+fn stored_page(p: &PageView) -> StoredPage {
+    StoredPage {
+        id: p.id.clone(),
+        title: p.title.clone(),
+        kind: p.kind.clone(),
+        source: p.source,
+        feed: p.feed.clone(),
+        stale_after_seconds: p.stale_after_seconds,
+        content: p.content.clone(),
+        template: p.template.clone(),
+        settings: p.settings.clone(),
+    }
 }
 
 /// Works out what saving the edit sends, or what is wrong with it.
@@ -836,8 +892,10 @@ pub struct PageRow {
     pub origin: String,
     /// See [`page_tag`].
     pub tag: String,
+    /// The tag says its data is live.
+    pub live: bool,
+    /// When it last changed, or what it is waiting for.
     pub freshness: String,
-    pub stale: bool,
     pub note: Option<String>,
     pub shown: Shown,
     /// Which displays show it, in words. `None` when there are no displays yet.
@@ -965,7 +1023,10 @@ pub struct Model {
     pub pairing: Field,
     pub pc_name: Field,
     pub add: AddFlow,
+    /// The page selected on Pages, in its editor.
     pub edit: Option<EditPage>,
+    /// The page selected there last and its place, to go back to when `edit` is empty.
+    selected: Option<(String, usize)>,
     /// Tick changes waiting to be sent: per display, page id to whether it should be ticked. Only
     /// what the person changed, so a page added meanwhile follows the hub. A display's changes leave
     /// here when their save starts, and then they are in [`Busy::Ticking`].
@@ -1032,6 +1093,7 @@ impl Model {
             pairing: Field::new(512),
             pc_name: name,
             add: AddFlow {
+                open: false,
                 templates: hub_templates::built_in(),
                 form: None,
                 helper_page: None,
@@ -1039,6 +1101,7 @@ impl Model {
                 feed: None,
             },
             edit: None,
+            selected: None,
             tick_changes: HashMap::new(),
             enrol: Enrol::default(),
             helper: HelperForm {
@@ -1289,12 +1352,34 @@ impl Model {
         })
     }
 
+    /// Opens the New page dialog.
+    pub fn open_new_page(&mut self) {
+        self.add.open = true;
+        self.notice = None;
+    }
+
+    /// Whether the New page dialog is showing: it is Pages' own.
+    pub fn new_page_shown(&self) -> bool {
+        self.add.open && self.section == Section::Pages
+    }
+
+    /// Closes the New page dialog, whichever step it is on. What was typed in it goes.
+    pub fn close_new_page(&mut self) {
+        self.add.open = false;
+        self.finish_setup();
+        // A problem with the form was shown in the dialog, and goes with it.
+        if self.notice.as_ref().is_some_and(|n| n.tone != Tone::Done) {
+            self.notice = None;
+        }
+    }
+
     /// Chooses a template from the picker, and shows its form.
     pub fn pick_template(&mut self, i: usize) {
         if let Some(g) = self.page_limit_problem(1) {
             self.notice = Some(g);
             return;
         }
+        self.add.open = true;
         if let Some(t) = self.add.templates.get(i) {
             self.add.form = Some(TemplateForm::new(t.clone(), None));
             self.add.setup = None;
@@ -1309,6 +1394,7 @@ impl Model {
             self.notice = Some(g);
             return;
         }
+        self.add.open = true;
         self.add.helper_page = Some(HelperPageForm::default());
         self.add.setup = None;
         self.add.feed = None;
@@ -1387,15 +1473,9 @@ impl Model {
             return;
         }
         match self.section {
-            Section::Pages => {
-                if self.edit.is_some() {
-                    self.edit = None;
-                } else if self.add.setup.is_some() || self.add.feed.is_some() {
-                    self.finish_setup();
-                } else if self.add.form.is_some() || self.add.helper_page.is_some() {
-                    self.leave_form();
-                } else {
-                    self.notice = None;
+            Section::Pages if self.add.open => {
+                if idle {
+                    self.close_new_page();
                 }
             }
             Section::Settings if self.fw.label_edit.is_some() => self.cancel_label(),
@@ -1468,7 +1548,7 @@ impl Model {
         }
     }
 
-    /// Done with the setup step: back to the list of templates.
+    /// Done with the setup step: back to the list of templates, for the next new page.
     pub fn finish_setup(&mut self) {
         self.add.setup = None;
         self.add.feed = None;
@@ -1494,6 +1574,10 @@ impl Model {
 
     /// Moves a page up (`-1`) or down (`1`).
     pub fn move_page(&mut self, id: &str, delta: i32) -> Option<Op> {
+        // Before the list is changed below: a move that isn't sent mustn't show.
+        if self.busy.is_some() {
+            return None;
+        }
         let mut ids: Vec<String> = self.pages().iter().map(|p| p.id.clone()).collect();
         let from = ids.iter().position(|p| p == id)?;
         let to = from as i64 + delta as i64;
@@ -1518,10 +1602,45 @@ impl Model {
         }
     }
 
+    /// Keeps a page in the editor while there is one: the page last selected, else the one now in its
+    /// place, else the last. Pages calls this each time it is drawn.
+    pub fn keep_selected(&mut self, now: Instant) {
+        let place = |id: &str| self.pages().iter().position(|p| p.id == id);
+        if let Some(e) = &self.edit {
+            if let Some(at) = place(&e.id) {
+                self.selected = Some((e.id.clone(), at));
+                return;
+            }
+        }
+        // A change is on the hub but the list with it isn't read yet. It is soon.
+        if self.edit.is_none() && self.refreshed_at.is_none() {
+            return;
+        }
+        let at = self
+            .selected
+            .as_ref()
+            .map_or(0, |(id, at)| place(id).unwrap_or(*at));
+        self.edit = None;
+        let last = self.pages().len().saturating_sub(1);
+        if let Some(id) = self.pages().get(at.min(last)).map(|p| p.id.clone()) {
+            self.begin_edit(&id, now);
+        }
+    }
+
+    /// Puts the editor back to what the hub has.
+    pub fn discard_edit(&mut self, now: Instant) {
+        if let Some(id) = self.edit.as_ref().map(|e| e.id.clone()) {
+            self.begin_edit(&id, now);
+        }
+    }
+
+    /// Selects a page: opens it in the editor. Changes to another that weren't saved go.
     pub fn begin_edit(&mut self, id: &str, now: Instant) {
-        let Some(p) = self.pages().iter().find(|p| p.id == id).cloned() else {
+        let Some(at) = self.pages().iter().position(|p| p.id == id) else {
             return;
         };
+        let p = self.pages()[at].clone();
+        self.selected = Some((id.to_string(), at));
         let hub_now = self.hub_now(now);
         // Sample figures only exist for usage pages.
         let can_demo = p.source == Source::Demo || usage::usage_service(&p).is_some();
@@ -1533,7 +1652,13 @@ impl Model {
         let form = template.map(|t| TemplateForm::new(t, Some(&p.settings.clone().unwrap_or_default())));
         let mut title = Field::new(MAX_TITLE_LEN * 4);
         title.set(&p.title);
-        self.edit = Some(EditPage {
+        let mut edit = EditPage {
+            original: EditState {
+                title: String::new(),
+                source: p.source,
+                answers: None,
+                texts: Vec::new(),
+            },
             content: ContentEdit::for_page(&p, hub_now),
             content_error: None,
             id: p.id,
@@ -1545,7 +1670,9 @@ impl Model {
             title,
             source: p.source,
             can_demo,
-        });
+        };
+        edit.original = edit.state();
+        self.edit = Some(edit);
     }
 
     /// Checks the edit and saves it: the title, where the content comes from, the template's
@@ -1579,16 +1706,19 @@ impl Model {
             Err(EditError::Notice(g)) => return self.problem(g),
         };
         let done = format!("Saved {}. {}", plan.title, self.next_poll_text());
-        let op = self.start(
-            Busy::Saving { done },
+        let sent = e.state();
+        self.start(
+            Busy::SavingPage {
+                done,
+                id: page.id.clone(),
+                sent,
+            },
             Op::SaveEdit {
                 id: page.id,
                 change: plan.change,
                 content: plan.content,
             },
-        )?;
-        self.edit = None;
-        Some(op)
+        )
     }
 
     /// The note under a page in the Hub section's list of what displays show. The hub's "no source" wording is for displays; here
@@ -1616,27 +1746,30 @@ impl Model {
             .map(|p| {
                 let content = p.content.as_ref();
                 let updated = content.and_then(|c| c.updated_at);
-                let (freshness, stale) = match (p.source, updated, hub_now) {
-                    (Source::Demo, _, _) => ("Sample content".into(), false),
-                    (Source::Manual, None, _) => ("Nothing typed in yet".into(), false),
-                    (Source::Helper, None, _) => ("Waiting for the helper's first update".into(), false),
-                    (_, None, _) => ("No content yet".into(), false),
-                    (_, Some(at), Some(now)) => {
-                        let age = at.seconds_until(now).max(0);
-                        let stale = age > i64::from(p.stale_after_seconds);
-                        let text = format!("Updated {} ago", short_duration(age));
-                        (if stale { format!("Stale. {text}") } else { text }, stale)
+                let freshness = match (p.source, updated, hub_now) {
+                    (Source::Demo, _, _) => String::new(),
+                    (Source::Manual, None, _) => "Nothing typed in yet".into(),
+                    (Source::Helper, None, _) => "Waiting for the helper's first update".into(),
+                    (_, None, _) => "No content yet".into(),
+                    (source, Some(at), Some(now)) => {
+                        let what = if source == Source::Manual {
+                            "Changed"
+                        } else {
+                            "Updated"
+                        };
+                        format!("{what} {} ago", short_duration(at.seconds_until(now).max(0)))
                     }
-                    (_, Some(_), None) => (String::new(), false),
+                    (_, Some(_), None) => String::new(),
                 };
+                let tag = page_tag(p, hub_now);
                 PageRow {
                     id: p.id.clone(),
                     title: p.title.clone(),
                     kind: kind_label(&p.kind),
                     origin: origin_text(p.source, p.feed.as_deref()),
-                    tag: page_tag(p, hub_now),
+                    live: tag.starts_with("Live"),
+                    tag,
                     freshness,
-                    stale,
                     note: content.and_then(|c| c.note.clone()),
                     shown: Shown::of_data(&p.kind, content.and_then(|c| c.data.as_ref()), hub_now),
                     on_displays: self.on_displays_text(&p.id),
@@ -1668,18 +1801,24 @@ impl Model {
         )
     }
 
-    /// Which displays show a page, as the Pages list words it. `None` when there are no displays.
-    pub fn on_displays_text(&self, page: &str) -> Option<String> {
-        // Nothing to say with no displays, or when the hub doesn't say what its displays show.
-        if self.displays().is_empty() || self.displays().iter().all(|d| self.shown_ids(&d.id).is_none()) {
+    /// The names of the displays that show a page. `None` when there are no displays, or when the hub
+    /// doesn't say what they show.
+    pub fn shown_on(&self, page: &str) -> Option<Vec<&str>> {
+        if self.displays().iter().all(|d| self.shown_ids(&d.id).is_none()) {
             return None;
         }
-        let names: Vec<&str> = self
-            .displays()
-            .iter()
-            .filter(|d| self.shown_ids(&d.id).is_some_and(|ids| ids.contains(&page)))
-            .map(|d| d.name.as_str())
-            .collect();
+        Some(
+            self.displays()
+                .iter()
+                .filter(|d| self.shown_ids(&d.id).is_some_and(|ids| ids.contains(&page)))
+                .map(|d| d.name.as_str())
+                .collect(),
+        )
+    }
+
+    /// [`Model::shown_on`] in words.
+    pub fn on_displays_text(&self, page: &str) -> Option<String> {
+        let names = self.shown_on(page)?;
         Some(if names.is_empty() {
             "Not on any display".into()
         } else {
@@ -1717,19 +1856,24 @@ impl Model {
             .iter()
             .filter(|p| on.contains(&p.id))
             .take(MAX_PAGES)
-            .map(|p| StoredPage {
-                id: p.id.clone(),
-                title: p.title.clone(),
-                kind: p.kind.clone(),
-                source: p.source,
-                feed: p.feed.clone(),
-                stale_after_seconds: p.stale_after_seconds,
-                content: p.content.clone(),
-                template: p.template.clone(),
-                settings: p.settings.clone(),
-            })
+            .map(stored_page)
             .collect();
         Some(build_snapshot(self.hub_now(now)?, self.poll_seconds(), &pages).pages)
+    }
+
+    /// Every page as the hub would send it to a display, by its id. A page too damaged to send isn't
+    /// there.
+    pub fn sent_pages(&self, now: Instant) -> HashMap<String, hub_protocol::Page> {
+        let Some(hub_now) = self.hub_now(now) else {
+            return HashMap::new();
+        };
+        let pages: Vec<StoredPage> = self.pages().iter().map(stored_page).collect();
+        // One snapshot takes as many as one display shows.
+        pages
+            .chunks(MAX_PAGES)
+            .flat_map(|some| build_snapshot(hub_now, self.poll_seconds(), some).pages)
+            .map(|p| (p.id.clone(), p))
+            .collect()
     }
 
     /// How long a display waits between check-ins.
@@ -1862,6 +2006,17 @@ impl Model {
                 Next::Retry => Next::None,
                 next => next,
             },
+        }
+    }
+
+    /// Selects the first page not on the hub before, unless that would lose changes to another.
+    fn select_added(&mut self, old: &[String], now: Instant) {
+        if self.edit.as_ref().is_some_and(EditPage::is_changed) {
+            return;
+        }
+        let added = self.pages().iter().find(|p| !old.contains(&p.id));
+        if let Some(id) = added.map(|p| p.id.clone()) {
+            self.begin_edit(&id, now);
         }
     }
 
@@ -2316,6 +2471,7 @@ impl Model {
                 self.pending_firmware = None;
             }
         }
+        self.follow_edited_page(&r);
         self.last = Some(r);
         self.refreshed_at = Some(now);
         self.answered_at = Some(now);
@@ -2324,6 +2480,27 @@ impl Model {
         self.prune_tick_changes();
         self.prune_helper_feeds();
         unreadable
+    }
+
+    /// What a refresh means for the page in the editor. Untouched, it follows a page that changed. With
+    /// changes, it keeps them, and says so if the page has gone.
+    fn follow_edited_page(&mut self, new: &Refresh) {
+        let Some(e) = &self.edit else { return };
+        let (id, title, changed) = (e.id.clone(), e.original_title.clone(), e.is_changed());
+        let page = new.pages.iter().find(|p| p.id == id);
+        if !changed && page != self.pages().iter().find(|p| p.id == id) {
+            self.edit = None;
+        }
+        if changed && page.is_none() {
+            self.edit = None;
+            self.notice = Some(Guidance {
+                tone: Tone::Problem,
+                title: format!("{title} is no longer on the hub"),
+                detail: "It may have been removed from another computer. Your changes to it weren't saved."
+                    .into(),
+                next: Next::None,
+            });
+        }
     }
 
     /// Once a helper string is made, the form's own problem from an earlier try, such as a bad feed
@@ -2422,11 +2599,24 @@ impl Model {
                 {
                     last.ticks.insert(display.clone(), sent.clone());
                 }
+                if let Some(Busy::SavingPage { id, sent, .. }) = &busy {
+                    // Anything typed since it was sent stays.
+                    if self
+                        .edit
+                        .as_ref()
+                        .is_some_and(|e| e.id == *id && e.state() == *sent)
+                    {
+                        self.edit = None;
+                    }
+                }
                 unreadable = self.take_refresh_opt(r, now);
                 let done = match busy {
-                    Some(Busy::Saving { done } | Busy::Offering { done } | Busy::Naming { done }) => {
-                        Some(done)
-                    }
+                    Some(
+                        Busy::SavingPage { done, .. }
+                        | Busy::Saving { done }
+                        | Busy::Offering { done }
+                        | Busy::Naming { done },
+                    ) => Some(done),
                     _ => None,
                 };
                 if let Some(done) = done.filter(|d| !d.is_empty()) {
@@ -2442,6 +2632,7 @@ impl Model {
                     Some(r) => {
                         let held = self.held_back(&old, &r);
                         unreadable = self.take_refresh(r, now);
+                        self.select_added(&old, now);
                         held
                     }
                     None => {
@@ -2455,6 +2646,7 @@ impl Model {
                 self.add.helper_page = None;
                 match (failed, busy) {
                     (None, Some(Busy::Adding { done, setup, feed })) => {
+                        self.add.open = setup.is_some() || feed.is_some();
                         self.add.setup = setup;
                         self.add.feed = feed;
                         self.notice = Some(Guidance::done(done, held));
@@ -2675,6 +2867,7 @@ impl Model {
             busy,
             Some(
                 Busy::Saving { .. }
+                    | Busy::SavingPage { .. }
                     | Busy::Ticking { .. }
                     | Busy::Offering { .. }
                     | Busy::Naming { .. }
@@ -3381,6 +3574,142 @@ mod tests {
     }
 
     #[test]
+    fn a_page_stays_selected_through_moves_removals_and_nothing_left() {
+        let three = || ["a", "b", "c"].map(|id| typed_in(id, "text", json!({"text": id})));
+        let (mut m, now) = connected(three().into());
+        let selected = |m: &mut Model| {
+            m.keep_selected(now);
+            m.edit.as_ref().map(|e| e.id.clone())
+        };
+        assert_eq!(selected(&mut m).as_deref(), Some("a"), "the first, to begin with");
+        m.begin_edit("b", now);
+        let [a, b, c] = three();
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![b, a, c])))), now);
+        assert_eq!(selected(&mut m).as_deref(), Some("b"), "wherever it goes");
+        let [a, _, c] = three();
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![a, c])))), now);
+        assert_eq!(selected(&mut m).as_deref(), Some("a"), "the one now in its place");
+        m.begin_edit("c", now);
+        let [a, ..] = three();
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![a])))), now);
+        assert_eq!(selected(&mut m).as_deref(), Some("a"), "the last, if it was last");
+        assert!(m.notice.is_none(), "nothing was lost, so there is nothing to say");
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![])))), now);
+        assert_eq!(selected(&mut m), None);
+    }
+
+    #[test]
+    fn typed_changes_outlast_a_failed_save_and_a_refresh_and_an_untouched_editor_follows_the_hub() {
+        let note = |t: &str| typed_in("n", "text", json!({ "text": t }));
+        let words = |m: &mut Model| {
+            m.edit
+                .as_mut()
+                .unwrap()
+                .content
+                .as_mut()
+                .unwrap()
+                .text_mut()
+                .unwrap()
+                .text
+                .clone()
+        };
+        let (mut m, now) = connected(vec![note("One")]);
+        m.keep_selected(now);
+        assert!(!m.edit.as_ref().unwrap().is_changed());
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![note("Two")])))), now);
+        m.keep_selected(now);
+        assert_eq!(words(&mut m), "Two", "changed on another computer");
+
+        let content = |m: &mut Model, t: &str| {
+            let e = m.edit.as_mut().unwrap();
+            e.content.as_mut().unwrap().text_mut().unwrap().set(t);
+        };
+        content(&mut m, "Three");
+        assert!(m.edit.as_ref().unwrap().is_changed());
+        m.finish(
+            Ok(Outcome::Refreshed(Some(refresh(vec![note("Two and a half")])))),
+            now,
+        );
+        m.keep_selected(now);
+        assert_eq!(words(&mut m), "Three", "a refresh keeps what was typed");
+        assert!(m.save_edit(now).is_some());
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        m.keep_selected(now);
+        assert_eq!(words(&mut m), "Three", "and so does a save that failed");
+
+        // Saved, but the list couldn't be read again: wait for it rather than show the old words.
+        assert!(m.save_edit(now).is_some());
+        m.finish(Ok(Outcome::Refreshed(None)), now);
+        m.keep_selected(now);
+        assert!(m.edit.is_none());
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![note("Three")])))), now);
+        m.keep_selected(now);
+        assert_eq!(words(&mut m), "Three");
+        assert!(!m.edit.as_ref().unwrap().is_changed());
+
+        // Typed on while it was being saved.
+        content(&mut m, "Four");
+        assert!(m.save_edit(now).is_some());
+        content(&mut m, "Four and more");
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![note("Four")])))), now);
+        m.keep_selected(now);
+        assert_eq!(words(&mut m), "Four and more");
+        m.discard_edit(now);
+        assert_eq!(words(&mut m), "Four");
+
+        content(&mut m, "Five");
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![])))), now);
+        let n = m.notice.as_ref().unwrap();
+        assert!(n.title.contains("no longer on the hub") && n.detail.contains("weren't saved"));
+    }
+
+    #[test]
+    fn a_new_page_is_selected_unless_that_would_lose_changes() {
+        let (mut m, now) = connected(vec![page("a", Source::Manual)]);
+        let add = |m: &mut Model, pages: Vec<PageView>| {
+            m.section = Section::Pages;
+            m.open_new_page();
+            pick(m, "short-text/1");
+            assert!(m.new_page_shown() && m.submit_add().is_some());
+            m.escape();
+            assert!(m.new_page_shown(), "open while the page is being added");
+            let refresh = Some(refresh(pages));
+            m.finish(
+                Ok(Outcome::Added {
+                    refresh,
+                    failed: None,
+                }),
+                now,
+            );
+            assert!(!m.new_page_shown());
+            m.keep_selected(now);
+        };
+        m.keep_selected(now);
+        add(&mut m, vec![page("a", Source::Manual), page("b", Source::Manual)]);
+        assert_eq!(m.edit.as_ref().unwrap().id, "b");
+        m.edit.as_mut().unwrap().title.set("Changed");
+        add(&mut m, ["a", "b", "c"].map(|id| page(id, Source::Manual)).into());
+        assert_eq!(m.edit.as_ref().unwrap().id, "b");
+        assert_eq!(m.edit.as_ref().unwrap().title.text, "Changed");
+    }
+
+    #[test]
+    fn a_page_isnt_moved_while_something_else_runs() {
+        let (mut m, _) = connected(vec![page("a", Source::Manual), page("b", Source::Manual)]);
+        assert!(m.refresh().is_some());
+        assert!(m.move_page("a", 1).is_none());
+        assert_eq!(m.pages()[0].id, "a", "nor shown as moved");
+    }
+
+    #[test]
+    fn every_page_has_a_preview_past_the_ten_a_display_shows() {
+        let (m, now) = connected((0..23).map(|i| page(&format!("p{i}"), Source::Manual)).collect());
+        let sent = m.sent_pages(now);
+        assert_eq!(sent.len(), 23);
+        assert_eq!(sent["p22"].id, "p22");
+    }
+
+    #[test]
     fn a_new_page_with_a_title_already_on_the_hub_gets_a_number() {
         let mut existing = page("a", Source::Manual);
         existing.title = "Note".into();
@@ -3413,10 +3742,11 @@ mod tests {
             content.is_none(),
             "the words didn't change, so they keep their time"
         );
-        assert!(m.edit.is_none());
+        assert!(m.edit.is_some(), "open until the hub has it");
 
         let again = refresh(vec![typed_in("t", "text", json!({"text": "Back at 3"}))]);
         m.finish(Ok(Outcome::Refreshed(Some(again))), now);
+        assert!(m.edit.is_none());
         m.begin_edit("t", now);
         let Some(crate::forms::ContentEdit {
             shape: crate::forms::Shape::Text { text },
@@ -3659,7 +3989,7 @@ mod tests {
             ("Short text", "Typed in")
         );
         assert_eq!(rows[0].tag, "Typed in");
-        assert_eq!(rows[0].freshness, "Stale. Updated 2 d ago");
+        assert_eq!(rows[0].freshness, "Changed 2 d ago");
         assert_eq!(rows[0].shown, Shown::Text("Back at 3".into()));
         assert_eq!(rows[1].kind, "Big number");
         assert_eq!(rows[1].origin, "Filled by a helper (feed pi-status)");
@@ -3676,7 +4006,7 @@ mod tests {
         );
         assert_eq!(
             (rows[2].origin.as_str(), rows[2].tag.as_str()),
-            ("Demo", "Sample data")
+            ("Sample data", "Sample data")
         );
         assert_eq!(rows[3].kind, "Custom: nearby-flights/1");
         assert_eq!(rows[3].freshness, "Waiting for the helper's first update");
@@ -4937,8 +5267,20 @@ mod own_helper_tests {
             "notice goes; the add flow stays"
         );
         m.section = Section::Pages;
+        m.add.open = true;
+        m.begin_edit("bus", Instant::now());
+        m.edit.as_mut().unwrap().title.set("Buses");
         m.escape();
-        assert!(m.add.feed.is_none(), "on Pages it closes the add flow");
+        assert!(
+            m.add.feed.is_none() && !m.add.open,
+            "on Pages it closes the add flow"
+        );
+        m.escape();
+        assert_eq!(
+            m.edit.as_ref().unwrap().title.text,
+            "Buses",
+            "never what was typed in the editor"
+        );
         m.section = Section::Displays;
         m.enrol.open = true;
         m.escape();

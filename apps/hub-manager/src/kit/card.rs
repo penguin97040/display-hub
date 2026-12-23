@@ -70,7 +70,7 @@ pub fn heading(title: impl Into<SharedString>, aside: Option<AnyElement>) -> Div
 }
 
 /// A card-sized space with a dashed edge that adds the thing the cards beside it are. The whole of
-/// it is one button. Stretch it to match a card beside it with `self_stretch`.
+/// it is one button. Stretch it to match a card beside it with `self_stretch`. The hint can be empty.
 pub struct AddTile<V: View> {
     id: SharedString,
     title: SharedString,
@@ -104,7 +104,7 @@ impl<V: View> AddTile<V> {
         ctl.element(RADIUS_CARD, 1.0, self.on_click, cx)
             .role(Role::Button)
             .aria_label(self.title.clone())
-            .aria_description(self.hint.clone())
+            .when(!self.hint.is_empty(), |d| d.aria_description(self.hint.clone()))
             .flex()
             .flex_col()
             .items_center()
@@ -117,8 +117,76 @@ impl<V: View> AddTile<V> {
             .border_color(c(if ctl.down { TEXT_MUTED } else { LINE_EDGE }))
             .when(lit, |d| d.bg(c(SURFACE_CARD)))
             .child(Icon::Plus.draw(c(ink)))
-            .child(text::section(self.title).text_color(c(ink)))
-            // Padding on the tile itself would make it wider than the card it shares a row with.
-            .child(text::small(self.hint).px(px(SPACE_CARD)).text_center())
+            .map(|d| {
+                if self.hint.is_empty() {
+                    return d.child(text::body(self.title).text_color(c(ink)));
+                }
+                d.child(text::section(self.title).text_color(c(ink)))
+                    // Padding on the tile itself would make it wider than the card it shares a row with.
+                    .child(text::small(self.hint).px(px(SPACE_CARD)).text_center())
+            })
+    }
+}
+
+/// A whole card that is one button: one of several to select from, or a starting point to choose. Lay
+/// out what [`Tile::draw`] returns, and put the content in it.
+pub struct Tile<V: View> {
+    id: SharedString,
+    label: SharedString,
+    about: SharedString,
+    /// Whether it is the selected one, where one is.
+    selected: Option<bool>,
+    on_click: Option<Action<V>>,
+}
+
+impl<V: View> Tile<V> {
+    /// `label` is what a screen reader calls it.
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            about: SharedString::default(),
+            selected: None,
+            on_click: None,
+        }
+    }
+
+    /// What it shows, for a screen reader.
+    pub fn about(mut self, words: impl Into<SharedString>) -> Self {
+        self.about = words.into();
+        self
+    }
+
+    /// One of several cards on the window, of which one is selected. Without this it is a choice in a
+    /// dialog: outlined only, as a card never sits on a card.
+    pub fn selected(mut self, on: bool) -> Self {
+        self.selected = Some(on);
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+
+    pub fn draw(self, view: &mut V, window: &Window, cx: &mut Context<V>) -> Stateful<Div> {
+        let ctl = Control::new(view, &self.id, true, window, cx);
+        let lit = ctl.hot || ctl.down;
+        let edge = match (self.selected, lit) {
+            (Some(true), _) => TEXT_BODY,
+            (_, true) => LINE_EDGE,
+            (_, false) => LINE_RULE,
+        };
+        ctl.element(RADIUS_CARD, 1.0, self.on_click, cx)
+            .role(Role::Button)
+            .aria_label(self.label)
+            .when(!self.about.is_empty(), |d| d.aria_description(self.about))
+            .when_some(self.selected, |d, on| d.aria_selected(on))
+            .flex()
+            .min_w_0()
+            .border_1()
+            .border_color(c(edge))
+            .when(self.selected.is_some(), |d| d.bg(c(SURFACE_CARD)))
+            .when(self.selected.is_none() && lit, |d| d.bg(c(SURFACE_RAISED)))
     }
 }

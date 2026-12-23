@@ -1,7 +1,7 @@
 //! What a page holds, in words and figures for the manager to draw, without any GPUI.
 //!
-//! The Pages list and the Overview preview both show a page's content: bars for a meter, the number
-//! for a big number, the words for text, and the lines of a list. A custom kind is drawn by its
+//! The Hub section draws a page's content from this, and Pages reads it out: bars for a meter, the
+//! number for a big number, the words for text, and the lines of a list. A custom kind is drawn by its
 //! display's own design, so the manager only says so.
 
 use hub_core::freshness::short_duration;
@@ -88,6 +88,36 @@ impl Shown {
         }
     }
 
+    /// The content in one line, for a screen reader, which can't read the picture of it.
+    pub fn words(&self) -> String {
+        match self {
+            Shown::Empty => "Nothing on it yet".into(),
+            Shown::Meter(bars) => bars
+                .iter()
+                .map(|b| match b.used_percent {
+                    Some(p) => format!("{} {}%", b.label, p.round()),
+                    None => format!("{} unknown", b.label),
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            Shown::BigNumber { value, caption } => match caption {
+                Some(c) => format!("{value}, {c}"),
+                None => value.clone(),
+            },
+            Shown::Text(t) => t.clone(),
+            Shown::List(lines) => lines
+                .iter()
+                .map(|l| match &l.detail {
+                    Some(d) => format!("{}, {d}", l.text),
+                    None => l.text.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+            Shown::Custom => CUSTOM_CARD.trim_end_matches('.').into(),
+            Shown::Unreadable => "What it holds can't be read".into(),
+        }
+    }
+
     fn meter(m: &Meter, now: Option<Timestamp>) -> Shown {
         if m.items.is_empty() {
             return Shown::Empty;
@@ -164,7 +194,7 @@ pub fn kind_label(kind: &str) -> String {
 pub fn origin_text(source: Source, feed: Option<&str>) -> String {
     match (source, feed) {
         (Source::Manual, _) => "Typed in".into(),
-        (Source::Demo, _) => "Demo".into(),
+        (Source::Demo, _) => "Sample data".into(),
         (Source::Helper, Some(feed)) => format!("Filled by a helper (feed {feed})"),
         (Source::Helper, None) => "Filled by a helper".into(),
         (Source::None, _) => "Nothing yet".into(),
@@ -186,9 +216,21 @@ mod tests {
     }
 
     #[test]
+    fn content_reads_out_in_one_line() {
+        let read = |kind, data| Shown::of_data(kind, Some(&data), None).words();
+        let bars = json!({"items":[{"id":"a","label":"Tank","percent":null},{"id":"b","label":"Bath","percent":42.5}]});
+        assert_eq!(read("meter", bars), "Tank unknown, Bath 43%");
+        let number = json!({"value": 40.8, "decimals": 1, "unit": "°C", "caption": "CPU"});
+        assert_eq!(read("big_number", number), "40.8 °C, CPU");
+        let list = json!({"items":[{"text":"Bins","detail":"Tuesday"},{"text":"Milk"}]});
+        assert_eq!(read("list", list), "Bins, Tuesday; Milk");
+        assert_eq!(Shown::Empty.words(), "Nothing on it yet");
+    }
+
+    #[test]
     fn origins_say_where_the_content_comes_from() {
         assert_eq!(origin_text(Source::Manual, None), "Typed in");
-        assert_eq!(origin_text(Source::Demo, Some("x")), "Demo");
+        assert_eq!(origin_text(Source::Demo, Some("x")), "Sample data");
         assert_eq!(
             origin_text(Source::Helper, Some("pi-status")),
             "Filled by a helper (feed pi-status)"

@@ -7,6 +7,7 @@ use gpui::{prelude::*, AnyView, App, Window};
 use hub_client::ClientError;
 use hub_core::api::{
     DisplayFirmware, DisplayView, FirmwareOfferView, FirmwarePackageView, HubIdentity, HubStatus, PageView,
+    SignerView,
 };
 use hub_core::{Source, StoredContent};
 use hub_protocol::device::DeviceInfo;
@@ -33,7 +34,7 @@ fn scene(change: impl FnOnce(&mut Hub, &mut Vec<Shown>), cx: &mut App) -> AnyVie
 }
 
 /// The same, with what happened after the hub answered.
-fn after(
+pub(super) fn after(
     change: impl FnOnce(&mut Hub, &mut Vec<Shown>),
     then: impl FnOnce(&mut Model),
     cx: &mut App,
@@ -44,9 +45,11 @@ fn after(
 }
 
 /// What the hub holds besides displays.
-struct Hub {
-    pages: Vec<PageView>,
+pub(super) struct Hub {
+    pub pages: Vec<PageView>,
     packages: Vec<FirmwarePackageView>,
+    /// The keys the owner has named.
+    signers: Vec<SignerView>,
     /// The setup checklist still shows.
     checklist: bool,
     /// A hub from before signed updates and page ticks.
@@ -54,15 +57,16 @@ struct Hub {
 }
 
 /// One display, and the pages ticked on it.
-struct Shown {
-    view: DisplayView,
-    ticked: Vec<String>,
+pub(super) struct Shown {
+    pub view: DisplayView,
+    pub ticked: Vec<String>,
 }
 
-fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
+pub(super) fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
     let mut hub = Hub {
         pages: pages().into_iter().map(stored).collect(),
         packages: vec![package('b', NEW, None), package('a', OLD, None)],
+        signers: Vec::new(),
         checklist: false,
         old: false,
     };
@@ -123,6 +127,7 @@ fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
         ticks,
         firmware: (!hub.old).then(|| Shelf {
             packages: hub.packages,
+            signers: hub.signers,
             ..Shelf::default()
         }),
         firmware_error: None,
@@ -134,7 +139,7 @@ fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
 }
 
 /// A page as the hub keeps it: typed in, or from a feed.
-fn stored(p: Page) -> PageView {
+pub(super) fn stored(p: Page) -> PageView {
     let typed = p.data_quality == DataQuality::Manual;
     PageView {
         feed: (!typed).then(|| p.id.clone()),
@@ -154,7 +159,7 @@ fn stored(p: Page) -> PageView {
     }
 }
 
-fn display(id: &str, name: &str, version: &str, seen: i64, ticked: &[&str]) -> Shown {
+pub(super) fn display(id: &str, name: &str, version: &str, seen: i64, ticked: &[&str]) -> Shown {
     Shown {
         view: DisplayView {
             id: id.into(),
@@ -185,7 +190,7 @@ fn display(id: &str, name: &str, version: &str, seen: i64, ticked: &[&str]) -> S
     }
 }
 
-fn package(id: char, version: &str, note: Option<&str>) -> FirmwarePackageView {
+pub(super) fn package(id: char, version: &str, note: Option<&str>) -> FirmwarePackageView {
     let key = OFFICIAL_KEYS[0].to_string();
     FirmwarePackageView {
         package_id: id.to_string().repeat(64),
@@ -458,6 +463,43 @@ pub fn update(_: &mut Window, cx: &mut App) -> AnyView {
                 NEW,
                 Some("Clearer text on small meters, and a steadier clock."),
             );
+        },
+        |m| m.ask_update("kitchen", &"b".repeat(64), Instant::now()),
+        cx,
+    )
+}
+
+/// An update signed by someone else: a key the hub has a name for.
+pub fn update_other_maker(_: &mut Window, cx: &mut App) -> AnyView {
+    not_official(Some("Kea Displays"), cx)
+}
+
+/// The same with a key nobody has named.
+pub fn update_unknown_maker(_: &mut Window, cx: &mut App) -> AnyView {
+    not_official(None, cx)
+}
+
+fn not_official(maker: Option<&str>, cx: &mut App) -> AnyView {
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+    after(
+        |hub, displays| {
+            let mut p = package('b', NEW, Some("Adds a bus timetable page."));
+            p.signer_key_id = KEY.into();
+            p.signer_fingerprint = fingerprint(KEY);
+            p.signer_label = maker.map(Into::into);
+            hub.packages[0] = p;
+            hub.signers = maker
+                .map(|label| SignerView {
+                    key_id: KEY.into(),
+                    fingerprint: fingerprint(KEY),
+                    label: label.into(),
+                    updated_at: now(),
+                })
+                .into_iter()
+                .collect();
+            if let Some(f) = displays[1].view.device.as_mut().and_then(|i| i.firmware.as_mut()) {
+                f.key_ids.push(KEY.into());
+            }
         },
         |m| m.ask_update("kitchen", &"b".repeat(64), Instant::now()),
         cx,

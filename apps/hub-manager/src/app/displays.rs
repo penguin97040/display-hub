@@ -132,8 +132,11 @@ impl Manager {
                     .items_start()
                     .gap(px(SPACE_GAP))
                     .children(tiles.by_ref().take(ACROSS))
-                    // The last of an odd number stays as wide as the others.
-                    .when(short && row + 1 == rows, |d| d.child(div().flex_1())),
+                    // The last of an odd number stays as wide as the others: the space beside it has a
+                    // card's clear edge too, or it would be 1 px narrower.
+                    .when(short && row + 1 == rows, |d| {
+                        d.child(div().flex_1().border_1().border_color(gpui::transparent_black()))
+                    }),
             );
         }
         grid
@@ -288,22 +291,22 @@ impl Manager {
             }),
             None => Screen::NoPages(status),
         };
+        // Left out when there is no other page to step to.
         let mut turn = |id: &str, icon: Icon, label: &str, by: usize| {
-            let to = (of > 1).then(|| pages[(at + by) % of].id.clone());
+            let to = (of > 1).then(|| pages[(at + by) % of].id.clone())?;
             let display = d.id.clone();
-            Button::pager(format!("{id}-{}", d.id), icon, label.to_string())
-                .enabled(to.is_some())
-                .on_click(move |this: &mut Self, _, _| {
-                    if let Some(to) = &to {
+            Some(
+                Button::pager(format!("{id}-{}", d.id), icon, label.to_string())
+                    .on_click(move |this: &mut Self, _, _| {
                         this.previewing.insert(display.clone(), to.clone());
-                    }
-                })
-                .draw(self, window, cx)
+                    })
+                    .draw(self, window, cx),
+            )
         };
         let previous = turn("previous", Icon::Previous, "Previous page", of.saturating_sub(1));
         let next = turn("next", Icon::Next, "Next page", 1);
         let words = match of {
-            0 => "Preview".to_string(),
+            0 => "Preview, no pages ticked".to_string(),
             _ => format!("Preview, page {} of {of}", at + 1),
         };
         div()
@@ -319,9 +322,10 @@ impl Manager {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(previous)
+                    .min_h(px(SIZE_PAGER_BUTTON))
+                    .children(previous)
                     .child(text::small(words).flex_none())
-                    .child(next),
+                    .children(next),
             )
     }
 

@@ -1,5 +1,5 @@
 //! The dialogs over the window: questions before something is done, other firmware versions, adding
-//! a display and installing firmware over USB. Wording and layout only; the steps and their
+//! a display and installing firmware over USB. New page is with Pages. Wording and layout only; the steps and their
 //! safeguards are the model's.
 
 use std::time::Instant;
@@ -33,12 +33,15 @@ impl Manager {
         if self.model.enrol.open {
             return Some(self.enrol_dialog());
         }
+        if self.model.new_page_shown() {
+            return Some(self.new_page_dialog());
+        }
         self.versions_dialog()
     }
 
     /// What went wrong with the form in the dialog, in the dialog: the window's own notice is behind
     /// it. See also `Manager::notice`.
-    fn problem_here(&self) -> Option<AnyElement> {
+    pub(super) fn problem_here(&self) -> Option<AnyElement> {
         let n = self.model.notice.as_ref().filter(|n| n.tone != Said::Done)?;
         Some(
             Notice::new(notice_tone(n.tone), format!("{}.", n.title), n.detail.clone())
@@ -203,7 +206,7 @@ impl Manager {
     }
 
     /// Does what Escape does.
-    fn close_button(
+    pub(super) fn close_button(
         &mut self,
         label: &'static str,
         window: &mut Window,
@@ -589,7 +592,12 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         _ => "confirm",
     };
     let update = matches!(confirm, Confirm::Update { .. } | Confirm::UpdateAgain { .. });
-    let first = matches!(confirm, Confirm::Update { .. });
+    // An update's question, in order: when it starts, the warning, what happens if it goes wrong, and
+    // who signed firmware that isn't official.
+    let (fallback, signed) = match &confirm {
+        Confirm::Update { fallback, signed, .. } => (Some(fallback.clone()), signed.clone()),
+        _ => (None, None),
+    };
     let says = confirm.package_says().cloned();
     Dialog::new(id, title)
         .width(if says.is_some() {
@@ -602,12 +610,14 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         .body(move |_, _, _| {
             column()
                 .child(text::muted(detail))
-                .when(first, |d| {
+                .when_some(fallback, |d, fallback| {
                     d.child(
                         Notice::warning("Once it starts, don't unplug the display or turn it off.", "")
                             .draw("update-warning"),
                     )
+                    .child(text::muted(fallback))
                 })
+                .children(signed.map(text::body))
                 .children(says.as_ref().map(package_says))
         })
         .buttons(move |this, window, cx| {

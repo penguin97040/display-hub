@@ -1,0 +1,1228 @@
+//! Pages: every page on the hub as a small screen, in the order displays show them, an editor for the
+//! selected one, and the New page dialog. Wording and layout only: the rules are the model's.
+
+use std::time::Instant;
+
+use gpui::{
+    div, prelude::*, px, AnyElement, ClipboardItem, Context, Div, KeyDownEvent, SharedString, Window,
+};
+use hub_core::Source;
+use hub_protocol::shapes::{classify_kind, KindClass, KIND_BIG_NUMBER, KIND_LIST, KIND_METER, KIND_TEXT};
+use hub_protocol::{
+    limits::MAX_TITLE_LEN, BigNumber, DataQuality, List, ListItem, Meter, MeterItem, Page, PageContent,
+    TextBlock,
+};
+
+use super::{notice_tone, FieldId, FormSlot, Manager};
+use crate::forms::{Input, Shape, TemplateForm, HELPER_PAGE_KINDS};
+use crate::kit::icon::Icon;
+use crate::kit::preview::{preview, size_at, Screen, Showing};
+use crate::kit::tokens::*;
+use crate::kit::{
+    self, card, card_head, command_box, dot, field_key, heading, narrow, pill, scroll_area, text,
+    window_padding, AddTile, Button, Dialog, Menu, Notice, Segmented, TextField, Tick, Tile, Tone, Width,
+};
+use crate::model::{self, FeedSteps, PageRow, Section, SetupNote, HUB_PAGE_LIMIT};
+use crate::shown::kind_label;
+
+/// The screens in the gallery, against a display's real size.
+const SCALE: f32 = 0.4;
+/// In a narrow window: the smallest that still draws words, so the page's number fits beside it.
+const SCALE_NARROW: f32 = 0.38;
+/// A tile's height beyond its screen: the padding, the border, the title and the line under it.
+const TILE_WORDS: f32 = 78.0;
+/// The screens beside the templates.
+const THUMB: f32 = 0.16;
+const GAP: f32 = 12.0;
+/// Room above the first row for the focus ring, which the scroll area would cut off.
+const RING: f32 = 4.0;
+/// The narrowest a page's tile gets, in a wide window and a narrow one.
+const TILE: f32 = 208.0;
+const TILE_NARROW: f32 = 172.0;
+/// The editor's width, in a wide window and a narrow one.
+const EDITOR: f32 = 352.0;
+const EDITOR_NARROW: f32 = 300.0;
+
+/// How many tiles go side by side in this width.
+fn across(width: f32, tile: f32) -> u16 {
+    (((width + GAP) / (tile + GAP)).floor() as u16).max(1)
+}
+
+impl Manager {
+    pub(super) fn pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let pad = window_padding(window);
+        if self.model.last.is_none() {
+            let words = if self.model.online == Some(false) {
+                "The hub hasn't answered yet. Your pages appear here when it does."
+            } else {
+                "Checking the hub."
+            };
+            return div()
+                .flex_1()
+                .px(px(pad))
+                .pt(px(SPACE_WINDOW))
+                .child(text::muted(words));
+        }
+        let now = Instant::now();
+        self.model.keep_selected(now);
+        let rows = self.model.page_rows(now);
+        let head = self.pages_head(rows.len(), window, cx);
+        let editor = self.page_editor(&rows, window, cx);
+        // The scroll bar is drawn in the space between the gallery and the editor.
+        let beside = if editor.is_some() { SPACE_GAP } else { pad };
+        let taken = match (&editor, narrow(window)) {
+            (None, _) => 0.0,
+            (Some(_), true) => EDITOR_NARROW + pad,
+            (Some(_), false) => EDITOR + pad,
+        };
+        let room = f32::from(window.viewport_size().width) - pad - beside - taken;
+        let gallery = self
+            .page_gallery(rows, room, window, cx)
+            .pl(px(pad))
+            .pr(px(beside))
+            .pt(px(RING))
+            .pb(px(SPACE_WINDOW));
+        div().flex().flex_1().flex_col().min_h_0().child(head).child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    scroll_area(self, "pages", gallery)
+                        .flex_1()
+                        .min_w_0()
+                        .mt(px(-RING)),
+                )
+                .children(editor.map(|e| e.mr(px(pad)).mb(px(pad)))),
+        )
+    }
+
+    fn pages_head(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let count = match n {
+            0 => "No pages yet".to_string(),
+            1 => "1 page".into(),
+            n => format!("{n} pages"),
+        };
+        let room = self.model.can_add_page();
+        let note = match &self.model.busy {
+            Some(busy) if self.model.working() => busy.label().to_string(),
+            _ if !room => format!("The hub holds at most {HUB_PAGE_LIMIT}. Remove one to add another."),
+            _ if n == 0 => String::new(),
+            _ => "Displays show their pages in this order".into(),
+        };
+        let new = Button::main("new-page", "New page")
+            .icon(Icon::Plus)
+            .enabled(room)
+            .on_click(|this: &mut Self, _, _| this.model.open_new_page())
+            .draw(self, window, cx);
+        kit::screen_head(count, note, window).child(new)
+    }
+
+    // ---- the gallery ------------------------------------------------------------------------------
+
+    fn page_gallery(
+        &mut self,
+        rows: Vec<PageRow>,
+        room: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (tile, scale) = if narrow(window) {
+            (TILE_NARROW, SCALE_NARROW)
+        } else {
+            (TILE, SCALE)
+        };
+        let n = rows.len();
+        let mut sent = self.model.sent_pages(Instant::now());
+        let mut grid = div().grid().grid_cols(across(room, tile)).gap(px(GAP));
+        for (i, row) in rows.into_iter().enumerate() {
+            let page = sent.remove(&row.id);
+            grid = grid.child(self.page_tile(&row, i, n, page, window, cx));
+        }
+        if self.model.can_add_page() {
+            let (title, hint) = if n == 0 {
+                ("Add your first page", "Such as a note, a number or a meter.")
+            } else {
+                ("New page", "")
+            };
+            grid = grid.child(
+                AddTile::new("add-page-tile", title, hint)
+                    .on_click(|this: &mut Self, _, _| this.model.open_new_page())
+                    .draw(self, window, cx)
+                    // As tall as the pages, even in a row of its own.
+                    .when(n > 0, |d| d.min_h(px(size_at(scale).1 + TILE_WORDS))),
+            );
+        }
+        grid
+    }
+
+    fn page_tile(
+        &mut self,
+        row: &PageRow,
+        i: usize,
+        n: usize,
+        page: Option<Page>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.model.edit.as_ref().is_some_and(|e| e.id == row.id);
+        let about: Vec<String> = [
+            format!("Page {} of {n}", i + 1),
+            row.kind.clone(),
+            row.tag.clone(),
+            row.freshness.clone(),
+            row.shown.words(),
+            row.note.clone().unwrap_or_default(),
+            row.on_displays.clone().unwrap_or_default(),
+            "Alt and the up or down arrow move this page".into(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+        let (pick, moved) = (row.id.clone(), row.id.clone());
+        let (scale, inset) = if narrow(window) {
+            (SCALE_NARROW, 5.0)
+        } else {
+            (SCALE, 10.0)
+        };
+        let (width, height) = size_at(scale);
+        let screen = match page {
+            Some(page) => preview(
+                format!("page-screen-{}", row.id),
+                &Screen::Page(Showing {
+                    page,
+                    now: self.model.hub_now(Instant::now()),
+                    place: None,
+                    status: None,
+                }),
+                scale,
+                window,
+            )
+            .into_any_element(),
+            // Only a damaged page can't be sent to a display.
+            None => div()
+                .w(px(width))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .child(text::small("Displays can't be sent this page.").text_center())
+                .into_any_element(),
+        };
+        Tile::new(format!("page-{}", row.id), row.title.clone())
+            .about(about.join(". "))
+            .selected(selected)
+            .on_click(move |this: &mut Self, _, _| {
+                // Its editor is already open, perhaps with changes in it.
+                if this.model.edit.as_ref().is_none_or(|e| e.id != pick) {
+                    this.model.begin_edit(&pick, Instant::now());
+                }
+            })
+            .draw(self, window, cx)
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                let by = match e.keystroke.key.as_str() {
+                    "up" if e.keystroke.modifiers.alt => -1,
+                    "down" if e.keystroke.modifiers.alt => 1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                let op = this.model.move_page(&moved, by);
+                this.run(op, cx);
+            }))
+            .flex_col()
+            .items_center()
+            .gap(px(10.0))
+            .pt(px(16.0))
+            .px(px(12.0))
+            .pb(px(12.0))
+            .child(
+                text::meta((i + 1).to_string())
+                    .absolute()
+                    .left(px(inset))
+                    .top(px(8.0)),
+            )
+            .child(screen)
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        text::body(row.title.clone())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(row.live, |d| d.child(dot(Tone::Good)))
+                            .child(text::small(row.tag.clone()).min_w_0().truncate()),
+                    ),
+            )
+    }
+
+    // ---- the editor -------------------------------------------------------------------------------
+
+    /// The selected page's editor, as tall as the section.
+    fn page_editor(&mut self, rows: &[PageRow], window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let e = self.model.edit.as_ref()?;
+        let at = rows.iter().position(|r| r.id == e.id)?;
+        let row = &rows[at];
+        let (id, changed) = (e.id.clone(), e.is_changed());
+        let error = e
+            .content_error
+            .clone()
+            .or_else(|| e.form.as_ref().and_then(|f| f.error.clone()));
+        let menu = self.page_menu(row, at, rows.len(), window, cx);
+        let about = div()
+            .flex()
+            .flex_wrap()
+            .justify_between()
+            .gap_x(px(12.0))
+            .child(text::meta(format!(
+                "{}, page {} of {}",
+                row.kind,
+                at + 1,
+                rows.len()
+            )))
+            .child(text::meta(row.freshness.clone()));
+        let form = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .p(px(SPACE_CARD))
+            .child(about)
+            .children(self.edit_fields(window, cx))
+            .child(self.shown_on(&id, window, cx));
+        let discard = Button::secondary("edit-discard", "Discard changes")
+            .enabled(changed)
+            .on_click(|this: &mut Self, _, _| this.model.discard_edit(Instant::now()))
+            .draw(self, window, cx);
+        let save = Button::main("edit-save", "Save")
+            .enabled(self.model.busy.is_none())
+            .on_click(|this: &mut Self, _, cx| {
+                let op = this.model.save_edit(Instant::now());
+                this.run(op, cx);
+            })
+            .draw(self, window, cx);
+        let width = if narrow(window) { EDITOR_NARROW } else { EDITOR };
+        Some(
+            card()
+                .flex_none()
+                .w(px(width))
+                .min_h_0()
+                .child(
+                    card_head(row.title.clone(), None, Some(menu))
+                        .flex_none()
+                        .pb(px(10.0))
+                        .border_b_1()
+                        .border_color(c(LINE_RULE)),
+                )
+                .child(scroll_area(self, format!("editor-{id}"), form).flex_1())
+                // Outside what scrolls, so it is seen however far down the form is.
+                .children(error.map(|e| {
+                    div()
+                        .flex_none()
+                        .px(px(SPACE_CARD))
+                        .pb(px(12.0))
+                        .child(form_error(&e))
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .px(px(SPACE_CARD))
+                        .py(px(12.0))
+                        .border_t_1()
+                        .border_color(c(LINE_RULE))
+                        .child(discard)
+                        .child(save),
+                ),
+        )
+    }
+
+    fn page_menu(
+        &mut self,
+        row: &PageRow,
+        at: usize,
+        n: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut menu = Menu::new("more-page", format!("More for {}", row.title));
+        for (label, by, possible) in [("Move earlier", -1, at > 0), ("Move later", 1, at + 1 < n)] {
+            if possible {
+                let id = row.id.clone();
+                menu = menu.item(label, move |this: &mut Self, _, cx| {
+                    let op = this.model.move_page(&id, by);
+                    this.run(op, cx);
+                });
+            }
+        }
+        if n > 1 {
+            menu = menu.rule();
+        }
+        let id = row.id.clone();
+        menu.danger("Remove page…", move |this: &mut Self, _, _| {
+            this.model.ask_remove_page(&id)
+        })
+        .draw(self, window, cx)
+        .into_any_element()
+    }
+
+    /// Everything about the page that can be changed.
+    fn edit_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(e) = self.model.edit.as_ref() else {
+            return Vec::new();
+        };
+        let (title_box, source, choices) = (e.has_title_box(), e.source, e.source_choices());
+        let (kind, feed, has_editor) = (e.kind.clone(), e.feed.clone(), e.content.is_some());
+        let effective = e.effective_source();
+        let has_form = e.form.is_some();
+        // A template can ask where the data comes from in its own words.
+        let form_asks = e
+            .form
+            .as_ref()
+            .is_some_and(|f| f.template.field("source").is_some());
+        let unknown_template = e.template_id.clone().filter(|_| !has_form);
+        let mut out = Vec::new();
+        if title_box {
+            out.push(
+                TextField::new(FieldId::EditTitle, "Title")
+                    .draw(self, window, cx)
+                    .into_any_element(),
+            );
+        }
+        if has_form {
+            out.extend(self.form_fields(FormSlot::Edit, window, cx));
+        }
+        if let Some(t) = unknown_template {
+            out.push(
+                text::small(format!(
+                    "This page was made from the template {t}, which this app doesn't have, so its settings can't be \
+                     changed here."
+                ))
+                .into_any_element(),
+            );
+        }
+        const WHERE: &str = "Where the data comes from";
+        if !has_form {
+            let labels: Vec<&str> = choices.iter().map(|s| model::source_label(*s)).collect();
+            let chosen = choices.iter().position(|s| *s == source).unwrap_or(usize::MAX);
+            let pick = Segmented::new("edit-source", WHERE, &labels, chosen)
+                .on_choose(move |this: &mut Self, i, _, _| {
+                    if let (Some(e), Some(s)) = (this.model.edit.as_mut(), choices.get(i)) {
+                        e.source = *s;
+                        e.content_error = None;
+                    }
+                })
+                .draw(self, window, cx);
+            out.push(labelled(WHERE, pick, "").into_any_element());
+        } else if !form_asks {
+            // Fixed by the template the page was made from.
+            let words = text::body(model::source_label(effective));
+            out.push(labelled(WHERE, words, "").into_any_element());
+        }
+        if effective == Source::Manual && has_editor {
+            out.extend(self.content_fields(window, cx));
+        } else {
+            out.push(text::small(nothing_to_type(effective, &kind, feed.as_deref())).into_any_element());
+        }
+        out
+    }
+
+    /// The boxes for typing in a page's content, by its shape.
+    fn content_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(content) = self.model.edit.as_ref().and_then(|e| e.content.clone()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let hint = |words: &'static str, out: &mut Vec<AnyElement>| {
+            out.push(text::meta(words).into_any_element());
+        };
+        match &content.shape {
+            Shape::UsageMeter { rows, .. } => {
+                for (i, row) in rows.iter().enumerate() {
+                    let name = row.window.map_or("", |w| w.label());
+                    out.push(self.bar_fields(i, name, None, window, cx));
+                }
+                hint(
+                    "Leave a share empty if you don't know it: displays show it as unknown, never as zero. Reset \
+                     times look like 3 h 20 min.",
+                    &mut out,
+                );
+            }
+            Shape::Meter { rows } => {
+                for i in 0..rows.len() {
+                    let remove = self.remove_row("meter", "Remove bar", i, rows.len() > 1, window, cx);
+                    out.push(self.bar_fields(i, &format!("Bar {}", i + 1), Some(remove), window, cx));
+                }
+                out.push(self.add_row("meter-add", "Add a bar", content.can_add_row(), window, cx));
+                hint(
+                    "Up to six bars. Leave a share empty if you don't know it: displays show it as unknown, never as \
+                     zero. Reset times look like 3 h 20 min.",
+                    &mut out,
+                );
+            }
+            Shape::BigNumber { .. } => {
+                let value = TextField::new(FieldId::BigValue, "Number").draw(self, window, cx);
+                let unit = TextField::new(FieldId::BigUnit, "Unit (optional)")
+                    .placeholder("°C, kW, days")
+                    .draw(self, window, cx);
+                out.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(pair(value, unit))
+                        .child(text::meta(
+                            "Leave the number empty if you don't know it: displays show a dash. A unit is up to 8 \
+                             characters.",
+                        ))
+                        .into_any_element(),
+                );
+                out.push(
+                    TextField::new(FieldId::BigCaption, "Caption (optional)")
+                        .draw(self, window, cx)
+                        .into_any_element(),
+                );
+            }
+            Shape::Text { .. } => out.push(
+                TextField::new(FieldId::TextBody, "Text")
+                    .hint("Up to 280 characters.")
+                    .draw(self, window, cx)
+                    .into_any_element(),
+            ),
+            Shape::List { rows } => {
+                for i in 0..rows.len() {
+                    let remove = self.remove_row("list", "Remove item", i, true, window, cx);
+                    let words = TextField::new(FieldId::ListText(i), "Text").draw(self, window, cx);
+                    let detail =
+                        TextField::new(FieldId::ListDetail(i), "Detail (optional)").draw(self, window, cx);
+                    out.push(
+                        div()
+                            .child(heading(format!("Item {}", i + 1), Some(remove)).mb(px(4.0)))
+                            .child(pair(words, detail))
+                            .into_any_element(),
+                    );
+                }
+                out.push(self.add_row("list-add", "Add an item", content.can_add_row(), window, cx));
+                hint(
+                    "Up to eight items, each up to 48 characters. A display shows them in this order.",
+                    &mut out,
+                );
+            }
+        }
+        out.push(
+            TextField::new(FieldId::EditNote, "Note on the display (optional)")
+                .draw(self, window, cx)
+                .into_any_element(),
+        );
+        out
+    }
+
+    /// One bar of a meter. A usage page's bars have fixed names, so no box for one.
+    fn bar_fields(
+        &mut self,
+        i: usize,
+        name: &str,
+        remove: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let own = remove.is_some();
+        let label = own.then(|| TextField::new(FieldId::MeterLabel(i), "Name").draw(self, window, cx));
+        let used = TextField::new(FieldId::MeterPercent(i), "Used, %").draw(self, window, cx);
+        let resets = TextField::new(FieldId::MeterResets(i), "Resets in (optional)").draw(self, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .child(heading(name.to_string(), remove).mb(px(4.0)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .children(label)
+                    .child(pair(used, resets)),
+            )
+            .into_any_element()
+    }
+
+    fn remove_row(
+        &mut self,
+        id: &str,
+        label: &'static str,
+        i: usize,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        Button::quiet(format!("{id}-remove-{i}"), label)
+            .small()
+            .enabled(enabled)
+            .on_click(move |this: &mut Self, _, _| {
+                if let Some(c) = this.model.edit.as_mut().and_then(|e| e.content.as_mut()) {
+                    c.remove_row(i);
+                }
+                this.model.typing();
+            })
+            .draw(self, window, cx)
+            .ml_auto()
+            // Its words end where the boxes under it do.
+            .mr(px(-9.0))
+            .into_any_element()
+    }
+
+    fn add_row(
+        &mut self,
+        id: &'static str,
+        label: &'static str,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let add = Button::secondary(id, label)
+            .small()
+            .icon(Icon::Plus)
+            .enabled(enabled)
+            .on_click(|this: &mut Self, _, _| {
+                if let Some(c) = this.model.edit.as_mut().and_then(|e| e.content.as_mut()) {
+                    c.add_row();
+                }
+                this.model.typing();
+            })
+            .draw(self, window, cx);
+        div().flex().child(add).into_any_element()
+    }
+
+    /// The displays that show the page, and the way to where that is chosen.
+    fn shown_on(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let names: Option<Vec<SharedString>> = self
+            .model
+            .shown_on(page)
+            .map(|on| on.into_iter().map(|n| n.to_string().into()).collect());
+        let change = Button::link("edit-displays", "Change")
+            .on_click(|this: &mut Self, _, cx| this.go(Section::Displays, cx))
+            .draw(self, window, cx);
+        let row = div().flex().flex_wrap().items_center().gap(px(8.0));
+        let row = match names {
+            Some(names) if !names.is_empty() => row.children(names.into_iter().map(|n| pill(Tone::Quiet, n))),
+            None if !self.model.displays().is_empty() => {
+                // An older hub, which can't have it changed from here either.
+                return labelled(
+                    "Shown on",
+                    text::small("This hub doesn't say. Update the hub software."),
+                    "",
+                );
+            }
+            _ => row.child(text::small("No display yet").text_color(c(TEXT_FAINT))),
+        };
+        labelled("Shown on", row.child(change), "")
+    }
+
+    // ---- a template's form ------------------------------------------------------------------------
+
+    /// Runs `f` on the template form in one of the two places a form can be.
+    fn with_form(&mut self, slot: FormSlot, f: impl FnOnce(&mut TemplateForm)) {
+        let form = match slot {
+            FormSlot::Add => self.model.add.form.as_mut(),
+            FormSlot::Edit => self.model.edit.as_mut().and_then(|e| e.form.as_mut()),
+        };
+        if let Some(form) = form {
+            f(form);
+        }
+    }
+
+    /// The fields of a template's form: a box for text and numbers, and options for choices.
+    fn form_fields(
+        &mut self,
+        slot: FormSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let form = match slot {
+            FormSlot::Add => self.model.add.form.clone(),
+            FormSlot::Edit => self.model.edit.as_ref().and_then(|e| e.form.clone()),
+        };
+        let Some(form) = form else { return Vec::new() };
+        let mut out = Vec::new();
+        for (i, setting) in form.template.settings.iter().enumerate() {
+            let hint = form.hint(i);
+            let label = setting.label.clone();
+            let id = format!("{slot:?}-setting-{i}");
+            out.push(match &form.inputs[i] {
+                Input::Text(_) | Input::Number(_) => {
+                    let optional = !form.required(i) && setting.default.is_none();
+                    let label = if optional {
+                        format!("{label} (optional)")
+                    } else {
+                        label
+                    };
+                    TextField::new(FieldId::Form(slot, i), label)
+                        .hint(hint)
+                        .draw(self, window, cx)
+                        .into_any_element()
+                }
+                Input::Choice(_) => {
+                    let options = form.options(i);
+                    let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+                    let chosen = options.iter().position(|o| o.chosen).unwrap_or(usize::MAX);
+                    let pick = Segmented::new(id, label.clone(), &labels, chosen)
+                        .on_choose(move |this: &mut Self, n, _, _| {
+                            this.with_form(slot, |f| {
+                                if let Some(o) = f.options(i).get(n) {
+                                    f.pick(i, &o.value);
+                                }
+                            })
+                        })
+                        .draw(self, window, cx);
+                    labelled(label, pick, hint).into_any_element()
+                }
+                Input::Multi(_) => {
+                    let ticks: Vec<_> = form
+                        .options(i)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, o)| {
+                            Tick::new(format!("{id}-{n}"), o.label.clone(), o.chosen)
+                                .on_toggle(move |this: &mut Self, _, _| {
+                                    this.with_form(slot, |f| f.toggle(i, &o.value))
+                                })
+                                .draw(self, window, cx)
+                        })
+                        .collect();
+                    labelled(label, div().flex().flex_col().px(px(8.0)).children(ticks), hint)
+                        .into_any_element()
+                }
+                Input::YesNo(yes) => {
+                    let pick = Segmented::new(id, label.clone(), &["Yes", "No"], usize::from(!*yes))
+                        .on_choose(move |this: &mut Self, n, _, _| {
+                            this.with_form(slot, |f| f.set_yes_no(i, n == 0))
+                        })
+                        .draw(self, window, cx);
+                    labelled(label, pick, hint).into_any_element()
+                }
+            });
+        }
+        out
+    }
+
+    // ---- New page ---------------------------------------------------------------------------------
+
+    /// The New page dialog, on the step the model is on. Each step is a dialog of its own to the kit, so
+    /// focus starts where that step begins.
+    pub(super) fn new_page_dialog(&mut self) -> Dialog<Self> {
+        let add = &self.model.add;
+        if let Some(setup) = add.setup.clone() {
+            return self.setup_step(setup);
+        }
+        if let Some(steps) = add.feed.clone() {
+            return self.feed_step(steps);
+        }
+        if let Some(form) = &add.form {
+            let first = matches!(form.inputs.first(), Some(Input::Text(_) | Input::Number(_)));
+            let (name, about) = (form.template.name.clone(), form.template.description.clone());
+            let dialog = new_page("new-page-form", format!("New page: {}", in_a_title(&name)));
+            let dialog = if first {
+                dialog.start_on(field_key::<Self>(FieldId::Form(FormSlot::Add, 0)))
+            } else {
+                dialog
+            };
+            return dialog
+                .width(Width::Wide)
+                .body(move |this: &mut Self, window, cx| {
+                    let error = this.model.add.form.as_ref().and_then(|f| f.error.clone());
+                    steps_body()
+                        .children(this.problem_here())
+                        .child(text::muted(about))
+                        .children(this.form_fields(FormSlot::Add, window, cx))
+                        .children(error.map(|e| form_error(&e)))
+                })
+                .buttons(|this, window, cx| {
+                    this.form_buttons(window, cx, |this, cx| {
+                        let op = this.model.submit_add();
+                        this.run(op, cx);
+                    })
+                });
+        }
+        if add.helper_page.is_some() {
+            return new_page("new-page-helper", "New page: for your own helper")
+                .width(Width::Wide)
+                .start_on(field_key::<Self>(FieldId::HelperPageTitle))
+                .body(|this: &mut Self, window, cx| this.helper_page_form(window, cx))
+                .buttons(|this, window, cx| {
+                    this.form_buttons(window, cx, |this, cx| {
+                        let op = this.model.submit_helper_page();
+                        this.run(op, cx);
+                    })
+                });
+        }
+        self.picker_step()
+    }
+
+    fn picker_step(&mut self) -> Dialog<Self> {
+        new_page("new-page", "New page")
+            .width(Width::ExtraWide)
+            .body(|this: &mut Self, window, cx| {
+                let now = this.model.hub_now(Instant::now());
+                let starts: Vec<(String, String, Screen)> = this
+                    .model
+                    .add
+                    .templates
+                    .iter()
+                    .map(|t| {
+                        let form = TemplateForm::new(t.clone(), None);
+                        // Its first page, as the form's defaults make it.
+                        let page = form.check().ok().and_then(|p| p.into_iter().next());
+                        let kind = page.map_or_else(String::new, |p| p.kind);
+                        let about = in_short(&t.id).map_or_else(|| t.description.clone(), str::to_string);
+                        let screen = Screen::Page(Showing {
+                            page: example(&t.id, &kind),
+                            now,
+                            place: None,
+                            status: None,
+                        });
+                        (t.name.clone(), about, screen)
+                    })
+                    .collect();
+                let mut grid = div()
+                    .grid()
+                    .grid_cols(if narrow(window) { 2 } else { 3 })
+                    .gap(px(10.0));
+                for (i, (name, about, screen)) in starts.into_iter().enumerate() {
+                    let tile = Tile::new(format!("template-{i}"), name.clone())
+                        .about(about.clone())
+                        .on_click(move |this: &mut Self, _, _| this.model.pick_template(i))
+                        .draw(this, window, cx)
+                        .gap(px(12.0))
+                        .p(px(12.0))
+                        .child(preview(format!("template-screen-{i}"), &screen, THUMB, window))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    text::body(name)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .mb(px(2.0)),
+                                )
+                                .child(text::small(about)),
+                        );
+                    grid = grid.child(tile);
+                }
+                let own = Button::link("helper-page", "Make a page for it")
+                    .on_click(|this: &mut Self, _, _| this.model.open_helper_page())
+                    .draw(this, window, cx);
+                steps_body()
+                    .children(this.problem_here())
+                    .child(text::muted(
+                        "Pick a starting point. You can change the answers later.",
+                    ))
+                    .child(grid)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(px(6.0))
+                            .child(
+                                text::small("Writing your own helper, a small program that sends the data?")
+                                    .text_color(c(TEXT_FAINT)),
+                            )
+                            .child(own),
+                    )
+            })
+            .buttons(|this, window, cx| vec![this.close_button("Cancel", window, cx)])
+    }
+
+    /// Back at the left, then Cancel and Add page.
+    fn form_buttons(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        add: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Vec<AnyElement> {
+        let working = self.model.working();
+        vec![
+            Button::quiet("new-page-back", "Back")
+                .enabled(!working)
+                .on_click(|this: &mut Self, _, _| this.model.leave_form())
+                .draw(self, window, cx)
+                .into_any_element(),
+            div().flex_1().into_any_element(),
+            self.close_button("Cancel", window, cx),
+            Button::main("new-page-add", if working { "Adding" } else { "Add page" })
+                .enabled(self.model.busy.is_none())
+                .on_click(move |this: &mut Self, _, cx| add(this, cx))
+                .draw(self, window, cx)
+                .into_any_element(),
+        ]
+    }
+
+    /// The form for a page the maker's own helper fills.
+    fn helper_page_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Some(form) = self.model.add.helper_page.clone() else {
+            return div();
+        };
+        let title = TextField::new(FieldId::HelperPageTitle, "Title")
+            .hint(format!("Up to {MAX_TITLE_LEN} characters."))
+            .draw(self, window, cx);
+        let names: Vec<String> = HELPER_PAGE_KINDS
+            .iter()
+            .map(|k| k.map_or_else(|| "Your own kind".to_string(), kind_label))
+            .collect();
+        let labels: Vec<&str> = names.iter().map(String::as_str).collect();
+        let chosen = HELPER_PAGE_KINDS
+            .iter()
+            .position(|k| *k == form.shape)
+            .unwrap_or(usize::MAX);
+        let kind = Segmented::new("helper-page-kind", "Kind of page", &labels, chosen)
+            .on_choose(|this: &mut Self, i, _, _| {
+                if let (Some(f), Some(k)) = (this.model.add.helper_page.as_mut(), HELPER_PAGE_KINDS.get(i)) {
+                    f.choose_kind(*k);
+                }
+            })
+            .draw(self, window, cx);
+        let custom = form.shape.is_none().then(|| {
+            TextField::new(FieldId::HelperPageKind, "Your kind")
+                .hint(
+                    "A name, a slash and a version, such as nearby-flights/1. Only a display whose firmware knows \
+                     this kind can draw it.",
+                )
+                .draw(self, window, cx)
+        });
+        let feed = TextField::new(FieldId::HelperPageFeed, "Feed")
+            .hint(
+                "The name your helper sends to, such as bus-times: lower-case letters, digits and single hyphens.",
+            )
+            .draw(self, window, cx);
+        steps_body()
+            .children(self.problem_here())
+            .child(text::muted(
+                "A page your own helper fills. Choose the kind of page it sends, and the feed it sends to. Every \
+                 display draws a meter, a big number, short text and a list.",
+            ))
+            .child(title)
+            .child(labelled("Kind of page", kind, ""))
+            .children(custom)
+            .child(feed)
+            .children(form.error.map(|e| form_error(&e)))
+    }
+
+    /// What was just done, or what went wrong, at the top of the steps after a page is added.
+    fn said_here(&self) -> Option<AnyElement> {
+        let n = self.model.notice.as_ref()?;
+        let lead = if n.title.ends_with(['.', '?', '!']) {
+            n.title.clone()
+        } else {
+            format!("{}.", n.title)
+        };
+        Some(
+            Notice::new(notice_tone(n.tone), lead, n.detail.clone())
+                .draw("dialog-notice")
+                .into_any_element(),
+        )
+    }
+
+    /// What to do once by hand after adding: the command, with a Copy button.
+    fn setup_step(&mut self, setup: SetupNote) -> Dialog<Self> {
+        new_page("new-page-setup", "One more step")
+            .width(Width::Wide)
+            .body(move |this: &mut Self, window, cx| {
+                let copy = this.copy_command("setup-copy", &setup.command, setup.copied, window, cx, |this| {
+                    this.model.copy_setup()
+                });
+                steps_body()
+                    .children(this.said_here())
+                    .child(text::body(setup.help))
+                    .child(copy)
+                    .child(text::small(
+                        "Open a terminal on the Pi (for example over SSH), paste the command and press Enter. The \
+                         page stays empty until the helper has run.",
+                    ))
+            })
+            .buttons(|this, window, cx| vec![this.done_button(window, cx)])
+    }
+
+    /// How to feed a page just made for the maker's own helper: on the Pi, or on another computer.
+    fn feed_step(&mut self, steps: FeedSteps) -> Dialog<Self> {
+        let kind = kind_label(&steps.kind).to_lowercase();
+        let example = match steps.example {
+            Some(e) => format!("Data for a {kind} page looks like this: {e}"),
+            None => "The data is in the shape your kind needs, which your display's firmware draws.".into(),
+        };
+        let shape = if steps.example.is_some() {
+            kind
+        } else {
+            steps.kind.clone()
+        };
+        let mut pi_help = format!("Copy your helper program to the Pi, named {}.", steps.pi_name);
+        if steps.pi_name != steps.feed {
+            pi_help.push_str(
+                " A helper's name on the Pi is 20 characters at most, so this one has a shorter name and the command \
+                 names its feed with --feed.",
+            );
+        }
+        pi_help.push_str(" Then, in the folder that holds it, run:");
+        new_page("new-page-feed", "Feed this page")
+            .width(Width::Wide)
+            .body(move |this: &mut Self, window, cx| {
+                let pi = this.copy_command(
+                    "feed-pi-copy",
+                    &steps.pi_command,
+                    steps.pi_copied,
+                    window,
+                    cx,
+                    |this| this.model.copy_feed_command(true),
+                );
+                let feed = steps.feed.clone();
+                let invite = Button::secondary("feed-invite", "Invite a helper")
+                    .small()
+                    .on_click(move |this: &mut Self, _, _| this.model.invite_for_feed(&feed))
+                    .draw(this, window, cx);
+                let send = this.copy_command(
+                    "feed-send-copy",
+                    &steps.send_command,
+                    steps.send_copied,
+                    window,
+                    cx,
+                    |this| this.model.copy_feed_command(false),
+                );
+                steps_body()
+                    .children(this.said_here())
+                    .child(text::muted(format!(
+                        "The page shows what a helper sends to the feed {}, as {shape} pages. Set the helper up in one \
+                         of these two places.",
+                        steps.feed
+                    )))
+                    .child(heading("On the hub's Raspberry Pi", None).mb_0().mt(px(4.0)))
+                    .child(text::muted(pi_help))
+                    .child(pi)
+                    .child(text::small(
+                        "That pairs the helper, runs it once and then every 5 minutes, in a sandbox of its own. It \
+                         needs no invite.",
+                    ))
+                    .child(heading("On another computer", None).mb_0().mt(px(4.0)))
+                    .child(text::muted(format!(
+                        "1. Invite a helper for {} in Settings. On that computer, run hub-send login and paste the \
+                         helper string.",
+                        steps.feed
+                    )))
+                    .child(div().flex().child(invite))
+                    .child(text::muted(
+                        "2. Your helper sends each page with this command, giving the page's data as JSON on \
+                         standard input:",
+                    ))
+                    .child(send)
+                    .child(text::small(example))
+            })
+            .buttons(|this, window, cx| vec![this.done_button(window, cx)])
+    }
+
+    fn done_button(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        Button::main("new-page-done", "Done")
+            .on_click(|this: &mut Self, _, _| this.model.close_new_page())
+            .draw(self, window, cx)
+            .into_any_element()
+    }
+
+    /// A command in its box, with a Copy button under it.
+    fn copy_command(
+        &mut self,
+        id: &'static str,
+        command: &str,
+        copied: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_copy: impl Fn(&mut Self) + 'static,
+    ) -> Div {
+        let text = command.to_string();
+        let copy = Button::secondary(id, if copied { "Copied" } else { "Copy command" })
+            .small()
+            .icon(if copied { Icon::Tick } else { Icon::Copy })
+            .on_click(move |this: &mut Self, _, cx| {
+                on_copy(this);
+                // The gallery leaves the clipboard alone.
+                if this.ctx.is_some() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                }
+            })
+            .draw(self, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(command_box(format!("{id}-text"), command))
+            .child(div().flex().child(copy))
+    }
+}
+
+/// A step of the New page dialog. Escape and Cancel close it, unless the page is being added.
+fn new_page(id: &'static str, title: impl Into<SharedString>) -> Dialog<Manager> {
+    Dialog::new(id, title).on_close(|this: &mut Manager, _, _| this.model.escape())
+}
+
+fn steps_body() -> Div {
+    div().flex().flex_col().gap(px(14.0))
+}
+
+/// A template's name inside a sentence: "Big number" as "big number", but "Pi status" as it is.
+fn in_a_title(name: &str) -> String {
+    let mut words = name.chars();
+    match words.next() {
+        Some(first) if !name.starts_with("Pi ") => first.to_lowercase().chain(words).collect(),
+        _ => name.to_string(),
+    }
+}
+
+/// The built-in templates in few words, for the picker. Another's own description is shown instead.
+fn in_short(template: &str) -> Option<&'static str> {
+    Some(match template {
+        "usage-limits/1" => "How much of your Claude or ChatGPT plan you've used.",
+        "pi-status/1" => "The hub's CPU temperature, every 5 minutes.",
+        "big-number/1" => "One number with a caption, like days until a trip.",
+        "meter/1" => "Up to six bars from 0 to 100%.",
+        "short-text/1" => "A note of up to 280 characters.",
+        "list/1" => "Up to eight short lines, like today's jobs.",
+        _ => return None,
+    })
+}
+
+/// A page of this kind with something on it, for the small picture beside a template.
+fn example(template: &str, kind: &str) -> Page {
+    let content: PageContent = match kind {
+        KIND_BIG_NUMBER if template == "pi-status/1" => BigNumber {
+            value: Some(40.8),
+            decimals: Some(1),
+            unit: Some("°C".into()),
+            caption: Some("CPU temperature".into()),
+        }
+        .into(),
+        KIND_METER => Meter {
+            items: vec![
+                MeterItem::new("a", "House", Some(64.0), None),
+                MeterItem::new("b", "Garden", Some(28.0), None),
+            ],
+        }
+        .into(),
+        KIND_BIG_NUMBER => BigNumber {
+            value: Some(12.0),
+            decimals: Some(0),
+            unit: None,
+            caption: Some("days to go".into()),
+        }
+        .into(),
+        KIND_LIST => List {
+            items: ["Dentist 2:30 pm", "Pick up parcel", "Call the plumber"]
+                .map(|t| ListItem {
+                    text: t.into(),
+                    detail: None,
+                })
+                .into(),
+        }
+        .into(),
+        _ => TextBlock {
+            text: "Bins go out on Thursday night.".into(),
+        }
+        .into(),
+    };
+    Page::with_content("example", "Example", DataQuality::Demo, None, 3600, None, content)
+}
+
+/// Why there are no boxes for the page's content.
+fn nothing_to_type(source: Source, kind: &str, feed: Option<&str>) -> String {
+    let own = classify_kind(kind) != KindClass::Shape;
+    let what = match kind {
+        KIND_METER => "this page's bars",
+        KIND_BIG_NUMBER => "this page's number",
+        KIND_TEXT => "this page's text",
+        KIND_LIST => "this page's list",
+        _ => "this page",
+    };
+    match source {
+        Source::Helper => {
+            let from = feed.map_or(String::new(), |f| format!(" from the feed {f}"));
+            let drawn = if own {
+                ", and the display's own design draws it"
+            } else {
+                ""
+            };
+            format!("A helper fills in {what}{from}{drawn}, so there's nothing to type here.")
+        }
+        Source::Demo => "This page shows sample data, so there's nothing to type here.".into(),
+        Source::Manual => {
+            "This page's own display design draws it, and only its helper can fill it, so there's \
+                           nothing to type here."
+                .into()
+        }
+        Source::None => "This page stays empty until something fills it.".into(),
+    }
+}
+
+/// A label over something that isn't a text field, laid out as the kit's text fields are.
+fn labelled(label: impl Into<SharedString>, what: impl IntoElement, hint: impl Into<SharedString>) -> Div {
+    let hint = hint.into();
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(6.0))
+        .child(text::small(label))
+        .child(what)
+        .when(!hint.is_empty(), |d| d.child(text::meta(hint)))
+}
+
+fn pair(a: Div, b: Div) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(12.0))
+        .child(div().flex_1().min_w_0().child(a))
+        .child(div().flex_1().min_w_0().child(b))
+}
+
+/// What is wrong with a form's answers.
+fn form_error(words: &str) -> impl IntoElement {
+    // The first sentence is the heading.
+    let end = words.find(". ").map_or(words.len(), |i| i + 1);
+    let (lead, rest) = words.split_at(end);
+    Notice::new(Tone::Bad, lead.to_string(), rest.trim_start().to_string()).draw("form-error")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn as_many_tiles_as_fit_and_never_none() {
+        assert_eq!(across(704.0, TILE), 3);
+        assert_eq!(across(1024.0, TILE), 4);
+        assert_eq!(across(372.0, TILE_NARROW), 2);
+        assert_eq!(across(100.0, TILE), 1);
+        // Three of 208 and their two gaps, exactly.
+        assert_eq!(across(648.0, TILE), 3);
+        assert_eq!(across(647.0, TILE), 2);
+    }
+
+    #[test]
+    fn every_built_in_template_has_a_short_description_and_an_example_of_its_kind() {
+        for t in hub_templates::built_in() {
+            assert!(in_short(&t.id).is_some(), "{}", t.id);
+            let made = TemplateForm::new(t.clone(), None).check().unwrap();
+            assert_eq!(example(&t.id, &made[0].kind).kind, made[0].kind);
+        }
+    }
+
+    #[test]
+    fn a_page_with_nothing_to_type_says_why() {
+        assert_eq!(
+            nothing_to_type(Source::Helper, "meter", Some("claude-max")),
+            "A helper fills in this page's bars from the feed claude-max, so there's nothing to type here."
+        );
+        assert!(nothing_to_type(Source::Helper, "weather/1", Some("weather")).contains("own design"));
+        assert!(nothing_to_type(Source::Demo, "meter", None).contains("sample data"));
+    }
+}

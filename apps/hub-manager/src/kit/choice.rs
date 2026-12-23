@@ -108,7 +108,7 @@ impl<V: View> Tick<V> {
 
 type Choose<V> = Rc<dyn Fn(&mut V, usize, &mut Window, &mut Context<V>)>;
 
-/// Two or three options side by side, one of them chosen.
+/// A few options side by side, one of them chosen. They wrap where there isn't room for one row.
 pub struct Segmented<V: View> {
     id: SharedString,
     label: SharedString,
@@ -146,8 +146,10 @@ impl<V: View> Segmented<V> {
             .aria_label(self.label)
             .flex()
             .flex_none()
+            .flex_wrap()
             // As wide as its options, also in a column that stretches its children.
             .self_start()
+            .max_w_full()
             .p(px(2.0))
             .rounded(px(RADIUS_CARD))
             .bg(c(SURFACE_WELL))

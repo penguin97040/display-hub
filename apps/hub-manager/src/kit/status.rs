@@ -42,13 +42,13 @@ pub fn pill(tone: Tone, words: impl Into<SharedString>) -> Div {
         .flex()
         .flex_none()
         .items_center()
+        .max_w_full()
         .h(px(SIZE_PILL))
         .px(px(8.0))
         .rounded(px(SIZE_PILL / 2.0))
         .bg(c(bg))
         .text_color(c(fg))
-        .whitespace_nowrap()
-        .child(words.into())
+        .child(div().min_w_0().truncate().child(words.into()))
 }
 
 /// A message box: an icon, a sentence in SemiBold and the rest, and perhaps a button.

@@ -185,7 +185,7 @@ pub fn command(text: &str) -> Div {
     for word in text.split(' ') {
         // A long path may break after a "/", so it never runs past the box. The pieces sit flush;
         // only the word's end gets the gap.
-        let pieces = command_pieces(word);
+        let pieces = crate::kit::command_pieces(word);
         let last = pieces.len() - 1;
         for (i, piece) in pieces.into_iter().enumerate() {
             let piece = div().whitespace_nowrap().child(piece);
@@ -199,28 +199,6 @@ pub fn command(text: &str) -> Div {
         }
     }
     row
-}
-
-/// The most characters a piece of a command shows without a place to break.
-const PIECE_MAX: usize = 24;
-
-/// `word` split after each "/" when it is long enough to need it, then any piece still longer than
-/// [`PIECE_MAX`] (a checksum, say) cut every [`PIECE_MAX`] characters, so a narrow window can
-/// always wrap it. Every character is kept, in order; only how it is shown changes, never what is
-/// copied.
-fn command_pieces(word: &str) -> Vec<String> {
-    if word.chars().count() <= PIECE_MAX {
-        return vec![word.to_string()];
-    }
-    word.split_inclusive('/')
-        .flat_map(|part| {
-            let chars: Vec<char> = part.chars().collect();
-            chars
-                .chunks(PIECE_MAX)
-                .map(|c| c.iter().collect::<String>())
-                .collect::<Vec<_>>()
-        })
-        .collect()
 }
 
 /// `.stat-big` with its label underneath.
@@ -385,7 +363,7 @@ pub fn mark(name: &str, size: f32, colour: u32) -> gpui::Svg {
 
 #[cfg(test)]
 mod tests {
-    use super::{caps, command_pieces, keep_case, plain, PIECE_MAX};
+    use super::{caps, keep_case, plain};
 
     #[test]
     fn versions_keep_their_case_in_upper_case_styles() {
@@ -395,46 +373,5 @@ mod tests {
         assert_eq!(caps("Other versions"), "OTHER VERSIONS");
         // Marks inside the kept text can't end it early.
         assert_eq!(caps(&keep_case("a\u{E001}b")), "ab");
-    }
-
-    #[test]
-    fn a_long_path_breaks_after_slashes_and_keeps_every_character() {
-        let path = "/usr/local/share/display-hub/helpers/pi-status";
-        let pieces = command_pieces(path);
-        assert_eq!(pieces.concat(), path);
-        assert!(pieces.len() > 1 && pieces[..pieces.len() - 1].iter().all(|p| p.ends_with('/')));
-        assert_eq!(command_pieces("--run"), ["--run"]);
-        assert_eq!(command_pieces("display-hub-helper"), ["display-hub-helper"]);
-    }
-
-    #[test]
-    fn a_long_unbroken_piece_is_cut_so_it_can_wrap() {
-        // A checksum as the install line quotes it: 65 characters, no space or slash.
-        let sha = format!("'{}", "0123456789abcdef".repeat(4));
-        let pieces = command_pieces(&sha);
-        assert_eq!(pieces.concat(), sha);
-        assert_eq!(
-            pieces.iter().map(|p| p.chars().count()).collect::<Vec<_>>(),
-            [24, 24, 17]
-        );
-        // Exactly the limit stays whole; one more is cut.
-        let at = "a".repeat(PIECE_MAX);
-        assert_eq!(command_pieces(&at), [at.as_str()]);
-        assert_eq!(command_pieces(&format!("{at}b")), [at, "b".to_string()]);
-        // Cut by characters, never inside one.
-        let wide = "é".repeat(30);
-        let pieces = command_pieces(&wide);
-        assert_eq!(pieces.concat(), wide);
-        assert!(pieces.iter().all(|p| p.chars().count() <= PIECE_MAX));
-    }
-
-    #[test]
-    fn a_long_address_breaks_at_slashes_and_inside_long_parts() {
-        let url = "'https://github.com/owner/repo/releases/download/v0.1.0/\
-                   display-hub-pi-arm64-0.1.0.tar.gz'";
-        let pieces = command_pieces(url);
-        assert_eq!(pieces.concat(), url);
-        assert!(pieces.iter().all(|p| p.chars().count() <= PIECE_MAX));
-        assert!(pieces.contains(&"owner/".to_string()));
     }
 }

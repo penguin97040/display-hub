@@ -470,7 +470,8 @@ impl Model {
 
     // ---- updates ---------------------------------------------------------------------------------
 
-    /// The Update button: asks first, naming the version, the signer and the summary.
+    /// The Update button: asks first, naming the version, the summary, and the signer of firmware that
+    /// isn't official.
     pub fn ask_update(&mut self, display: &str, package: &str, now: Instant) {
         let Some(fw) = self.display_firmware(display, now) else {
             return;
@@ -493,15 +494,19 @@ impl Model {
             )
         } else {
             format!(
-                "{name} installs it at its next check-in, within about {}.",
+                "The update starts at {name}'s next check-in, within {}.",
                 self.poll_text()
             )
         };
-        let detail = format!(
-            "Signed by {}. {when} If the new firmware doesn't start properly, it goes back to {current} by \
-             itself.",
-            signer_phrase(&choice.signer),
+        let fallback = format!(
+            "If the new firmware doesn't start properly, the display goes back to {current} by itself."
         );
+        let signed = (choice.signer.kind != SignerKind::Official).then(|| {
+            format!(
+                "This isn't official firmware. It's signed by {}.",
+                signer_phrase(&choice.signer)
+            )
+        });
         let second = choice.asks_twice().then(|| {
             let mut why = Vec::new();
             if choice.unsure {
@@ -545,7 +550,9 @@ impl Model {
             display: display.to_string(),
             package: package.to_string(),
             title,
-            detail,
+            detail: when,
+            fallback,
+            signed,
             says: PackageSays {
                 facts: Vec::new(),
                 note: choice.summary.clone(),
@@ -1358,11 +1365,20 @@ mod tests {
         m.ask_update("d", &up.package_id, now);
         let (title, detail, action) = m.confirm.as_ref().unwrap().question();
         assert_eq!(title, "Update D to firmware 1.3.0-beta.1?");
-        assert!(
-            detail.contains("Signed by the key the hub calls \"Kea Displays\" (kkkk-"),
-            "{detail}"
+        assert_eq!(
+            detail,
+            "The update starts at D's next check-in, within 5 minutes."
         );
-        assert!(!detail.contains("Release 1.3.0-beta.1."), "{detail}");
+        let Some(Confirm::Update { fallback, signed, .. }) = &m.confirm else {
+            panic!("the update question")
+        };
+        assert!(fallback.contains("goes back to 1.2.0 by itself"), "{fallback}");
+        let signed = signed.as_deref().unwrap();
+        assert!(
+            signed.contains("signed by the key the hub calls \"Kea Displays\" (kkkk-"),
+            "{signed}"
+        );
+        assert!(!signed.contains("Release 1.3.0-beta.1."), "{signed}");
         assert_eq!(
             m.confirm
                 .as_ref()
@@ -1386,6 +1402,27 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_signer_is_named_only_for_firmware_that_isnt_official() {
+        let (mut m, now) = with_firmware();
+        let signed = |m: &mut Model| {
+            m.ask_update("d", &"a".repeat(64), now);
+            match m.confirm.take() {
+                Some(Confirm::Update { signed, .. }) => signed,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(signed(&mut m).unwrap().contains("isn't official firmware"));
+        let shelf = m.last.as_mut().unwrap().firmware.as_mut().unwrap();
+        for p in &mut shelf.packages {
+            p.signer_key_id = firmware::OFFICIAL_KEYS[0].into();
+            p.signer_label = None;
+        }
+        let device = m.last.as_mut().unwrap().displays[0].device.as_mut().unwrap();
+        device.firmware.as_mut().unwrap().key_ids = vec![firmware::OFFICIAL_KEYS[0].into()];
+        assert_eq!(signed(&mut m), None);
     }
 
     #[test]

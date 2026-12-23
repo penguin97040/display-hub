@@ -22,6 +22,7 @@
 mod button;
 mod card;
 mod choice;
+mod command;
 mod dialog;
 mod field;
 pub mod icon;
@@ -46,8 +47,9 @@ use gpui::{
 };
 
 pub use button::Button;
-pub use card::{band, card, card_body, card_head, heading, AddTile};
+pub use card::{band, card, card_body, card_head, heading, AddTile, Tile};
 pub use choice::{Segmented, Tick};
+pub use command::{command_box, command_pieces};
 pub use dialog::{Dialog, Width};
 pub use field::{field_key, TextField};
 pub use menu::{open as open_menu, Menu};

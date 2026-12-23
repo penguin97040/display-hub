@@ -301,22 +301,22 @@ fn scrolled(caret_x: f32, width: f32) -> f32 {
 /// The text offset in a field under a window x position, allowing for the field's scroll. A
 /// position outside the field clamps to its start or end.
 pub(super) fn offset_at<V: View>(view: &mut V, id: V::Field, x: Pixels, window: &Window) -> Option<usize> {
-    let (bounds, mono) = *view.kit().field_bounds.borrow().get(&id)?;
+    let (bounds, mono, scroll) = *view.kit().field_bounds.borrow().get(&id)?;
     let f = view.field_mut(id)?;
     let shown: SharedString = f.shown().into();
     if shown.is_empty() {
         return Some(0);
     }
     let line = shape(&shown, mono, c(TEXT_BODY), None, window);
-    let caret = f32::from(line.x_for_index(f.shown_offset(f.caret)));
-    let x = f32::from(x - bounds.origin.x) + scrolled(caret, f32::from(bounds.size.width));
+    let x = f32::from(x - bounds.origin.x) + scroll;
     Some(f.text_offset(line.closest_index_for_x(px(x.max(0.0)))))
 }
 
-/// Where each field's text was last drawn, and whether it is mono.
-pub(super) type Drawn<F> = Rc<RefCell<HashMap<F, (Bounds<Pixels>, bool)>>>;
+/// Where each field's text was last drawn, whether it is mono, and how far it was scrolled.
+pub(super) type Drawn<F> = Rc<RefCell<HashMap<F, (Bounds<Pixels>, bool, f32)>>>;
 
-/// The field's text, selection and a steady caret, scrolled so the caret stays in view.
+/// The field's text, selection and a steady caret, scrolled so the caret stays in view. Without focus
+/// it shows the text's start.
 fn line<F: Copy + Eq + std::hash::Hash + 'static>(
     f: Field,
     face: Face,
@@ -327,7 +327,6 @@ fn line<F: Copy + Eq + std::hash::Hash + 'static>(
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, cx: &mut App| {
-            drawn.borrow_mut().insert(id, (bounds, face.mono));
             let line_h = px(BODY.line);
             let y = bounds.origin.y + (bounds.size.height - line_h) / 2.0;
             let (a, b) = f.selection();
@@ -340,7 +339,13 @@ fn line<F: Copy + Eq + std::hash::Hash + 'static>(
                 window,
             );
             let caret_x = f32::from(text.x_for_index(caret));
-            let left = bounds.origin.x - px(scrolled(caret_x, f32::from(bounds.size.width)));
+            let scroll = if focused {
+                scrolled(caret_x, f32::from(bounds.size.width))
+            } else {
+                0.0
+            };
+            drawn.borrow_mut().insert(id, (bounds, face.mono, scroll));
+            let left = bounds.origin.x - px(scroll);
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                 if focused && a < b {
                     let (xa, xb) = (text.x_for_index(a), text.x_for_index(b));

@@ -15,6 +15,8 @@ enum Kind {
     Main,
     Secondary,
     Quiet,
+    /// Underlined words that go somewhere, in or after a line of text.
+    Link,
     /// Outlined, leading to a dialog that removes something.
     Danger,
     /// Filled, for the last step of removing something.
@@ -59,6 +61,11 @@ impl<V: View> Button<V> {
     /// Text only, such as "Back".
     pub fn quiet(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self::new(Kind::Quiet, id, label)
+    }
+
+    /// Underlined words that go somewhere, to sit in a line of small text.
+    pub fn link(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self::new(Kind::Link, id, label)
     }
 
     /// Outlined in red: opens a dialog that asks before removing something.
@@ -108,11 +115,13 @@ impl<V: View> Button<V> {
         let words = !matches!(self.kind, Kind::Icon | Kind::Pager);
         let height = match (self.kind, self.small) {
             (Kind::Pager, _) => SIZE_PAGER_BUTTON,
+            (Kind::Link, _) => SIZE_PILL,
             (_, true) => SIZE_CONTROL_SMALL,
             (_, false) => SIZE_CONTROL,
         };
         let pad = match (self.kind, self.small) {
             (Kind::Quiet, _) => 8.0,
+            (Kind::Link, _) => 0.0,
             (_, true) => 10.0,
             (_, false) => 12.0,
         };
@@ -134,6 +143,7 @@ impl<V: View> Button<V> {
             .whitespace_nowrap()
             .when(strong, |d| d.font_weight(FontWeight::SEMIBOLD))
             .children(self.icon.map(|i| i.draw(fg)))
+            .when(self.kind == Kind::Link, Styled::underline)
             .when(words, |d| d.child(self.label))
     }
 }
@@ -145,7 +155,7 @@ fn colours(kind: Kind, ctl: &Control) -> (Hsla, Hsla, Hsla) {
         return match kind {
             Kind::Main | Kind::DangerFinal => (c(TEXT_FAINT), c(SURFACE_RAISED), c(SURFACE_RAISED)),
             Kind::Secondary | Kind::Danger | Kind::Pager => (c(TEXT_FAINT), none, c(LINE_RULE)),
-            Kind::Quiet | Kind::Icon => (c(LINE_EDGE), none, none),
+            Kind::Quiet | Kind::Icon | Kind::Link => (c(LINE_EDGE), none, none),
         };
     }
     let pick = |rest: Hsla, hot: u32, down: u32| {
@@ -159,6 +169,7 @@ fn colours(kind: Kind, ctl: &Control) -> (Hsla, Hsla, Hsla) {
     };
     let raise = || pick(none, SURFACE_RAISED, SURFACE_RAISED_HOVER);
     match kind {
+        Kind::Link => (pick(c(TEXT_BODY), MAIN_HOVER, TEXT_MUTED), none, none),
         Kind::Main => {
             let fill = pick(c(MAIN_FILL), MAIN_HOVER, MAIN_PRESS);
             (c(MAIN_TEXT), fill, fill)

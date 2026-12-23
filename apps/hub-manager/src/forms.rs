@@ -639,7 +639,7 @@ impl ContentEdit {
     }
 
     /// Every box's text, in a fixed order, for telling whether anything was typed.
-    fn texts(&self) -> Vec<String> {
+    pub fn texts(&self) -> Vec<String> {
         let mut out = vec![self.note.text.clone()];
         match &self.shape {
             Shape::UsageMeter { rows, .. } | Shape::Meter { rows } => {

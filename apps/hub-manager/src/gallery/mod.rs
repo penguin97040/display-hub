@@ -13,6 +13,7 @@
 //! [`SCENES`]. `tools/winshot.ps1` takes the pictures.
 
 mod displays;
+mod pages;
 mod sample;
 mod sheet;
 
@@ -57,6 +58,8 @@ const SCENES: &[(&str, Scene)] = &[
     ("displays-menu", displays::menu),
     ("displays-remove", displays::remove),
     ("displays-update", displays::update),
+    ("displays-update-other-maker", displays::update_other_maker),
+    ("displays-update-unknown-maker", displays::update_unknown_maker),
     ("displays-older", displays::older),
     ("displays-versions", displays::versions),
     ("displays-add", displays::add),
@@ -65,6 +68,36 @@ const SCENES: &[(&str, Scene)] = &[
     ("displays-add-waiting", displays::add_waiting),
     ("displays-install", displays::install),
     ("displays-installing", displays::installing),
+    ("pages", pages::number),
+    ("pages-meter", pages::bars),
+    ("pages-usage", pages::usage),
+    ("pages-usage-long", pages::usage_typed_in),
+    ("pages-text", pages::note),
+    ("pages-list", pages::jobs),
+    ("pages-custom", pages::custom),
+    ("pages-live", pages::live),
+    ("pages-out-of-date", pages::out_of_date),
+    ("pages-waiting", pages::waiting),
+    ("pages-sample", pages::sample),
+    ("pages-none", pages::none),
+    ("pages-one", pages::one),
+    ("pages-limit", pages::limit),
+    ("pages-long", pages::long),
+    ("pages-changed", pages::changed),
+    ("pages-form-error", pages::form_error),
+    ("pages-saving", pages::saving),
+    ("pages-not-saved", pages::not_saved),
+    ("pages-menu", pages::menu),
+    ("pages-remove", pages::remove),
+    ("pages-new", pages::new),
+    ("pages-new-form", pages::new_form),
+    ("pages-new-usage", pages::new_usage),
+    ("pages-new-error", pages::new_error),
+    ("pages-new-helper", pages::new_helper),
+    ("pages-new-helper-own-kind", pages::new_helper_own_kind),
+    ("pages-new-failed", pages::new_failed),
+    ("pages-new-setup", pages::new_setup),
+    ("pages-new-feed", pages::new_feed),
     // A step of the Add a display drawn in the mock-up, until the real one is built.
     ("add-display-dialog", |_, cx| {
         sample::view(
