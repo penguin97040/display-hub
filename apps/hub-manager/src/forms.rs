@@ -16,8 +16,24 @@ use hub_templates::{number_text, Field as Setting, FieldKind, Settings, Template
 use serde_json::Value;
 use usage::{ManualFigures, ManualMetric, Service, Window};
 
-use crate::field::Field;
+use crate::field::{Field, FieldId};
 use crate::model::{format_percent, parse_duration, parse_percent};
+
+/// What is wrong with something entered, in words for the owner, and the field to say it at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormError {
+    pub at: Option<FieldId>,
+    pub words: String,
+}
+
+impl FormError {
+    pub fn new(at: Option<FieldId>, words: impl Into<String>) -> Self {
+        Self {
+            at,
+            words: words.into(),
+        }
+    }
+}
 
 // ---- a template's settings form -------------------------------------------------------------------
 
@@ -45,8 +61,8 @@ pub struct OptionView {
 pub struct TemplateForm {
     pub template: Template,
     pub inputs: Vec<Input>,
-    /// What the last check found wrong, in words for the owner.
-    pub error: Option<String>,
+    /// What the last check found wrong.
+    pub error: Option<FormError>,
 }
 
 impl TemplateForm {
@@ -72,7 +88,9 @@ impl TemplateForm {
         let mut out = Settings::new();
         for (s, input) in self.template.settings.iter().zip(&self.inputs) {
             let value = match input {
-                Input::Text(f) | Input::Number(f) if !f.trimmed().is_empty() => Value::String(f.text.clone()),
+                Input::Text(f) | Input::Number(f) if !f.trimmed().is_empty() => {
+                    Value::String(f.trimmed().to_string())
+                }
                 Input::Choice(Some(v)) => Value::String(v.clone()),
                 Input::Multi(v) if !v.is_empty() => {
                     Value::Array(v.iter().cloned().map(Value::String).collect())
@@ -88,6 +106,38 @@ impl TemplateForm {
     /// The pages these answers make, or what is wrong with them.
     pub fn check(&self) -> Result<Vec<NewPage>, String> {
         self.template.make_pages(&self.answers())
+    }
+
+    /// What [`TemplateForm::check`] found wrong, with the setting it is about. The template's checker
+    /// gives only a sentence, so each answer is checked by itself to find the one it comes from. Some
+    /// are about no one setting, such as answers that make no pages.
+    pub fn wrong(&self, field: fn(usize) -> FieldId, words: String) -> FormError {
+        let answers = self.answers();
+        let at = self.template.settings.iter().position(|s| {
+            let mut alone = self.template.clone();
+            alone.settings = vec![s.clone()];
+            let mut answer = Settings::new();
+            if let Some(v) = answers.get(&s.key) {
+                answer.insert(s.key.clone(), v.clone());
+            }
+            alone.settings_from(&answer).is_err_and(|e| e == words)
+        });
+        FormError::new(at.map(field), words)
+    }
+
+    /// The one setting answered differently from what a page has stored, if just one is.
+    pub fn only_change(&self, stored: &Settings) -> Option<usize> {
+        let (before, now) = (
+            Self::new(self.template.clone(), Some(stored)).answers(),
+            self.answers(),
+        );
+        let differs = |i: &usize| {
+            let key = &self.template.settings[*i].key;
+            before.get(key) != now.get(key)
+        };
+        let mut changed = (0..self.template.settings.len()).filter(differs);
+        let first = changed.next();
+        first.filter(|_| changed.next().is_none())
     }
 
     /// The options a choice offers now: only those the other answers allow.
@@ -293,8 +343,8 @@ pub struct HelperPageForm {
     pub shape: Option<&'static str>,
     pub custom_kind: Field,
     pub feed: Field,
-    /// What the last check found wrong, in words for the owner.
-    pub error: Option<String>,
+    /// What the last check found wrong.
+    pub error: Option<FormError>,
 }
 
 impl Default for HelperPageForm {
@@ -326,34 +376,44 @@ impl HelperPageForm {
     }
 
     /// The page to add, checked by the hub's own rules, or what is wrong with it.
-    pub fn check(&self) -> Result<NewPage, String> {
+    pub fn check(&self) -> Result<NewPage, FormError> {
+        let title_wrong = |words: String| FormError::new(Some(FieldId::HelperPageTitle), words);
+        let kind_wrong = |words: String| FormError::new(Some(FieldId::HelperPageKind), words);
+        let feed_wrong = |words: String| FormError::new(Some(FieldId::HelperPageFeed), words);
         let typed = self.title.trimmed();
         if typed.is_empty() {
-            return Err("Give the page a title, such as Bus times.".into());
+            return Err(title_wrong("Give the page a title, such as Bus times.".into()));
         }
         if typed.chars().count() > MAX_TITLE_LEN {
-            return Err(format!("The title can be at most {MAX_TITLE_LEN} characters."));
+            return Err(title_wrong(format!(
+                "The title can be at most {MAX_TITLE_LEN} characters."
+            )));
         }
-        let title = clean_title(typed).ok_or("The title needs some printable text.")?;
+        let title =
+            clean_title(typed).ok_or_else(|| title_wrong("The title needs some printable text.".into()))?;
         let kind = self.kind();
         if self.shape.is_none() {
             if kind.is_empty() {
-                return Err("Type the kind of page your helper sends, such as nearby-flights/1.".into());
+                return Err(kind_wrong(
+                    "Type the kind of page your helper sends, such as nearby-flights/1.".into(),
+                ));
             }
             if classify_kind(&kind) == KindClass::Invalid {
-                return Err(format!(
+                return Err(kind_wrong(format!(
                     "A kind of your own is a name, a slash and a version number, such as nearby-flights/1. The \
                      name is lower-case letters, digits and hyphens (with dots between parts if you like), and \
                      the whole kind is at most {MAX_KIND_LEN} characters."
-                ));
+                )));
             }
         }
         let feed = self.feed.trimmed();
         if feed.is_empty() {
-            return Err("Name the feed your helper sends to, such as bus-times.".into());
+            return Err(feed_wrong(
+                "Name the feed your helper sends to, such as bus-times.".into(),
+            ));
         }
         if !valid_feed(feed) {
-            return Err(feed_rule());
+            return Err(feed_wrong(feed_rule()));
         }
         Ok(NewPage {
             title,
@@ -370,18 +430,9 @@ impl HelperPageForm {
 
 // ---- editing typed-in content ---------------------------------------------------------------------------
 
-/// Something wrong with what was typed, as a title and a sentence of detail.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EditProblem {
-    pub title: String,
-    pub detail: String,
-}
-
-fn problem(title: impl Into<String>, detail: impl Into<String>) -> EditProblem {
-    EditProblem {
-        title: title.into(),
-        detail: detail.into(),
-    }
+/// Something wrong with what was typed: what, and then what to do about it.
+fn problem(at: impl Into<Option<FieldId>>, what: impl AsRef<str>, detail: &str) -> FormError {
+    FormError::new(at.into(), format!("{}. {detail}", what.as_ref()))
 }
 
 /// One bar being edited. A usage page's bars are its service's windows, with fixed names.
@@ -446,10 +497,11 @@ impl MeterRow {
         }
     }
 
-    /// The share and reset time typed in, or what is wrong with them.
-    fn read(&self, now: Option<Timestamp>) -> Result<(Option<f64>, Option<Timestamp>), EditProblem> {
+    /// The share and reset time typed in as bar `i`, or what is wrong with them.
+    fn read(&self, i: usize, now: Option<Timestamp>) -> Result<(Option<f64>, Option<Timestamp>), FormError> {
         let percent = parse_percent(self.percent.trimmed()).map_err(|()| {
             problem(
+                FieldId::MeterPercent(i),
                 format!("{} isn't a share from 0 to 100", self.name()),
                 "Enter a number such as 42 or 42.5, or leave it empty if you don't know. An empty box shows as \
                  unknown, never as zero.",
@@ -467,6 +519,7 @@ impl MeterRow {
             Ok(None) => None,
             Ok(Some(secs)) => now.map(|n| n.plus_seconds(secs)),
             Err(()) => return Err(problem(
+                FieldId::MeterResets(i),
                 "Reset times look like 3 h 20 min",
                 "Enter how long until the allowance resets, using d, h and min, such as 2 d 4 h or 45 min. \
                      Leave it empty if you don't know.",
@@ -524,8 +577,6 @@ pub struct ContentEdit {
     /// A big number's stored value and places, with the text it loaded as: kept unless that box is
     /// typed over, so editing the unit or caption never changes them.
     kept_number: Option<(String, f64, Option<u8>)>,
-    /// The boxes' text as first filled; see [`ContentEdit::is_edited`].
-    original: Vec<String>,
 }
 
 impl ContentEdit {
@@ -629,45 +680,70 @@ impl ContentEdit {
             shape,
             note,
             kept_number: None,
-            original: Vec::new(),
         };
         if let (Shape::BigNumber { value, .. }, Some(b)) = (&edit.shape, &big) {
             edit.kept_number = b.value.map(|v| (value.trimmed().to_string(), v, b.decimals));
         }
-        edit.original = edit.texts();
         Some(edit)
     }
 
-    /// Every box's text, in a fixed order, for telling whether anything was typed.
-    pub fn texts(&self) -> Vec<String> {
-        let mut out = vec![self.note.text.clone()];
+    /// The boxes, in a fixed order, by row for the shapes that have rows.
+    fn boxes(&self) -> Vec<Vec<&Field>> {
+        let mut out = vec![vec![&self.note]];
         match &self.shape {
             Shape::UsageMeter { rows, .. } | Shape::Meter { rows } => {
+                out.extend(rows.iter().map(|r| vec![&r.label, &r.percent, &r.resets_in]));
+            }
+            Shape::BigNumber { value, unit, caption } => out.push(vec![value, unit, caption]),
+            Shape::Text { text } => out.push(vec![text]),
+            Shape::List { rows } => out.extend(rows.iter().map(|r| vec![&r.text, &r.detail])),
+        }
+        out
+    }
+
+    fn boxes_mut(&mut self) -> Vec<&mut Field> {
+        let mut out = vec![&mut self.note];
+        match &mut self.shape {
+            Shape::UsageMeter { rows, .. } | Shape::Meter { rows } => {
                 for r in rows {
-                    out.extend([
-                        r.label.text.clone(),
-                        r.percent.text.clone(),
-                        r.resets_in.text.clone(),
-                    ]);
+                    out.extend([&mut r.label, &mut r.percent, &mut r.resets_in]);
                 }
             }
-            Shape::BigNumber { value, unit, caption } => {
-                out.extend([value.text.clone(), unit.text.clone(), caption.text.clone()]);
-            }
-            Shape::Text { text } => out.push(text.text.clone()),
+            Shape::BigNumber { value, unit, caption } => out.extend([value, unit, caption]),
+            Shape::Text { text } => out.push(text),
             Shape::List { rows } => {
                 for r in rows {
-                    out.extend([r.text.text.clone(), r.detail.text.clone()]);
+                    out.extend([&mut r.text, &mut r.detail]);
                 }
             }
         }
         out
     }
 
-    /// Whether anything was changed since the editor was filled. If not, the page's content is left
-    /// as it is, never rebuilt from the text shown (which may be rounded).
-    pub fn is_edited(&self) -> bool {
-        self.texts() != self.original
+    /// What every box says, for telling whether anything was changed. The spaces round it don't count,
+    /// nor do added rows with nothing in them, as neither is sent.
+    pub fn texts(&self) -> Vec<String> {
+        let rows = matches!(self.shape, Shape::Meter { .. } | Shape::List { .. });
+        self.boxes()
+            .into_iter()
+            .enumerate()
+            .filter(|(i, row)| *i == 0 || !rows || row.iter().any(|f| !f.trimmed().is_empty()))
+            .flat_map(|(_, row)| row.into_iter().map(|f| f.trimmed().to_string()))
+            .collect()
+    }
+
+    /// Becomes `new`. A box that already says the same keeps its caret, so typing in it isn't disturbed.
+    pub fn take(&mut self, mut new: ContentEdit) {
+        let old = self.boxes_mut();
+        let mut boxes = new.boxes_mut();
+        if old.len() == boxes.len() {
+            for (old, new) in old.into_iter().zip(&mut boxes) {
+                if old.trimmed() == new.trimmed() {
+                    std::mem::swap(old, *new);
+                }
+            }
+        }
+        *self = new;
     }
 
     /// Whether nothing at all has been entered. A page with no content yet and a blank editor keeps
@@ -750,7 +826,7 @@ impl ContentEdit {
     }
 
     /// The content to send, checked, or what is wrong with it. `now` is the hub's clock.
-    pub fn build(&self, now: Option<Timestamp>) -> Result<PageContentInput, EditProblem> {
+    pub fn build(&self, now: Option<Timestamp>) -> Result<PageContentInput, FormError> {
         let note = match self.note.trimmed() {
             "" => None,
             n => clean_note(n),
@@ -758,8 +834,8 @@ impl ContentEdit {
         let data = match &self.shape {
             Shape::UsageMeter { service, rows } => {
                 let mut metrics = Vec::new();
-                for row in rows {
-                    let (used_percent, resets_at) = row.read(now)?;
+                for (i, row) in rows.iter().enumerate() {
+                    let (used_percent, resets_at) = row.read(i, now)?;
                     metrics.push(ManualMetric {
                         window: row.window.expect("a usage bar is a window"),
                         used_percent,
@@ -768,15 +844,21 @@ impl ContentEdit {
                 }
                 return ManualFigures { metrics, note }
                     .to_content(*service)
-                    .map_err(|e| problem("Those figures can't be saved", e));
+                    .map_err(|e| problem(None, "Those figures can't be saved", &e));
             }
             Shape::Meter { rows } => meter_data(rows, now)?,
             Shape::BigNumber { value, unit, caption } => {
                 big_number_data(value, unit, caption, self.kept_number.as_ref())?
             }
             Shape::Text { text } => {
-                let t = checked_text(text.trimmed(), MAX_TEXT_LEN, "The text")?
-                    .ok_or_else(|| problem("Type some text", "A text page needs something to say."))?;
+                let t = checked_text(FieldId::TextBody, text.trimmed(), MAX_TEXT_LEN, "The text")?
+                    .ok_or_else(|| {
+                        problem(
+                            FieldId::TextBody,
+                            "Type some text",
+                            "A text page needs something to say.",
+                        )
+                    })?;
                 serde_json::to_value(TextBlock { text: t }).expect("serialises")
             }
             Shape::List { rows } => list_data(rows)?,
@@ -789,30 +871,34 @@ impl ContentEdit {
 }
 
 /// Plain text that must fit: tidied, but never cut. `None` when nothing is left.
-fn checked_text(s: &str, max: usize, what: &str) -> Result<Option<String>, EditProblem> {
+fn checked_text(at: FieldId, s: &str, max: usize, what: &str) -> Result<Option<String>, FormError> {
     // Tidied with room for the whole text (NFC can at most triple it), so a text that is too long is
     // refused, never silently shortened.
     let room = s.chars().count().saturating_mul(3).saturating_add(1);
     match sanitise_text(s, room) {
         None => Ok(None),
         Some(t) if t.chars().count() > max => Err(problem(
+            at,
             format!("{what} is too long"),
-            format!("It can be at most {max} characters."),
+            &format!("It can be at most {max} characters."),
         )),
         Some(t) => Ok(Some(t)),
     }
 }
 
-fn meter_data(rows: &[MeterRow], now: Option<Timestamp>) -> Result<Value, EditProblem> {
+fn meter_data(rows: &[MeterRow], now: Option<Timestamp>) -> Result<Value, FormError> {
     let mut items: Vec<MeterItem> = Vec::new();
-    for row in rows.iter().filter(|r| !r.is_blank()) {
-        let label = checked_text(row.label.trimmed(), MAX_LABEL_LEN, "A bar's name")?.ok_or_else(|| {
-            problem(
-                "Give each bar a name",
-                "A bar with a share or a reset time needs a name.",
-            )
-        })?;
-        let (percent, resets_at) = row.read(now)?;
+    for (i, row) in rows.iter().enumerate().filter(|(_, r)| !r.is_blank()) {
+        let name = FieldId::MeterLabel(i);
+        let label =
+            checked_text(name, row.label.trimmed(), MAX_LABEL_LEN, "A bar's name")?.ok_or_else(|| {
+                problem(
+                    name,
+                    "Give each bar a name",
+                    "A bar with a share or a reset time needs a name.",
+                )
+            })?;
+        let (percent, resets_at) = row.read(i, now)?;
         let id = if row.id.is_empty() {
             fresh_id(&label, &items)
         } else {
@@ -822,6 +908,7 @@ fn meter_data(rows: &[MeterRow], now: Option<Timestamp>) -> Result<Value, EditPr
     }
     if items.is_empty() {
         return Err(problem(
+            FieldId::MeterLabel(0),
             "Add at least one bar",
             "A meter needs a bar with a name.",
         ));
@@ -860,7 +947,7 @@ fn big_number_data(
     unit: &Field,
     caption: &Field,
     kept: Option<&(String, f64, Option<u8>)>,
-) -> Result<Value, EditProblem> {
+) -> Result<Value, FormError> {
     let typed = value.trimmed();
     let (number, decimals) = if typed.is_empty() {
         (None, None)
@@ -869,6 +956,7 @@ fn big_number_data(
     } else {
         if typed.contains(['e', 'E']) {
             return Err(problem(
+                FieldId::BigValue,
                 "Write the number out in full",
                 "Enter it with digits only, such as 1500 or 0.25, without an e.",
             ));
@@ -879,6 +967,7 @@ fn big_number_data(
             .filter(|n| n.is_finite() && n.abs() <= MAX_BIG_NUMBER_ABS)
             .ok_or_else(|| {
                 problem(
+                    FieldId::BigValue,
                     "The value isn't a number",
                     "Enter a number such as 21 or 21.5, or leave it empty if you don't know. An empty box shows as a \
                      dash, never as zero.",
@@ -888,8 +977,13 @@ fn big_number_data(
         let places = typed.split_once('.').map_or(0, |(_, frac)| frac.len());
         (Some(n), Some(places.min(3) as u8))
     };
-    let unit = checked_text(unit.trimmed(), MAX_UNIT_LEN, "The unit")?;
-    let caption = checked_text(caption.trimmed(), MAX_CAPTION_LEN, "The caption")?;
+    let unit = checked_text(FieldId::BigUnit, unit.trimmed(), MAX_UNIT_LEN, "The unit")?;
+    let caption = checked_text(
+        FieldId::BigCaption,
+        caption.trimmed(),
+        MAX_CAPTION_LEN,
+        "The caption",
+    )?;
     Ok(serde_json::to_value(BigNumber {
         value: number,
         decimals,
@@ -913,15 +1007,26 @@ fn number_as_written(v: f64, decimals: Option<u8>) -> String {
     s
 }
 
-fn list_data(rows: &[ListRow]) -> Result<Value, EditProblem> {
+fn list_data(rows: &[ListRow]) -> Result<Value, FormError> {
     let mut items = Vec::new();
-    for row in rows {
-        let text = checked_text(row.text.trimmed(), MAX_LIST_TEXT_LEN, "A list item")?;
-        let detail = checked_text(row.detail.trimmed(), MAX_LIST_TEXT_LEN, "A list item's detail")?;
+    for (i, row) in rows.iter().enumerate() {
+        let text = checked_text(
+            FieldId::ListText(i),
+            row.text.trimmed(),
+            MAX_LIST_TEXT_LEN,
+            "A list item",
+        )?;
+        let detail = checked_text(
+            FieldId::ListDetail(i),
+            row.detail.trimmed(),
+            MAX_LIST_TEXT_LEN,
+            "A list item's detail",
+        )?;
         match (text, detail) {
             (None, None) => {}
             (None, Some(_)) => {
                 return Err(problem(
+                    FieldId::ListText(i),
                     "Give each detail an item",
                     "A detail goes with an item's text.",
                 ))
@@ -1002,11 +1107,50 @@ mod tests {
         let mut f = form("short-text/1");
         let title = setting_index(&f, "title");
         f.text_mut(title).unwrap().set(&"x".repeat(60));
-        let msg = f.check().unwrap_err();
-        assert!(msg.contains("at most 48 characters"), "{msg}");
-        f.error = Some(msg);
+        let wrong = f.wrong(FieldId::add_setting, f.check().unwrap_err());
+        assert!(wrong.words.contains("at most 48 characters"), "{}", wrong.words);
+        assert_eq!(wrong.at, Some(FieldId::add_setting(title)), "said at its own box");
+        f.error = Some(wrong);
         f.set_yes_no(title, true); // not a yes/no setting: nothing to do, but it counts as a change
         assert!(f.error.is_none());
+    }
+
+    #[test]
+    fn a_mistake_is_said_at_the_setting_it_is_about() {
+        // Every text and number setting of every template, one at a time, with too much in it.
+        for t in hub_templates::built_in() {
+            for i in 0..t.settings.len() {
+                let mut f = TemplateForm::new(t.clone(), None);
+                let Some(field) = f.text_mut(i) else { continue };
+                field.set(&"9".repeat(400));
+                let Err(words) = f.check() else { continue };
+                assert_eq!(
+                    f.wrong(FieldId::add_setting, words).at,
+                    Some(FieldId::add_setting(i))
+                );
+            }
+        }
+        let f = form("short-text/1");
+        assert_eq!(
+            f.wrong(FieldId::add_setting, "These settings make no pages.".into())
+                .at,
+            None
+        );
+    }
+
+    #[test]
+    fn spaces_and_empty_rows_arent_changes_and_a_box_that_says_the_same_keeps_its_caret() {
+        let stored = json!({"items":[{"text":"Bins","detail":"Tue"}]});
+        let mut l = ContentEdit::for_page(&page("list", None, Some(stored.clone())), None).unwrap();
+        let before = l.texts();
+        l.add_row();
+        l.list_rows_mut().unwrap()[0].text.set("Bins ");
+        assert_eq!(l.texts(), before);
+        l.remove_row(1);
+        l.list_rows_mut().unwrap()[0].text.caret = 2;
+        l.take(ContentEdit::for_page(&page("list", None, Some(stored)), None).unwrap());
+        let first = &l.list_rows_mut().unwrap()[0];
+        assert_eq!((first.text.text.as_str(), first.text.caret), ("Bins ", 2));
     }
 
     #[test]
@@ -1042,7 +1186,7 @@ mod tests {
         assert_eq!(rows[1].percent.text, "", "weekly was never entered");
         rows[1].percent.set("abc");
         let err = e.build(now).unwrap_err();
-        assert!(err.title.contains("0 to 100"), "{}", err.title);
+        assert!(err.words.contains("0 to 100"), "{}", err.words);
         let Shape::UsageMeter { rows, .. } = &mut e.shape else {
             panic!()
         };
@@ -1061,7 +1205,7 @@ mod tests {
         let p = page("meter", None, None);
         let mut e = ContentEdit::for_page(&p, None).unwrap();
         assert!(e.is_blank());
-        assert_eq!(e.build(None).unwrap_err().title, "Add at least one bar");
+        assert_eq!(e.build(None).unwrap_err().at, Some(FieldId::MeterLabel(0)));
         e.add_row();
         let Shape::Meter { rows } = &mut e.shape else {
             panic!()
@@ -1070,7 +1214,8 @@ mod tests {
         rows[0].percent.set("80");
         rows[1].label.set("Water tank");
         rows[1].percent.set("101");
-        assert!(e.build(None).unwrap_err().title.contains("0 to 100"));
+        let err = e.build(None).unwrap_err();
+        assert!(err.words.contains("0 to 100") && err.at == Some(FieldId::MeterPercent(1)));
         let Shape::Meter { rows } = &mut e.shape else {
             panic!()
         };
@@ -1112,7 +1257,7 @@ mod tests {
         };
         value.set("");
         unit.set("far too long a unit");
-        assert!(e.build(None).unwrap_err().title.contains("unit"));
+        assert!(e.build(None).unwrap_err().words.contains("unit"));
         let Shape::BigNumber { value, unit, .. } = &mut e.shape else {
             panic!()
         };
@@ -1135,9 +1280,8 @@ mod tests {
             };
             (value.text.clone(), e)
         };
-        let (text, e) = load(json!({"value": 1234.56789, "decimals": 2}));
+        let (text, _) = load(json!({"value": 1234.56789, "decimals": 2}));
         assert_eq!(text, "1234.56789");
-        assert!(!e.is_edited());
         let (text, e) = load(json!({"value": 30.0, "decimals": 1}));
         assert_eq!(text, "30.0");
         assert_eq!(e.build(None).unwrap().data.unwrap()["decimals"], 1);
@@ -1205,7 +1349,7 @@ mod tests {
         let mut e = ContentEdit::for_page(&page("big_number", None, None), None).unwrap();
         e.big_number_mut().unwrap().0.set("1.5e3");
         let err = e.build(None).unwrap_err();
-        assert!(err.title.contains("in full"), "{}", err.title);
+        assert!(err.words.contains("in full"), "{}", err.words);
         e.big_number_mut().unwrap().0.set("1500");
         assert_eq!(e.build(None).unwrap().data.unwrap()["decimals"], 0);
     }
@@ -1214,10 +1358,12 @@ mod tests {
     fn text_that_grows_when_tidied_is_refused_not_cut() {
         // U+0958 becomes two characters in NFC, so this is over the limit once tidied.
         let long: String = "\u{0958}".repeat(MAX_UNIT_LEN);
-        let err = checked_text(&long, MAX_UNIT_LEN, "The unit").unwrap_err();
-        assert!(err.title.contains("too long"), "{}", err.title);
+        let err = checked_text(FieldId::BigUnit, &long, MAX_UNIT_LEN, "The unit").unwrap_err();
+        assert!(err.words.contains("too long"), "{}", err.words);
         assert_eq!(
-            checked_text("kW", MAX_UNIT_LEN, "The unit").unwrap().as_deref(),
+            checked_text(FieldId::BigUnit, "kW", MAX_UNIT_LEN, "The unit")
+                .unwrap()
+                .as_deref(),
             Some("kW")
         );
     }
@@ -1247,12 +1393,12 @@ mod tests {
     #[test]
     fn text_and_list_are_tidied_but_never_cut() {
         let mut e = ContentEdit::for_page(&page("text", None, None), None).unwrap();
-        assert_eq!(e.build(None).unwrap_err().title, "Type some text");
+        assert_eq!(e.build(None).unwrap_err().at, Some(FieldId::TextBody));
         let Shape::Text { text } = &mut e.shape else {
             panic!()
         };
         text.set(&"a".repeat(MAX_TEXT_LEN + 1));
-        assert!(e.build(None).unwrap_err().title.contains("too long"));
+        assert!(e.build(None).unwrap_err().words.contains("too long"));
         let Shape::Text { text } = &mut e.shape else {
             panic!()
         };

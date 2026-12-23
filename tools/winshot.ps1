@@ -5,6 +5,7 @@
 #   winshot.ps1 launch <exe> [args...]      -> prints the process id and window handle
 #   winshot.ps1 shot   <hwnd> <out.png>
 #   winshot.ps1 click  <hwnd> <x> <y>       (client pixels, as in the picture)
+#   winshot.ps1 drag   <hwnd> <x1> <y1> <x2> <y2>
 #   winshot.ps1 wheel  <hwnd> <x> <y> <notches>   (negative scrolls down)
 #   winshot.ps1 type   <hwnd> <text>        (never reaches this app's text fields: use key)
 #   winshot.ps1 key    <hwnd> <virtual-key number>        (88 types an x, 8 is Backspace)
@@ -102,6 +103,14 @@ public static class WinShot {
         PostMessage(h, 0x0202, IntPtr.Zero, At(x, y));
     }
 
+    public static void Drag(IntPtr h, int x1, int y1, int x2, int y2) {
+        PostMessage(h, 0x0200, IntPtr.Zero, At(x1, y1));
+        PostMessage(h, 0x0201, new IntPtr(1), At(x1, y1));
+        PostMessage(h, 0x0200, new IntPtr(1), At((x1 + x2) / 2, (y1 + y2) / 2));
+        PostMessage(h, 0x0200, new IntPtr(1), At(x2, y2));
+        PostMessage(h, 0x0202, IntPtr.Zero, At(x2, y2));
+    }
+
     public static void Wheel(IntPtr h, int x, int y, int notches) {
         POINT p = new POINT { X = x, Y = y }; ClientToScreen(h, ref p);
         PostMessage(h, 0x0200, IntPtr.Zero, At(x, y));
@@ -141,6 +150,7 @@ switch ($Action) {
     }
     'shot' { [WinShot]::Shot((Handle $Rest[0]), $Rest[1]); "saved $($Rest[1]) $([WinShot]::Info((Handle $Rest[0])))" }
     'click' { [WinShot]::Click((Handle $Rest[0]), [int]$Rest[1], [int]$Rest[2]) }
+    'drag' { [WinShot]::Drag((Handle $Rest[0]), [int]$Rest[1], [int]$Rest[2], [int]$Rest[3], [int]$Rest[4]) }
     'wheel' { [WinShot]::Wheel((Handle $Rest[0]), [int]$Rest[1], [int]$Rest[2], [int]$Rest[3]) }
     'type' { [WinShot]::Type((Handle $Rest[0]), $Rest[1]) }
     'key' { [WinShot]::Key((Handle $Rest[0]), [int]$Rest[1]) }

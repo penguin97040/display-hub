@@ -162,6 +162,14 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             ),
             Next::None,
         ),
+        ClientError::NameNotFound { host, .. } if doing != Doing::Pairing => Guidance::problem(
+            "Can't reach the hub",
+            format!(
+                "This computer couldn't find {host}. Check the Raspberry Pi is switched on and on the same network \
+                 as this computer. Your displays keep showing their last pages."
+            ),
+            Next::Retry,
+        ),
         ClientError::NameNotFound { host, detail } => Guidance::problem(
             "This PC can't find the hub's name",
             format!(
@@ -172,7 +180,10 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             ),
             Next::Retry,
         ),
-        ClientError::Timeout if host_of(address).to_ascii_lowercase().ends_with(".local") => Guidance::problem(
+        ClientError::Timeout
+            if doing == Doing::Pairing && host_of(address).to_ascii_lowercase().ends_with(".local") =>
+        {
+            Guidance::problem(
             "Can't reach the hub",
             format!(
                 "Nothing answered at {address}. Check the Raspberry Pi is switched on and on the same network as this \
@@ -181,7 +192,8 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
                  Pi's address>. Running hostname -I on the Pi shows its address."
             ),
             Next::Retry,
-        ),
+        )
+        }
         ClientError::Unreachable(_) | ClientError::Timeout => Guidance::problem(
             "Can't reach the hub",
             format!(

@@ -240,7 +240,8 @@ impl Manager {
             );
         }
         if !naming {
-            buttons.push(self.details_button(&id, open, window, cx));
+            let details = Self::details_button(&id, open).flush_end();
+            buttons.push(details.draw(self, window, cx).into_any_element());
         }
         let row = list_row(first, title, lines, buttons);
         if !naming {
@@ -279,13 +280,7 @@ impl Manager {
     }
 
     /// Shows or hides the details of a key: `id` is the key's.
-    pub(super) fn details_button(
-        &mut self,
-        id: &str,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn details_button(id: &str, open: bool) -> Button<Self> {
         let key = id.to_string();
         let label = if open {
             "Hide key details"
@@ -295,8 +290,6 @@ impl Manager {
         Button::quiet(format!("key-details-{id}"), label)
             .small()
             .on_click(move |this: &mut Self, _, _| this.key_details = (!open).then(|| key.clone()))
-            .draw(self, window, cx)
-            .into_any_element()
     }
 
     fn publishers_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {

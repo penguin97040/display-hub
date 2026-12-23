@@ -22,7 +22,8 @@ enum Entry<V: View> {
     Item {
         label: SharedString,
         danger: bool,
-        action: Action<V>,
+        /// `None` while it is off.
+        action: Option<Action<V>>,
     },
     Rule,
 }
@@ -32,7 +33,8 @@ pub(super) struct Open<V: View> {
     id: SharedString,
     /// The chosen item, by keyboard or pointer.
     at: Option<usize>,
-    actions: Vec<Action<V>>,
+    /// What each item does, or `None` for one that is off.
+    actions: Vec<Option<Action<V>>>,
     panel: FocusHandle,
     /// What had focus before.
     pub(super) back: Option<FocusHandle>,
@@ -83,7 +85,7 @@ impl<V: View> Menu<V> {
         self.entries.push(Entry::Item {
             label: label.into(),
             danger,
-            action: Rc::new(on),
+            action: Some(Rc::new(on)),
         });
         self
     }
@@ -104,6 +106,14 @@ impl<V: View> Menu<V> {
         on: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
         self.entry(label, true, on)
+    }
+
+    /// Turns the item just added off, for while it could do nothing.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        if let Some(Entry::Item { action, .. }) = self.entries.last_mut().filter(|_| !enabled) {
+            *action = None;
+        }
+        self
     }
 
     /// A line between items.
@@ -233,8 +243,18 @@ impl<V: View> Menu<V> {
                 Entry::Rule => {
                     list = list.child(div().h(px(1.0)).my(px(RULE_SPACE)).bg(c(LINE_RAISED)));
                 }
-                Entry::Item { label, danger, .. } => {
-                    list = list.child(item(index, label, danger, at == Some(index), cx));
+                Entry::Item {
+                    label,
+                    danger,
+                    action,
+                } => {
+                    let ink = match (action.is_some(), danger) {
+                        (false, _) => TEXT_FAINT,
+                        (true, true) => BAD_TEXT,
+                        (true, false) => TEXT_BODY,
+                    };
+                    let chosen = at == Some(index);
+                    list = list.child(item(index, label, ink, action.is_some(), chosen, cx));
                     index += 1;
                 }
             }
@@ -246,7 +266,8 @@ impl<V: View> Menu<V> {
 fn item<V: View>(
     index: usize,
     label: SharedString,
-    danger: bool,
+    ink: u32,
+    enabled: bool,
     chosen: bool,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
@@ -261,10 +282,17 @@ fn item<V: View>(
         .h(px(SIZE_CONTROL))
         .px(px(10.0))
         .rounded(px(RADIUS_CONTROL))
-        .bg(if chosen { c(SURFACE_RAISED_HOVER) } else { none })
-        .text_color(c(if danger { BAD_TEXT } else { TEXT_BODY }))
+        .bg(if chosen && enabled {
+            c(SURFACE_RAISED_HOVER)
+        } else {
+            none
+        })
+        .text_color(c(ink))
         .whitespace_nowrap()
-        .cursor_pointer()
+        .when(enabled, |d| d.cursor_pointer())
+        .when(!enabled, |d| {
+            d.a11y_synthetic_children(|b| b.parent_node().set_disabled())
+        })
         .on_hover(cx.listener(move |view, over: &bool, _, cx| {
             if let Some(open) = &mut view.kit().menu {
                 if *over {
@@ -307,7 +335,10 @@ fn choose<V: View>(view: &mut V, index: usize, window: &mut Window, cx: &mut Con
         .kit()
         .menu
         .as_ref()
-        .and_then(|open| open.actions.get(index).cloned());
+        .and_then(|open| open.actions.get(index).cloned().flatten());
+    if action.is_none() {
+        return;
+    }
     // Closed first, so a dialog the action opens gives focus back to the "…" button.
     close(view, window, cx);
     if let Some(action) = action {
@@ -325,29 +356,29 @@ pub(super) fn sweep<V: View>(view: &mut V, window: &mut Window, cx: &mut Context
     }
 }
 
-/// The item an arrow key moves to, going round at the ends.
-fn step(at: Option<usize>, items: usize, down: bool) -> Option<usize> {
-    if items == 0 {
-        return None;
-    }
-    Some(match (at, down) {
-        (None, true) => 0,
-        (None, false) => items - 1,
-        (Some(i), true) => (i + 1) % items,
-        (Some(i), false) => (i + items - 1) % items,
-    })
+/// The item an arrow key moves to, going round at the ends and past items that are off.
+fn step(at: Option<usize>, on: &[bool], down: bool) -> Option<usize> {
+    let items = on.len();
+    let from = match (at, down) {
+        (Some(i), _) => i,
+        (None, true) => items.checked_sub(1)?,
+        (None, false) => 0,
+    };
+    (1..=items)
+        .map(|n| (from + if down { n } else { items - n }) % items)
+        .find(|i| on[*i])
 }
 
 pub(super) fn key_down<V: View>(view: &mut V, key: &str, window: &mut Window, cx: &mut Context<V>) {
     let Some(open) = &mut view.kit().menu else {
         return;
     };
-    let items = open.actions.len();
+    let on: Vec<bool> = open.actions.iter().map(Option::is_some).collect();
     match key {
-        "down" => open.at = step(open.at, items, true),
-        "up" => open.at = step(open.at, items, false),
-        "home" => open.at = step(None, items, true),
-        "end" => open.at = step(None, items, false),
+        "down" => open.at = step(open.at, &on, true),
+        "up" => open.at = step(open.at, &on, false),
+        "home" => open.at = step(None, &on, true),
+        "end" => open.at = step(None, &on, false),
         "enter" | "space" => {
             if let Some(i) = open.at {
                 choose(view, i, window, cx);
@@ -372,10 +403,20 @@ mod tests {
 
     #[test]
     fn arrows_go_round_the_menu() {
-        assert_eq!(step(None, 3, true), Some(0));
-        assert_eq!(step(None, 3, false), Some(2));
-        assert_eq!(step(Some(2), 3, true), Some(0));
-        assert_eq!(step(Some(0), 3, false), Some(2));
-        assert_eq!(step(None, 0, true), None);
+        let on = [true; 3];
+        assert_eq!(step(None, &on, true), Some(0));
+        assert_eq!(step(None, &on, false), Some(2));
+        assert_eq!(step(Some(2), &on, true), Some(0));
+        assert_eq!(step(Some(0), &on, false), Some(2));
+        assert_eq!(step(None, &[], true), None);
+    }
+
+    #[test]
+    fn arrows_pass_over_items_that_are_off() {
+        let on = [false, false, true, true];
+        assert_eq!(step(None, &on, true), Some(2));
+        assert_eq!(step(Some(3), &on, true), Some(2));
+        assert_eq!(step(Some(2), &on, false), Some(3));
+        assert_eq!(step(None, &[false, false], true), None);
     }
 }

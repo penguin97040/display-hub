@@ -10,6 +10,9 @@ use super::text::sized;
 use super::tokens::*;
 use super::{Action, Control, View};
 
+/// Beside a quiet button's words, inside its border.
+const QUIET_PAD: f32 = 8.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Main,
@@ -33,6 +36,8 @@ pub struct Button<V: View> {
     kind: Kind,
     icon: Option<Icon>,
     small: bool,
+    flush: bool,
+    flush_end: bool,
     enabled: bool,
     on_click: Option<Action<V>>,
 }
@@ -46,6 +51,8 @@ impl<V: View> Button<V> {
             kind,
             icon: None,
             small: false,
+            flush: false,
+            flush_end: false,
             enabled: true,
             on_click: None,
         }
@@ -101,6 +108,18 @@ impl<V: View> Button<V> {
         self
     }
 
+    /// Moves a quiet button left, so its words start where the text above it does.
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
+        self
+    }
+
+    /// The same at the right-hand edge.
+    pub fn flush_end(mut self) -> Self {
+        self.flush_end = true;
+        self
+    }
+
     /// What a screen reader says instead of the label, where a list has the same button on each row.
     pub fn spoken(mut self, words: impl Into<SharedString>) -> Self {
         self.spoken = Some(words.into());
@@ -128,7 +147,7 @@ impl<V: View> Button<V> {
             (_, false) => SIZE_CONTROL,
         };
         let pad = match (self.kind, self.small) {
-            (Kind::Quiet, _) => 8.0,
+            (Kind::Quiet, _) => QUIET_PAD,
             (Kind::Link, _) => 0.0,
             (_, true) => 10.0,
             (_, false) => 12.0,
@@ -144,6 +163,8 @@ impl<V: View> Button<V> {
             .gap(px(8.0))
             .h(px(height))
             .map(|d| if words { d.px(px(pad)) } else { d.w(px(height)) })
+            .when(self.flush, |d| d.ml(px(-QUIET_PAD - 1.0)))
+            .when(self.flush_end, |d| d.mr(px(-QUIET_PAD - 1.0)))
             .border_1()
             .border_color(border)
             .bg(bg)

@@ -170,7 +170,9 @@ pub struct Showing {
 }
 
 /// Drawings from the design that no firmware makes yet. Firmware 0.1.1 shows
-/// [`Status::updating`] during an update, and a "can't show this" card for any custom kind.
+/// [`Status::updating`] during an update, and a "can't show this" card for any custom kind. Shown in
+/// the gallery only, until the Custom layout page and that firmware are made.
+#[cfg_attr(not(feature = "dev-gallery"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Planned {
     /// The sample custom layout.
@@ -192,6 +194,7 @@ pub enum Screen {
     Page(Showing),
     /// A display that has been given no pages.
     NoPages(Option<Status>),
+    #[cfg_attr(not(feature = "dev-gallery"), allow(dead_code))]
     Planned(Planned),
 }
 

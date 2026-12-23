@@ -9,8 +9,13 @@
 //! here may build a `worker::Ctx`, read or save settings, or touch the credential store, a serial
 //! port or the network: a scene is only a view and the values it was given.
 //!
-//! To add a screen, write a function that makes its view from made-up state and name it in
-//! [`SCENES`]. `tools/winshot.ps1` takes the pictures.
+//! The app's own screens are drawn by the app's own view, fed a `Model` that made-up events have
+//! brought to the state to look at: `displays`, `pages`, `hub`, `settings` and `setup`. `sheet` has
+//! every part of the kit and every kind of page side by side, and `sample` the made-up pages they
+//! all share and a dialog to try the keyboard in.
+//!
+//! To add a scene, write a function that makes its view and name it in [`SCENES`].
+//! `tools/winshot.ps1` takes the pictures.
 
 mod displays;
 mod hub;
@@ -21,8 +26,8 @@ mod setup;
 mod sheet;
 
 use gpui::{
-    div, prelude::*, px, size, AnyView, App, Bounds, Context, SharedString, TitlebarOptions, Window,
-    WindowBounds, WindowOptions,
+    div, prelude::*, px, size, AnyView, App, Bounds, Context, Pixels, SharedString, Size, TitlebarOptions,
+    Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
 
@@ -140,7 +145,13 @@ const SCENES: &[(&str, Scene)] = &[
     ("pages-form-error", pages::form_error),
     ("pages-saving", pages::saving),
     ("pages-not-saved", pages::not_saved),
+    ("pages-elsewhere", pages::elsewhere),
+    ("pages-kept-aside", pages::aside),
+    ("pages-gone", pages::gone),
+    ("pages-kind-change", pages::kind_change),
+    ("pages-discard", pages::discard),
     ("pages-menu", pages::menu),
+    ("pages-menu-busy", pages::menu_busy),
     ("pages-remove", pages::remove),
     ("pages-new", pages::new),
     ("pages-new-form", pages::new_form),
@@ -151,36 +162,10 @@ const SCENES: &[(&str, Scene)] = &[
     ("pages-new-failed", pages::new_failed),
     ("pages-new-setup", pages::new_setup),
     ("pages-new-feed", pages::new_feed),
-    // A step of the Add a display drawn in the mock-up, until the real one is built.
-    ("add-display-dialog", |_, cx| {
-        sample::view(
-            sample::State {
-                ask: sample::Ask::Add,
-                busy: false,
-            },
-            cx,
-        )
-    }),
     // For trying the keyboard: Send turns itself off, and "…" is a menu in a dialog.
-    ("dialog-work", |_, cx| {
-        sample::view(
-            sample::State {
-                ask: sample::Ask::Work,
-                busy: false,
-            },
-            cx,
-        )
-    }),
+    ("dialog-work", |_, cx| sample::view(false, cx)),
     // The same with Send off from the start, though focus is meant to start on it.
-    ("dialog-working", |_, cx| {
-        sample::view(
-            sample::State {
-                ask: sample::Ask::Work,
-                busy: true,
-            },
-            cx,
-        )
-    }),
+    ("dialog-working", |_, cx| sample::view(true, cx)),
 ];
 
 /// What to draw, from the command line.
@@ -237,6 +222,24 @@ fn find(name: &str) -> Result<Scene, String> {
 /// The window holds the scene, whatever kind of view it is.
 struct Frame(AnyView);
 
+impl Frame {
+    /// Asks `winshot.ps1` to park the window, once it is laid out at the size asked for. Moving and
+    /// showing it while it is still opening can leave it laid out at the size it was made with, so
+    /// that a picture shows only part of it.
+    fn park_when_sized(name: String, wanted: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = move |window: &mut Window| {
+            let now = window.viewport_size();
+            let off = |a: Pixels, b: Pixels| f32::from(a - b).abs();
+            if off(now.width, wanted.width) < 1.0 && off(now.height, wanted.height) < 1.0 {
+                window.set_window_title(&format!("Gallery {name} (parked)"));
+            }
+        };
+        ask(window);
+        cx.observe_window_bounds(window, move |_, window, _| ask(window))
+            .detach();
+    }
+}
+
 impl Render for Frame {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(self.0.clone())
@@ -252,12 +255,7 @@ pub fn run(request: Request) -> Result<(), String> {
             assets::set_up_text(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let (w, h) = request.size;
-            // winshot.ps1 looks for this ending: it never moves a window that isn't waiting for it.
-            let title: SharedString = if request.parked {
-                format!("Gallery {} (parked)", request.name).into()
-            } else {
-                format!("Gallery {}", request.name).into()
-            };
+            let title: SharedString = format!("Gallery {}", request.name).into();
             let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -275,7 +273,12 @@ pub fn run(request: Request) -> Result<(), String> {
                     window.resize(size(px(w), px(h)));
                 }
                 let view = scene(window, cx);
-                cx.new(|_| Frame(view))
+                cx.new(|cx| {
+                    if request.parked {
+                        Frame::park_when_sized(request.name, size(px(w), px(h)), window, cx);
+                    }
+                    Frame(view)
+                })
             });
             if let Err(e) = opened {
                 eprintln!("hub-manager: couldn't open a window: {e}");

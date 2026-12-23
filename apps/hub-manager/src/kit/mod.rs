@@ -51,13 +51,17 @@ pub use card::{
     band, card, card_body, card_head, fact, fact_mono, fact_under, foot, heading, list_row, AddTile, Tile,
 };
 pub use choice::{Segmented, Tick};
-pub use command::{command_box, command_pieces, copy_box};
+pub use command::{command_box, copy_box};
 pub use dialog::{Dialog, Width};
 pub use field::{field_key, TextField};
-pub use menu::{open as open_menu, Menu};
+#[cfg(feature = "dev-gallery")]
+pub use menu::open as open_menu;
+pub use menu::Menu;
 pub use nav::{screen_head, Tab, TopBar};
 pub use scroll::scroll_area;
-pub use status::{dot, pill, progress, step_rail, step_strip, Notice, Tone};
+pub use status::{dot, pill, step_strip, Notice, Tone};
+#[cfg(feature = "dev-gallery")]
+pub use status::{progress, step_rail};
 
 use crate::field::Field;
 use tokens::*;
@@ -146,11 +150,15 @@ pub struct Kit<V: View> {
     field_bounds: field::Drawn<V::Field>,
     /// The field a pressed mouse button is selecting in, until the button is released.
     dragging: Option<V::Field>,
+    /// The scroll bar being dragged.
+    thumb: Option<scroll::Drag>,
     /// The control that lost focus only because it was turned off, to have it again if it is turned
     /// on before focus goes anywhere else.
     waiting: Option<FocusHandle>,
     /// A control to give focus to once it is drawn. See [`Kit::focus_on`].
     wanted: Option<SharedString>,
+    /// Something to scroll into view when it is next drawn. See [`Kit::show`].
+    showing: Option<SharedString>,
     scrolls: HashMap<SharedString, ScrollHandle>,
     /// Focus has just moved by keyboard, so whatever has it may need scrolling into view.
     tabbed: bool,
@@ -186,6 +194,8 @@ impl<V: View> Kit<V> {
             dragging: None,
             waiting: None,
             wanted: None,
+            showing: None,
+            thumb: None,
             scrolls: HashMap::new(),
             tabbed: false,
             reached: Rc::default(),
@@ -208,10 +218,6 @@ impl<V: View> Kit<V> {
         self.pinned.get(id) == Some(&state)
     }
 
-    pub fn dialog_open(&self) -> bool {
-        self.dialog.is_some()
-    }
-
     /// Scrolls every area back to its top, for a change of section.
     pub fn reset_scroll(&mut self) {
         self.scrolls.clear();
@@ -221,6 +227,12 @@ impl<V: View> Kit<V> {
     /// click makes appear.
     pub fn focus_on(&mut self, id: impl Into<SharedString>) {
         self.wanted = Some(id.into());
+    }
+
+    /// Scrolls a field into view once the next frame has drawn it, with what is under it: for a problem
+    /// with it that has just been found. Its name is [`field_key`]'s.
+    pub fn show(&mut self, field: impl Into<SharedString>) {
+        self.showing = Some(field.into());
     }
 
     /// The control's focus handle. Behind an open dialog it isn't a tab stop.
@@ -380,6 +392,16 @@ impl Control {
     }
 }
 
+/// `el`, which is what [`Kit::show`] scrolls to when asked for `id`. A text field does this itself.
+pub fn shown_as<V: View>(view: &mut V, id: &SharedString, el: Div) -> Div {
+    let kit = view.kit();
+    if kit.showing.as_ref() != Some(id) {
+        return el;
+    }
+    kit.showing = None;
+    el.relative().child(mark_reached(kit.reached.clone()))
+}
+
 /// Notes where the control it is in is drawn, for the scroll area round that. The control must be
 /// `relative`.
 fn mark_reached(reached: Reached) -> impl IntoElement {
@@ -465,13 +487,22 @@ pub fn screen<V: View>(
     dialog::settle(view, moved, window, cx);
     view.kit().prune_focus(window, cx);
     view.kit().tabbed = false;
+    view.kit().showing = None;
     root
 }
 
-/// Follows a drag that began in a field, and lets go of a pressed control, wherever the pointer is.
+/// Follows a drag that began in a field or on a scroll bar, and lets go of a pressed control, wherever the pointer is.
 /// The window and the dialog's scrim both need it: the scrim hides the pointer from the window.
 fn track_pointer<V: View>(el: Stateful<Div>, cx: &mut Context<V>) -> Stateful<Div> {
     el.on_mouse_move(cx.listener(|view, e: &MouseMoveEvent, window, cx| {
+        if let Some(drag) = &view.kit().thumb {
+            if e.dragging() {
+                drag.to(e.position.y);
+            } else {
+                view.kit().thumb = None;
+            }
+            return cx.notify();
+        }
         let Some(id) = view.kit().dragging else { return };
         if !e.dragging() {
             view.kit().dragging = None;
@@ -497,7 +528,7 @@ fn track_pointer<V: View>(el: Stateful<Div>, cx: &mut Context<V>) -> Stateful<Di
 fn release<V: View>(view: &mut V, cx: &mut Context<V>) {
     let kit = view.kit();
     kit.dragging = None;
-    if kit.pressed.take().is_some() {
+    if kit.thumb.take().is_some() || kit.pressed.take().is_some() {
         cx.notify();
     }
 }

@@ -71,6 +71,7 @@ impl<V: View> TextField<V> {
         let Some(f) = view.field_mut(self.id).cloned() else {
             return div();
         };
+        let key = field_key::<V>(self.id);
         let under = match &self.error {
             Some(e) => Some(
                 sized(div(), META)
@@ -81,7 +82,7 @@ impl<V: View> TextField<V> {
             None if self.hint.is_empty() => None,
             None => Some(text::meta(self.hint.clone()).into_any_element()),
         };
-        div()
+        let field = div()
             .flex()
             .flex_col()
             .min_w_0()
@@ -89,7 +90,8 @@ impl<V: View> TextField<V> {
             .gap(px(6.0))
             .child(text::small(self.label.clone()))
             .child(self.input(f, view, window, cx))
-            .children(under)
+            .children(under);
+        super::shown_as(view, &key, field)
     }
 
     fn input(self, f: Field, view: &mut V, window: &Window, cx: &mut Context<V>) -> Stateful<Div> {

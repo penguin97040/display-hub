@@ -10,17 +10,10 @@ mod forms;
 #[cfg(feature = "dev-gallery")]
 mod gallery;
 mod guidance;
-// Some of the kit is drawn only in the gallery.
-#[allow(dead_code, unused_imports)]
 mod kit;
 mod model;
 mod settings;
 mod shown;
-// Nothing draws with `theme` or `ui` now that the screens use the kit.
-#[allow(dead_code)]
-mod theme;
-#[allow(dead_code)]
-mod ui;
 mod worker;
 
 use std::path::PathBuf;

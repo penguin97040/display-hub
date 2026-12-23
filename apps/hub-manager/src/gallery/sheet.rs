@@ -132,7 +132,7 @@ impl Render for Sheet {
                 .size_full()
                 .child(bar)
                 .child(head)
-                .child(scroll_area(this, "sheet", content).flex_1())
+                .child(scroll_area(this, "sheet", content, cx).flex_1())
                 .into_any_element()
         })
     }

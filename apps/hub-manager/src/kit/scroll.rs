@@ -1,8 +1,11 @@
 //! A scrolling area whose bar is always drawn when the content is taller than the view. The wheel
-//! moves it, and so does Tab when it reaches a control that is out of view; the bar can't be dragged
-//! yet.
+//! moves it, and so do dragging the bar's thumb, a click above or below that, and Tab when it reaches a
+//! control that is out of view.
 
-use gpui::{canvas, div, fill, point, prelude::*, px, size, Bounds, Div, ElementId, SharedString};
+use gpui::{
+    canvas, div, fill, point, prelude::*, px, size, Bounds, Context, Div, ElementId, MouseButton,
+    MouseDownEvent, Pixels, ScrollHandle, SharedString,
+};
 
 use super::tokens::*;
 use super::View;
@@ -17,6 +20,73 @@ fn thumb(view: f32, content: f32, scrolled: f32) -> Option<(f32, f32)> {
     let length = (view * view / content).max(SIZE_SCROLL_THUMB_MIN).min(view);
     let share = (scrolled / (content - view)).clamp(0.0, 1.0);
     Some((share * (view - length), length))
+}
+
+/// How far to scroll to put the thumb's top at `top` in its strip: [`thumb`] the other way round.
+fn scrolled_to(top: f32, view: f32, content: f32) -> f32 {
+    let Some((_, length)) = thumb(view, content, 0.0) else {
+        return 0.0;
+    };
+    let room = view - length;
+    if room <= 0.0 {
+        return 0.0;
+    }
+    (top / room).clamp(0.0, 1.0) * (content - view)
+}
+
+/// What a press at `y` down the strip does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Press {
+    /// Takes hold of the thumb, this far below its top.
+    Hold(f32),
+    /// Scrolls to here: a page up or down, with a little of this one still in view.
+    To(f32),
+}
+
+fn press(y: f32, view: f32, content: f32, scrolled: f32) -> Option<Press> {
+    let (top, length) = thumb(view, content, scrolled)?;
+    let page = view * 0.9;
+    let most = content - view;
+    Some(if y < top {
+        Press::To((scrolled - page).max(0.0))
+    } else if y > top + length {
+        Press::To((scrolled + page).min(most))
+    } else {
+        Press::Hold(y - top)
+    })
+}
+
+/// A thumb held by the mouse.
+pub(super) struct Drag {
+    area: ScrollHandle,
+    /// How far below the thumb's top it was pressed.
+    held: f32,
+}
+
+impl Drag {
+    /// The pointer moved to `y`, in the window.
+    pub(super) fn to(&self, y: Pixels) {
+        let bounds = self.area.bounds();
+        let (view, hidden) = measure(&self.area);
+        let top = f32::from(y - bounds.top()) - self.held;
+        scroll_to(&self.area, scrolled_to(top, view, view + hidden));
+    }
+
+    fn is_on(&self, area: &ScrollHandle) -> bool {
+        self.area.bounds() == area.bounds()
+    }
+}
+
+/// How tall an area is, and how much it can scroll.
+fn measure(area: &ScrollHandle) -> (f32, f32) {
+    (
+        f32::from(area.bounds().size.height),
+        f32::from(area.max_offset().y),
+    )
+}
+
+fn scroll_to(area: &ScrollHandle, scrolled: f32) {
+    area.set_offset(point(area.offset().x, px(-scrolled)));
 }
 
 /// The space kept between a control scrolled into view and the area's edge, with room for its ring.
@@ -38,13 +108,19 @@ fn nudge(from: f32, to: f32, top: f32, bottom: f32) -> f32 {
 /// `content` in an area that scrolls down when it doesn't fit. Size it as a flex child (`flex_1`
 /// to fill, or nothing to be only as tall as its content). The bar is drawn over the right-hand
 /// 12 px, so the content's own padding must leave that much there.
-pub fn scroll_area<V: View>(view: &mut V, id: impl Into<SharedString>, content: impl IntoElement) -> Div {
+pub fn scroll_area<V: View>(
+    view: &mut V,
+    id: impl Into<SharedString>,
+    content: impl IntoElement,
+    cx: &mut Context<V>,
+) -> Div {
     let id: SharedString = id.into();
     let handle = view.kit().scrolls.entry(id.clone()).or_default().clone();
     // Elements are laid out in order, so what a control inside `content` leaves here (see
     // `mark_reached`) is found by the bar, and nothing outside this area can be.
     let (before, after) = (view.kit().reached.clone(), view.kit().reached.clone());
-    let area = handle.clone();
+    let (area, bar) = (handle.clone(), handle.clone());
+    let held = view.kit().thumb.as_ref().is_some_and(|d| d.is_on(&handle));
     div()
         .relative()
         .flex()
@@ -62,6 +138,34 @@ pub fn scroll_area<V: View>(view: &mut V, id: impl Into<SharedString>, content: 
                 .overflow_y_scroll()
                 .track_scroll(&handle)
                 .child(content),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .w(px(SIZE_SCROLL_BAR))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, e: &MouseDownEvent, _, cx| {
+                        let (tall, hidden) = measure(&bar);
+                        let y = f32::from(e.position.y - bar.bounds().top());
+                        match press(y, tall, tall + hidden, -f32::from(bar.offset().y)) {
+                            // Nothing to scroll, so there is no bar here.
+                            None => return,
+                            Some(Press::Hold(held)) => {
+                                view.kit().thumb = Some(Drag {
+                                    area: bar.clone(),
+                                    held,
+                                });
+                            }
+                            Some(Press::To(at)) => scroll_to(&bar, at),
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
         )
         .child(
             // Painted after the content is laid out, so the sizes read here are this frame's.
@@ -95,7 +199,10 @@ pub fn scroll_area<V: View>(view: &mut V, id: impl Into<SharedString>, content: 
                         strip.origin + point(px(inset), px(top)),
                         size(px(SIZE_SCROLL_THUMB), px(length)),
                     );
-                    window.paint_quad(fill(at, c(LINE_EDGE)).corner_radii(px(SIZE_SCROLL_THUMB / 2.0)));
+                    window.paint_quad(
+                        fill(at, c(if held { TEXT_FAINT } else { LINE_EDGE }))
+                            .corner_radii(px(SIZE_SCROLL_THUMB / 2.0)),
+                    );
                 },
             )
             .absolute()
@@ -132,6 +239,32 @@ mod tests {
         assert_eq!(thumb(400.0, 800.0, 0.0), Some((0.0, 200.0)));
         assert_eq!(thumb(400.0, 800.0, 200.0), Some((100.0, 200.0)));
         assert_eq!(thumb(400.0, 800.0, 400.0), Some((200.0, 200.0)));
+    }
+
+    #[test]
+    fn dragging_the_thumb_scrolls_to_where_it_is_drawn() {
+        for scrolled in [0.0, 130.0, 400.0] {
+            let (top, _) = thumb(400.0, 800.0, scrolled).unwrap();
+            assert_eq!(scrolled_to(top, 400.0, 800.0), scrolled);
+        }
+        assert_eq!(scrolled_to(-50.0, 400.0, 800.0), 0.0, "past the top");
+        assert_eq!(scrolled_to(900.0, 400.0, 800.0), 400.0, "past the bottom");
+        assert_eq!(scrolled_to(10.0, 400.0, 300.0), 0.0, "nothing to scroll");
+        assert_eq!(scrolled_to(5.0, 20.0, 800.0), 0.0, "no room to move");
+    }
+
+    #[test]
+    fn a_press_holds_the_thumb_or_turns_a_page() {
+        // The thumb is from 100 to 300.
+        assert_eq!(press(150.0, 400.0, 800.0, 200.0), Some(Press::Hold(50.0)));
+        assert_eq!(press(50.0, 400.0, 800.0, 200.0), Some(Press::To(0.0)));
+        assert_eq!(press(350.0, 400.0, 800.0, 200.0), Some(Press::To(400.0)));
+        assert_eq!(
+            press(390.0, 400.0, 4000.0, 0.0),
+            Some(Press::To(360.0)),
+            "a little of this page stays in view"
+        );
+        assert_eq!(press(10.0, 400.0, 300.0, 0.0), None);
     }
 
     #[test]

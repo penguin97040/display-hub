@@ -1,51 +1,29 @@
-//! The mock-up's made-up pages, for every scene that needs some, and two dialogs no real screen has:
-//! one step of the drawn Add a display, and one to try the keyboard in. The pages are the protocol's
-//! own, as the hub would send them.
+//! Made-up pages, for every scene that needs some, and a dialog no real screen has, to try the
+//! keyboard in. The pages are the protocol's own, as the hub would send them.
 
 use gpui::{div, prelude::*, px, AnyView, App, Context, Window};
 use hub_protocol::{BigNumber, DataQuality, Meter, MeterItem, Page, PageContent, TextBlock, Timestamp};
 
 use crate::field::Field;
 use crate::kit::icon::Icon;
-use crate::kit::tokens::*;
-use crate::kit::{
-    self, field_key, text, Button, Dialog, Kit, Menu, Notice, Tab, TextField, Tone, TopBar, View, Width,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ask {
-    Add,
-    /// A form whose main button turns itself off, with a "…" menu in it.
-    Work,
-}
-
-/// What a scene starts with.
-pub struct State {
-    /// The dialog that is open, and that "Open it again" opens.
-    pub ask: Ask,
-    /// The work [`Ask::Work`] starts is under way, so the buttons that start it are off.
-    pub busy: bool,
-}
+use crate::kit::{self, text, Button, Dialog, Kit, Menu, Tab, TextField, Tone, TopBar, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FieldId {
-    Name,
-    Network,
     Password,
 }
 
 struct Sample {
     kit: Kit<Self>,
-    asking: Option<Ask>,
-    state: State,
+    asking: bool,
+    /// The work the dialog starts is under way, so the buttons that start it are off.
+    busy: bool,
     section: usize,
-    name: Field,
-    network: Field,
     password: Field,
 }
 
-pub fn view(state: State, cx: &mut App) -> AnyView {
-    cx.new(|cx| Sample::new(state, cx)).into()
+pub fn view(busy: bool, cx: &mut App) -> AnyView {
+    cx.new(|cx| Sample::new(busy, cx)).into()
 }
 
 /// The hub's clock in every sample.
@@ -92,7 +70,7 @@ pub fn words(text: &str) -> TextBlock {
     TextBlock { text: text.into() }
 }
 
-/// The mock-up's five pages. Weather is a custom kind, which no display can draw yet.
+/// Five pages. Weather is a custom kind, which no display can draw yet.
 pub fn pages() -> Vec<Page> {
     use DataQuality::{Manual, ProviderReported};
     vec![
@@ -127,7 +105,7 @@ pub fn pages() -> Vec<Page> {
     ]
 }
 
-/// The top bar with the mock-up's status dots.
+/// The top bar with a dot on two of its tabs.
 pub fn top_bar(current: usize, hub_online: bool, update: bool) -> TopBar {
     let hub = Tab::new("Hub");
     TopBar {
@@ -157,12 +135,8 @@ impl View for Sample {
         &mut self.kit
     }
 
-    fn field_mut(&mut self, id: FieldId) -> Option<&mut Field> {
-        Some(match id {
-            FieldId::Name => &mut self.name,
-            FieldId::Network => &mut self.network,
-            FieldId::Password => &mut self.password,
-        })
+    fn field_mut(&mut self, _: FieldId) -> Option<&mut Field> {
+        Some(&mut self.password)
     }
 
     /// Moves the lit tab only.
@@ -176,16 +150,13 @@ impl View for Sample {
 
 impl Render for Sample {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dialog = self.asking.map(|ask| match ask {
-            Ask::Add => add_dialog(),
-            Ask::Work => work_dialog(self.state.busy),
-        });
+        let dialog = self.asking.then(|| work_dialog(self.busy));
         kit::screen(self, dialog, window, cx, |this, window, cx| {
             let bar = top_bar(this.section, true, true).draw(this, window, cx);
             let open = Button::main("open", "Open it again")
                 .icon(Icon::Plus)
-                .enabled(!this.state.busy)
-                .on_click(|this: &mut Self, _, _| this.asking = Some(this.state.ask))
+                .enabled(!this.busy)
+                .on_click(|this: &mut Self, _, _| this.asking = true)
                 .draw(this, window, cx);
             div()
                 .flex()
@@ -199,73 +170,21 @@ impl Render for Sample {
 }
 
 impl Sample {
-    fn new(state: State, cx: &mut Context<Self>) -> Self {
-        let filled = |mut f: Field, text: &str| {
-            f.set(text);
-            f
-        };
+    fn new(busy: bool, cx: &mut Context<Self>) -> Self {
+        let mut password = Field::secret(63);
+        password.set("notarealpassword");
         Self {
             kit: Kit::new(cx),
-            asking: Some(state.ask),
-            state,
+            asking: true,
+            busy,
             section: 0,
-            name: filled(Field::new(64), "Bedroom"),
-            network: filled(Field::new(32), "Home-2G"),
-            password: filled(Field::secret(63), "notarealpassword"),
+            password,
         }
     }
 }
 
 fn dismiss(this: &mut Sample, _: &mut Window, _: &mut Context<Sample>) {
-    this.asking = None;
-}
-
-fn add_dialog() -> Dialog<Sample> {
-    Dialog::new("add", "Name it and give it your Wi-Fi")
-        .width(Width::Wide)
-        .steps(&["Connect", "Name and Wi-Fi", "Install", "Done"], 1)
-        .start_on(field_key::<Sample>(FieldId::Name))
-        .on_close(dismiss)
-        .body(|this, window, cx| {
-            let name = TextField::new(FieldId::Name, "Display name").draw(this, window, cx);
-            let network = TextField::new(FieldId::Network, "Wi-Fi network").draw(this, window, cx);
-            let password = TextField::new(FieldId::Password, "Wi-Fi password").draw(this, window, cx);
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(name)
-                .child(div().flex().gap(px(12.0)).child(network).child(password))
-                .child(
-                    text::small(
-                        "Displays use 2.4 GHz Wi-Fi only. The password goes to the display over the USB cable and \
-                         nowhere else.",
-                    )
-                    .text_color(c(TEXT_FAINT)),
-                )
-                .child(
-                    Notice::warning(
-                        "Installing erases everything on the display.",
-                        "It takes about two minutes.",
-                    )
-                    .draw("erase-warning"),
-                )
-        })
-        .buttons(|this, window, cx| {
-            vec![
-                Button::quiet("back", "Back")
-                    .draw(this, window, cx)
-                    .into_any_element(),
-                div().flex_1().into_any_element(),
-                Button::secondary("cancel", "Cancel")
-                    .on_click(dismiss)
-                    .draw(this, window, cx)
-                    .into_any_element(),
-                Button::main("install", "Erase and install")
-                    .draw(this, window, cx)
-                    .into_any_element(),
-            ]
-        })
+    this.asking = false;
 }
 
 /// Not a real dialog: it holds what the keyboard could get lost in. Its main button turns itself off
@@ -277,9 +196,9 @@ fn work_dialog(busy: bool) -> Dialog<Sample> {
         .body(move |this, window, cx| {
             let menu = Menu::new("more-work", "More for this password")
                 .item("Clear it", |this: &mut Sample, _, _| this.password.set(""))
-                .item("Add a display…", |this: &mut Sample, _, _| {
-                    this.asking = Some(Ask::Add);
-                })
+                .item("Bring back the old one", |_, _, _| {})
+                .enabled(false)
+                .item("Close this", dismiss)
                 .draw(this, window, cx);
             let password = TextField::new(FieldId::Password, "Wi-Fi password").draw(this, window, cx);
             let words = if busy {
@@ -308,7 +227,7 @@ fn work_dialog(busy: bool) -> Dialog<Sample> {
                     .into_any_element(),
                 Button::main("work", if busy { "Sending" } else { "Send" })
                     .enabled(!busy)
-                    .on_click(|this: &mut Sample, _, _| this.state.busy = true)
+                    .on_click(|this: &mut Sample, _, _| this.busy = true)
                     .draw(this, window, cx)
                     .into_any_element(),
             ]

@@ -1,12 +1,30 @@
 //! Text in the kit's six sizes.
 
-use gpui::{div, prelude::*, px, Div, FontWeight, HighlightStyle, SharedString, StyledText};
+use gpui::{
+    div, font, prelude::*, px, Div, FontWeight, HighlightStyle, SharedString, StyledText, TextRun, Window,
+};
 
 use super::tokens::*;
 
 /// Sets an element's text size and line height.
 pub fn sized<E: Styled>(el: E, t: Type) -> E {
     el.text_size(px(t.size)).line_height(px(t.line))
+}
+
+/// How wide one line of this is in Geist.
+pub(super) fn width(text: &SharedString, t: Type, window: &Window) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: font(FONT_BODY),
+        color: c(TEXT_BODY),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), px(t.size), &[run], None);
+    f32::from(line.width())
 }
 
 fn plain(text: impl Into<SharedString>, t: Type, colour: u32) -> Div {

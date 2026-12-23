@@ -1,10 +1,65 @@
 //! A single-line text field's state: text, caret, selection, clipboard and word movement.
 //!
 //! Plain data, so it is tested without a window. Adapted from md-viewer's find field. The caret is
-//! drawn steady: the style guide allows no blinking (`ui::field`).
+//! drawn steady: the style guide allows no blinking (`kit::field`).
 
 use unicode_segmentation::UnicodeSegmentation;
 use zeroize::Zeroize;
+
+/// Which form a template's settings are on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FormSlot {
+    Add,
+    Edit,
+}
+
+/// The window's text fields, by name: for drawing one, and for a check to say which is wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FieldId {
+    Pairing,
+    PcName,
+    /// A text or number setting of a template's form.
+    Form(FormSlot, usize),
+    EditTitle,
+    HelperPageTitle,
+    HelperPageKind,
+    HelperPageFeed,
+    MeterLabel(usize),
+    MeterPercent(usize),
+    MeterResets(usize),
+    BigValue,
+    BigUnit,
+    BigCaption,
+    TextBody,
+    ListText(usize),
+    ListDetail(usize),
+    EditNote,
+    EnrolName,
+    Ssid,
+    Password,
+    OtherPort,
+    InstallName,
+    InstallSsid,
+    InstallPassword,
+    InstallPort,
+    InstallMaker,
+    SignerLabel,
+    PublisherLabel,
+    /// Feed names typed in for a helper invite.
+    HelperOther,
+}
+
+impl FieldId {
+    /// A setting of the form that adds a page.
+    pub fn add_setting(i: usize) -> Self {
+        Self::Form(FormSlot::Add, i)
+    }
+
+    /// A setting of the page in the editor.
+    pub fn edit_setting(i: usize) -> Self {
+        Self::Form(FormSlot::Edit, i)
+    }
+}
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct FieldEdit {

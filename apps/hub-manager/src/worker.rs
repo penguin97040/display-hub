@@ -333,10 +333,13 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
         }
         Op::SaveEdit { id, change, content } => {
             let s = ctx.session()?;
-            s.client
-                .change_page_with_samples(&s.token, &id, &change)
-                .await
-                .map_err(c)?;
+            // New content alone changes nothing else about the page.
+            if change != Default::default() {
+                s.client
+                    .change_page_with_samples(&s.token, &id, &change)
+                    .await
+                    .map_err(c)?;
+            }
             if let Some(content) = content {
                 s.client
                     .set_page_content(&s.token, &id, &content)
@@ -1039,7 +1042,7 @@ mod own_helper_tests {
         let rows = m.page_rows(Instant::now());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].origin, "Filled by a helper (feed bus-times)");
-        assert_eq!(rows[0].freshness, "Waiting for the helper's first update");
+        assert_eq!(rows[0].freshness, "Waiting for its helper");
         assert_eq!(rows[1].kind, "Custom: nearby-flights/1");
 
         // A helper invited for both feeds, from the manager's Settings.

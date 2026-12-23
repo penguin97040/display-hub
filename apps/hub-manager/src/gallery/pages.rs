@@ -339,10 +339,121 @@ pub fn not_saved(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// The number was changed on another computer while it was being changed here.
+pub fn elsewhere(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            type_number(m, "11");
+            let mut news = m.last.clone();
+            if let Some(p) = news
+                .iter_mut()
+                .flat_map(|r| &mut r.pages)
+                .find(|p| p.id == "queenstown-trip")
+            {
+                p.content = stored(page("", DataQuality::Manual, MINUTE, number_of(10))).content;
+            }
+            m.finish(Ok(Outcome::Refreshed(news)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// Another page is selected while this one has changes.
+pub fn discard(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            type_number(m, "11");
+            m.select_page("note", Instant::now());
+        },
+        cx,
+    )
+}
+
+/// A save failed after another page was opened, and that one has changes by now too.
+pub fn aside(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            type_number(m, "11");
+            m.save_edit(Instant::now());
+            m.select_page("note", Instant::now());
+            if let Some(text) = m
+                .edit
+                .as_mut()
+                .and_then(|e| e.content.as_mut())
+                .and_then(|c| c.text_mut())
+            {
+                text.set("Bins go out on Friday night.");
+            }
+            let error = ClientError::Unreachable("made up".into());
+            m.finish(Err(Failure::Client(error)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// The page being changed was removed on another computer.
+pub fn gone(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            type_number(m, "11");
+            let mut news = m.last.clone();
+            if let Some(r) = &mut news {
+                r.pages.retain(|p| p.id != "queenstown-trip");
+            }
+            m.finish(Ok(Outcome::Refreshed(news)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// A change the hub can't make: another service would fill the page from another feed.
+pub fn kind_change(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "claude-usage",
+        |hub, _| {
+            let p = find(hub, "claude-usage");
+            p.feed = Some("claude-max".into());
+            let answers = serde_json::json!({
+                "service": "claude-max", "source": "helper", "title": "Claude usage"
+            });
+            *p = from_template(p.clone(), "usage-limits/1", answers);
+        },
+        |m| {
+            if let Some(f) = m.edit.as_mut().and_then(|e| e.form.as_mut()) {
+                if let Some(i) = f.template.settings.iter().position(|s| s.key == "service") {
+                    f.pick(i, "chatgpt-plus");
+                }
+            }
+            m.save_edit(Instant::now());
+        },
+        cx,
+    )
+}
+
+/// The "…" menu while the hub is being checked: what it would be asked to do has to wait.
+pub fn menu_busy(window: &mut Window, cx: &mut App) -> AnyView {
+    menu_of(window, cx, |m| {
+        m.refresh();
+    })
+}
+
 pub fn menu(window: &mut Window, cx: &mut App) -> AnyView {
+    menu_of(window, cx, |_| {})
+}
+
+fn menu_of(window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Model)) -> AnyView {
     let mut model = model(|_, _| {});
     model.section = Section::Pages;
     model.begin_edit("pi-status", Instant::now());
+    then(&mut model);
     let view = cx.new(|cx| Manager::for_gallery(model, cx));
     view.update(cx, |view, cx| {
         kit::open_menu(view, "more-page".into(), window, cx);

@@ -7,14 +7,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, KeyDownEvent, SharedString, Window};
+use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
 
-use crate::field::Field;
-use crate::guidance::{Next, Tone};
+use crate::field::{Field, FieldId, FormSlot};
+use crate::guidance::{Guidance, Next, Tone};
 use crate::kit::icon::Icon;
 use crate::kit::tokens::{SPACE_GAP, SPACE_WINDOW};
 use crate::kit::{
-    self, command_box, copy_box, narrow, scroll_area, window_padding, Button, Kit, Notice, Tab, TopBar, View,
+    self, command_box, copy_box, field_key, narrow, scroll_area, window_padding, Button, Kit, Notice, Tab,
+    TopBar, View,
 };
 use crate::model::{Failure, Model, Op, Section, SettingsTab};
 use crate::worker::{self, Ctx};
@@ -31,48 +32,6 @@ const MAC: bool = cfg!(target_os = "macos");
 
 /// Room for the focus ring of a control at the top of what scrolls, which cuts off what is above it.
 const RING: f32 = 4.0;
-
-/// Which form a template's settings are on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FormSlot {
-    Add,
-    Edit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FieldId {
-    Pairing,
-    PcName,
-    /// A text or number setting of a template's form.
-    Form(FormSlot, usize),
-    EditTitle,
-    HelperPageTitle,
-    HelperPageKind,
-    HelperPageFeed,
-    MeterLabel(usize),
-    MeterPercent(usize),
-    MeterResets(usize),
-    BigValue,
-    BigUnit,
-    BigCaption,
-    TextBody,
-    ListText(usize),
-    ListDetail(usize),
-    EditNote,
-    EnrolName,
-    Ssid,
-    Password,
-    OtherPort,
-    InstallName,
-    InstallSsid,
-    InstallPassword,
-    InstallPort,
-    InstallMaker,
-    SignerLabel,
-    PublisherLabel,
-    /// Feed names typed in for a helper invite.
-    HelperOther,
-}
 
 /// A dialog that only the window keeps: it asks for nothing the model would do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +57,8 @@ pub struct Manager {
     key_details: Option<String>,
     /// The command to update the hub was put on the clipboard.
     update_copied: bool,
+    /// The field last scrolled to because something is wrong with it.
+    wrong: Option<FieldId>,
     smoke_test: bool,
 }
 
@@ -154,6 +115,7 @@ impl Manager {
             over: None,
             key_details: None,
             update_copied: false,
+            wrong: None,
             smoke_test: false,
         }
     }
@@ -192,6 +154,7 @@ impl Manager {
     /// Enter in a field submits its form.
     fn send_form(&mut self, id: FieldId, cx: &mut Context<Self>) {
         let now = Instant::now();
+        self.wrong = None;
         let op = match id {
             FieldId::Pairing | FieldId::PcName => self.model.submit_pairing(),
             FieldId::Form(FormSlot::Add, _) => self.model.submit_add(),
@@ -276,7 +239,7 @@ impl Manager {
 
     /// What the app last had to say, under the top bar. A problem with the form in a dialog is said
     /// in the dialog instead.
-    fn notice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    fn notice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let n = self.model.notice.clone()?;
         // Said in the dialog instead.
         let in_dialog = self.model.connected()
@@ -301,6 +264,38 @@ impl Manager {
             .small()
             .on_click(|this: &mut Self, _, _| this.model.notice = None)
             .draw(self, window, cx);
+        Some(
+            self.said(&n)
+                .action(div().flex().gap(px(4.0)).children(retry).child(dismiss))
+                .draw("notice"),
+        )
+    }
+
+    /// What went wrong with changes to pages, each until it is dismissed or settled: behind a dialog
+    /// too, as it isn't about that.
+    fn edit_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        if !self.model.connected() {
+            return Vec::new();
+        }
+        let notices = self.model.edit_notices.clone();
+        let mut out = Vec::new();
+        for (i, n) in notices.into_iter().enumerate() {
+            let page = n.page.clone();
+            let dismiss = Button::quiet(format!("page-notice-dismiss-{page}"), "Dismiss")
+                .small()
+                .on_click(move |this: &mut Self, _, _| this.model.edit_notices.retain(|n| n.page != page))
+                .draw(self, window, cx);
+            out.push(
+                self.said(&n.words)
+                    .action(dismiss)
+                    .draw(format!("page-notice-{i}")),
+            );
+        }
+        out
+    }
+
+    /// A message from the model, looking the same wherever it is said.
+    fn said(&self, n: &Guidance) -> Notice {
         let unreachable = self.model.online == Some(false) && n.next == Next::Retry;
         let tone = if unreachable {
             kit::Tone::Bad
@@ -308,27 +303,32 @@ impl Manager {
             notice_tone(n.tone)
         };
         let lead = if n.title.ends_with(['.', '?', '!']) {
-            n.title
+            n.title.clone()
         } else {
             format!("{}.", n.title)
         };
-        Some(
-            div()
-                .flex_none()
-                .px(px(kit::window_padding(window)))
-                .pt(px(12.0))
-                .child(
-                    Notice::new(tone, lead, n.detail)
-                        .action(div().flex().gap(px(4.0)).children(retry).child(dismiss))
-                        .draw("notice"),
-                ),
-        )
+        Notice::new(tone, lead, n.detail.clone())
+    }
+
+    /// What is wrong with a field, to say under it.
+    fn wrong_with(&self, id: FieldId) -> Option<String> {
+        self.model
+            .form_error()
+            .filter(|e| e.at == Some(id))
+            .map(|e| e.words.clone())
     }
 
     // ---- shared by the sections -------------------------------------------------------------------
 
     /// Hub's and Settings' cards: two columns, or one after the other in a narrow window.
-    fn columns(&mut self, id: &'static str, left: Vec<Div>, right: Vec<Div>, window: &mut Window) -> Div {
+    fn columns(
+        &mut self,
+        id: &'static str,
+        left: Vec<Div>,
+        right: Vec<Div>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let stacked = narrow(window);
         let column = |cards: Vec<Div>| {
             div()
@@ -352,7 +352,7 @@ impl Manager {
                     d.items_start().child(left.flex_1()).child(right.flex_1())
                 }
             });
-        scroll_area(self, id, content).flex_1().mt(px(-RING))
+        scroll_area(self, id, content, cx).flex_1().mt(px(-RING))
     }
 
     /// Something to copy in its box, with a Copy button under it that then says so.
@@ -470,10 +470,20 @@ impl Render for Manager {
             self.drawn = showing;
             self.kit.reset_scroll();
         }
+        // A field that has just been found wrong is where to go on typing, and may be out of view.
+        let wrong = self.model.form_error().and_then(|e| e.at);
+        if self.wrong != wrong {
+            self.wrong = wrong;
+            if let Some(id) = wrong {
+                self.kit.show(field_key::<Self>(id));
+                self.kit.focus_on(field_key::<Self>(id));
+            }
+        }
         let dialog = self.dialog();
         kit::screen(self, dialog, window, cx, |this, window, cx| {
             let bar = this.top_bar().draw(this, window, cx);
-            let notice = this.notice(window, cx);
+            let mut notices = this.edit_notices(window, cx);
+            notices.extend(this.notice(window, cx));
             let section = match this.model.section {
                 _ if !this.model.connected() => this.setup(window, cx),
                 Section::Displays => this.displays(window, cx),
@@ -486,7 +496,18 @@ impl Render for Manager {
                 .flex_col()
                 .size_full()
                 .child(bar)
-                .children(notice)
+                .when(!notices.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .px(px(window_padding(window)))
+                            .pt(px(12.0))
+                            .children(notices),
+                    )
+                })
                 .child(section)
                 .into_any_element()
         })

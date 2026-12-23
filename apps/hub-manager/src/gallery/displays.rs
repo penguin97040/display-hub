@@ -243,13 +243,14 @@ fn give(d: &mut Shown, offer: FirmwareOfferView) {
     }
 }
 
-/// Kitchen's update, at `state`.
+/// Kitchen's update, at `state`. Kitchen is first, so that a narrow window shows it.
 fn updating(state: &'static str, ago: i64, reason: Option<&'static str>, cx: &mut App) -> AnyView {
     scene(
         |_, displays| {
             let mut o = offer(NEW, state, ago);
             o.reason = reason.map(Into::into);
             give(&mut displays[1], o);
+            displays.reverse();
         },
         cx,
     )
@@ -341,12 +342,13 @@ pub fn paused(_: &mut Window, cx: &mut App) -> AnyView {
     scene(
         |_, displays| {
             give(&mut displays[1], offer(NEW, "offered", MINUTE));
-            for d in displays {
+            for d in displays.iter_mut() {
                 let device = d.view.device.as_mut();
                 if let Some(f) = device.and_then(|i| i.firmware.as_mut()) {
                     f.attempts_left = Some(0);
                 }
             }
+            displays.reverse();
         },
         cx,
     )

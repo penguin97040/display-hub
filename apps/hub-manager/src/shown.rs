@@ -1,6 +1,6 @@
 //! What a page holds, in words and figures for the manager to draw, without any GPUI.
 //!
-//! The Hub section draws a page's content from this, and Pages reads it out: bars for a meter, the
+//! A screen reader is told a page's content from this: bars for a meter, the
 //! number for a big number, the words for text, and the lines of a list. A custom kind is drawn by its
 //! display's own design, so the manager only says so.
 

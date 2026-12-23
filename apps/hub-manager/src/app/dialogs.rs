@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::accesskit::Role;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 
-use super::{notice_tone, nz_date, FieldId, Manager, Over};
+use super::{nz_date, FieldId, Manager, Over};
 use crate::firmware::{hardware_words, known_board, Signer, SignerKind, Trust, OFFICIAL_NAME};
 use crate::guidance::{self, Tone as Said};
 use crate::kit::tokens::*;
@@ -36,11 +36,13 @@ impl Manager {
     }
 
     fn dialog_now(&mut self) -> Option<Dialog<Self>> {
+        if !self.model.connected() {
+            self.over = None;
+            // Every question is about something on the hub.
+            return None;
+        }
         if let Some(confirm) = self.model.confirm.clone() {
             return Some(question(confirm));
-        }
-        if !self.model.connected() {
-            return None;
         }
         if self.model.fw.install.open {
             return Some(self.install_dialog());
@@ -68,11 +70,7 @@ impl Manager {
     /// it. See also `Manager::notice`.
     pub(super) fn problem_here(&self) -> Option<AnyElement> {
         let n = self.model.notice.as_ref().filter(|n| n.tone != Said::Done)?;
-        Some(
-            Notice::new(notice_tone(n.tone), format!("{}.", n.title), n.detail.clone())
-                .draw("dialog-problem")
-                .into_any_element(),
-        )
+        Some(self.said(n).draw("dialog-problem").into_any_element())
     }
 
     // ---- other versions ----------------------------------------------------------------------------
@@ -319,6 +317,7 @@ impl Manager {
                 match buttons {
                     EnrolStage::Form | EnrolStage::Ready if resuming => out.push(
                         Button::quiet("enrol-another", "Set up a different display")
+                            .flush()
                             .enabled(idle)
                             .on_click(|this: &mut Self, _, _| this.model.set_up_another())
                             .draw(this, window, cx)
@@ -331,6 +330,7 @@ impl Manager {
                         if !resuming {
                             out.push(
                                 Button::quiet("enrol-install", "Install firmware first…")
+                                    .flush()
                                     .enabled(idle)
                                     .on_click(|this: &mut Self, _, _| {
                                         this.model.close_enrol();
@@ -356,6 +356,7 @@ impl Manager {
                     EnrolStage::Ready => {
                         out.push(
                             Button::quiet("bundle-save", "Save as a file…")
+                                .flush()
                                 .enabled(idle)
                                 .on_click(|this: &mut Self, _, cx| this.prompt_save(cx))
                                 .draw(this, window, cx)
@@ -442,6 +443,7 @@ impl Manager {
         let idle = self.model.busy.is_none();
         let again = Button::quiet(format!("{id}-rescan"), "Look again")
             .small()
+            .flush_end()
             .enabled(idle)
             .on_click(|this: &mut Self, _, cx| {
                 let op = this.model.list_ports();
@@ -604,6 +606,7 @@ impl Manager {
                 if buttons == InstallStage::Ready {
                     out.push(
                         Button::quiet("install-again", "Choose another package")
+                            .flush()
                             .enabled(this.model.busy.is_none())
                             .on_click(|this: &mut Self, _, _| this.model.choose_again())
                             .draw(this, window, cx)

@@ -48,7 +48,7 @@ impl Manager {
             .flex_col()
             .min_h_0()
             .children(head)
-            .child(scroll_area(self, "displays", content).flex_1())
+            .child(scroll_area(self, "displays", content, cx).flex_1())
     }
 
     fn displays_head(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {

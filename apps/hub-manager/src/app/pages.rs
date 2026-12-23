@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use gpui::accesskit::Role;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, KeyDownEvent, SharedString, Window};
 use hub_core::Source;
 use hub_protocol::shapes::{classify_kind, KindClass, KIND_BIG_NUMBER, KIND_LIST, KIND_METER, KIND_TEXT};
@@ -11,8 +12,9 @@ use hub_protocol::{
     TextBlock,
 };
 
-use super::{notice_tone, FieldId, FormSlot, Manager, RING};
-use crate::forms::{Input, Shape, TemplateForm, HELPER_PAGE_KINDS};
+use super::{Manager, RING};
+use crate::field::{FieldId, FormSlot};
+use crate::forms::{FormError, Input, Shape, TemplateForm, HELPER_PAGE_KINDS};
 use crate::kit::icon::Icon;
 use crate::kit::preview::{preview, size_at, Screen, Showing};
 use crate::kit::tokens::*;
@@ -84,7 +86,7 @@ impl Manager {
                 .flex_1()
                 .min_h_0()
                 .child(
-                    scroll_area(self, "pages", gallery)
+                    scroll_area(self, "pages", gallery, cx)
                         .flex_1()
                         .min_w_0()
                         .mt(px(-RING)),
@@ -131,23 +133,32 @@ impl Manager {
         };
         let n = rows.len();
         let mut sent = self.model.sent_pages(Instant::now());
+        if n == 0 {
+            // The size and shape a page will have.
+            return div().flex().child(
+                AddTile::new(
+                    "add-page-tile",
+                    "Add your first page",
+                    "A note, a number or a meter",
+                )
+                .on_click(|this: &mut Self, _, _| this.model.open_new_page())
+                .draw(self, window, cx)
+                .w(px(TILE))
+                .h(px(size_at(SCALE).1 + TILE_WORDS)),
+            );
+        }
         let mut grid = div().grid().grid_cols(across(room, tile)).gap(px(GAP));
         for (i, row) in rows.into_iter().enumerate() {
             let page = sent.remove(&row.id);
             grid = grid.child(self.page_tile(&row, i, n, page, window, cx));
         }
         if self.model.can_add_page() {
-            let (title, hint) = if n == 0 {
-                ("Add your first page", "Such as a note, a number or a meter.")
-            } else {
-                ("New page", "")
-            };
             grid = grid.child(
-                AddTile::new("add-page-tile", title, hint)
+                AddTile::new("add-page-tile", "New page", "")
                     .on_click(|this: &mut Self, _, _| this.model.open_new_page())
                     .draw(self, window, cx)
                     // As tall as the pages, even in a row of its own.
-                    .when(n > 0, |d| d.min_h(px(size_at(scale).1 + TILE_WORDS))),
+                    .min_h(px(size_at(scale).1 + TILE_WORDS)),
             );
         }
         grid
@@ -167,7 +178,16 @@ impl Manager {
             format!("Page {} of {n}", i + 1),
             row.kind.clone(),
             row.tag.clone(),
-            row.freshness.clone(),
+            if row.freshness == row.tag {
+                String::new()
+            } else {
+                row.freshness.clone()
+            },
+            if row.unsaved {
+                NOT_SAVED.into()
+            } else {
+                String::new()
+            },
             row.shown.words(),
             row.note.clone().unwrap_or_default(),
             row.on_displays.clone().unwrap_or_default(),
@@ -209,10 +229,7 @@ impl Manager {
             .about(about.join(". "))
             .selected(selected)
             .on_click(move |this: &mut Self, _, _| {
-                // Its editor is already open, perhaps with changes in it.
-                if this.model.edit.as_ref().is_none_or(|e| e.id != pick) {
-                    this.model.begin_edit(&pick, Instant::now());
-                }
+                this.model.select_page(&pick, Instant::now());
             })
             .draw(self, window, cx)
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
@@ -252,8 +269,12 @@ impl Manager {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .when(row.live, |d| d.child(dot(Tone::Good)))
-                            .child(text::small(row.tag.clone()).min_w_0().truncate()),
+                            .children(status_dot(row).map(dot))
+                            .child(
+                                text::small(if row.unsaved { NOT_SAVED } else { &row.tag }.to_string())
+                                    .min_w_0()
+                                    .truncate(),
+                            ),
                     ),
             )
     }
@@ -266,10 +287,9 @@ impl Manager {
         let at = rows.iter().position(|r| r.id == e.id)?;
         let row = &rows[at];
         let (id, changed) = (e.id.clone(), e.is_changed());
-        let error = e
-            .content_error
-            .clone()
-            .or_else(|| e.form.as_ref().and_then(|f| f.error.clone()));
+        let (elsewhere, not_saved) = (e.changed_elsewhere(), e.not_saved());
+        let error = e.error.clone().filter(|e| e.at.is_none());
+        let saving = self.model.saving_edit();
         let menu = self.page_menu(row, at, rows.len(), window, cx);
         let about = div()
             .flex()
@@ -282,7 +302,14 @@ impl Manager {
                 at + 1,
                 rows.len()
             )))
-            .child(text::meta(row.freshness.clone()));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(status_dot(row).filter(|_| !row.unsaved).map(dot))
+                    .child(text::meta(row.freshness.clone())),
+            );
         let form = div()
             .flex()
             .flex_col()
@@ -292,12 +319,14 @@ impl Manager {
             .children(self.edit_fields(window, cx))
             .child(self.shown_on(&id, window, cx));
         let discard = Button::secondary("edit-discard", "Discard changes")
-            .enabled(changed)
+            // What was sent can't be taken back.
+            .enabled(changed && !saving)
             .on_click(|this: &mut Self, _, _| this.model.discard_edit(Instant::now()))
             .draw(self, window, cx);
         let save = Button::main("edit-save", "Save")
             .enabled(changed && self.model.busy.is_none())
             .on_click(|this: &mut Self, _, cx| {
+                this.wrong = None;
                 let op = this.model.save_edit(Instant::now());
                 this.run(op, cx);
             })
@@ -315,27 +344,45 @@ impl Manager {
                         .border_b_1()
                         .border_color(c(LINE_RULE)),
                 )
-                .child(scroll_area(self, format!("editor-{id}"), form).flex_1())
-                // Outside what scrolls, so it is seen however far down the form is.
-                .children(error.map(|e| {
-                    div()
-                        .flex_none()
-                        .px(px(SPACE_CARD))
-                        .pb(px(12.0))
-                        .child(form_error(&e))
-                }))
+                .child(scroll_area(self, format!("editor-{id}"), form, cx).flex_1())
                 .child(
                     div()
                         .flex()
                         .flex_none()
-                        .justify_end()
-                        .gap(px(8.0))
+                        .flex_col()
+                        .gap(px(10.0))
                         .px(px(SPACE_CARD))
                         .py(px(12.0))
                         .border_t_1()
                         .border_color(c(LINE_RULE))
-                        .child(discard)
-                        .child(save),
+                        // Only what is about no one field.
+                        .children(error.map(|e| form_error(&e)))
+                        .when(elsewhere, |d| {
+                            d.child(remark(
+                                "edit-elsewhere",
+                                "Changed on another computer since you started. Saving replaces it.",
+                            ))
+                        })
+                        .child(
+                            // The buttons keep to the right, and go below the words where both don't fit.
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when(not_saved && !saving, |d| {
+                                    d.child(remark("edit-not-saved", NOT_SAVED))
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .ml_auto()
+                                        .gap(px(8.0))
+                                        .child(discard)
+                                        .child(save),
+                                ),
+                        ),
                 ),
         )
     }
@@ -348,14 +395,18 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // One thing at a time is sent to the hub.
+        let idle = self.model.busy.is_none();
         let mut menu = Menu::new("more-page", format!("More for {}", row.title));
         for (label, by, possible) in [("Move earlier", -1, at > 0), ("Move later", 1, at + 1 < n)] {
             if possible {
                 let id = row.id.clone();
-                menu = menu.item(label, move |this: &mut Self, _, cx| {
-                    let op = this.model.move_page(&id, by);
-                    this.run(op, cx);
-                });
+                menu = menu
+                    .item(label, move |this: &mut Self, _, cx| {
+                        let op = this.model.move_page(&id, by);
+                        this.run(op, cx);
+                    })
+                    .enabled(idle);
             }
         }
         if n > 1 {
@@ -387,7 +438,7 @@ impl Manager {
         let mut out = Vec::new();
         if title_box {
             out.push(
-                TextField::new(FieldId::EditTitle, "Title")
+                self.box_for(FieldId::EditTitle, "Title")
                     .draw(self, window, cx)
                     .into_any_element(),
             );
@@ -398,8 +449,8 @@ impl Manager {
         if let Some(t) = unknown_template {
             out.push(
                 text::small(format!(
-                    "This page was made from the template {t}, which this app doesn't have, so its settings can't be \
-                     changed here."
+                    "This app doesn't have the template this page was made from ({t}), so the template's own \
+                     settings aren't shown. Everything here can still be changed."
                 ))
                 .into_any_element(),
             );
@@ -409,10 +460,11 @@ impl Manager {
             let labels: Vec<&str> = choices.iter().map(|s| model::source_label(*s)).collect();
             let chosen = choices.iter().position(|s| *s == source).unwrap_or(usize::MAX);
             let pick = Segmented::new("edit-source", WHERE, &labels, chosen)
+                .within(editor_room(window))
                 .on_choose(move |this: &mut Self, i, _, _| {
                     if let (Some(e), Some(s)) = (this.model.edit.as_mut(), choices.get(i)) {
                         e.source = *s;
-                        e.content_error = None;
+                        e.error = None;
                     }
                 })
                 .draw(self, window, cx);
@@ -464,8 +516,9 @@ impl Manager {
                 );
             }
             Shape::BigNumber { .. } => {
-                let value = TextField::new(FieldId::BigValue, "Number").draw(self, window, cx);
-                let unit = TextField::new(FieldId::BigUnit, "Unit (optional)")
+                let value = self.box_for(FieldId::BigValue, "Number").draw(self, window, cx);
+                let unit = self
+                    .box_for(FieldId::BigUnit, "Unit (optional)")
                     .placeholder("°C, kW, days")
                     .draw(self, window, cx);
                 out.push(
@@ -481,13 +534,13 @@ impl Manager {
                         .into_any_element(),
                 );
                 out.push(
-                    TextField::new(FieldId::BigCaption, "Caption (optional)")
+                    self.box_for(FieldId::BigCaption, "Caption (optional)")
                         .draw(self, window, cx)
                         .into_any_element(),
                 );
             }
             Shape::Text { .. } => out.push(
-                TextField::new(FieldId::TextBody, "Text")
+                self.box_for(FieldId::TextBody, "Text")
                     .hint("Up to 280 characters.")
                     .draw(self, window, cx)
                     .into_any_element(),
@@ -495,9 +548,10 @@ impl Manager {
             Shape::List { rows } => {
                 for i in 0..rows.len() {
                     let remove = self.remove_row("list", "Remove item", i, true, window, cx);
-                    let words = TextField::new(FieldId::ListText(i), "Text").draw(self, window, cx);
-                    let detail =
-                        TextField::new(FieldId::ListDetail(i), "Detail (optional)").draw(self, window, cx);
+                    let words = self.box_for(FieldId::ListText(i), "Text").draw(self, window, cx);
+                    let detail = self
+                        .box_for(FieldId::ListDetail(i), "Detail (optional)")
+                        .draw(self, window, cx);
                     out.push(
                         div()
                             .child(heading(format!("Item {}", i + 1), Some(remove)).mb(px(4.0)))
@@ -513,7 +567,7 @@ impl Manager {
             }
         }
         out.push(
-            TextField::new(FieldId::EditNote, "Note on the display (optional)")
+            self.box_for(FieldId::EditNote, "Note on the display (optional)")
                 .draw(self, window, cx)
                 .into_any_element(),
         );
@@ -530,9 +584,16 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let own = remove.is_some();
-        let label = own.then(|| TextField::new(FieldId::MeterLabel(i), "Name").draw(self, window, cx));
-        let used = TextField::new(FieldId::MeterPercent(i), "Used, %").draw(self, window, cx);
-        let resets = TextField::new(FieldId::MeterResets(i), "Resets in (optional)").draw(self, window, cx);
+        let label = own.then(|| {
+            self.box_for(FieldId::MeterLabel(i), "Name")
+                .draw(self, window, cx)
+        });
+        let used = self
+            .box_for(FieldId::MeterPercent(i), "Used, %")
+            .draw(self, window, cx);
+        let resets = self
+            .box_for(FieldId::MeterResets(i), "Resets in (optional)")
+            .draw(self, window, cx);
         div()
             .flex()
             .flex_col()
@@ -557,8 +618,10 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Its words end where the boxes under it do.
         Button::quiet(format!("{id}-remove-{i}"), label)
             .small()
+            .flush_end()
             .enabled(enabled)
             .on_click(move |this: &mut Self, _, _| {
                 if let Some(c) = this.model.edit.as_mut().and_then(|e| e.content.as_mut()) {
@@ -568,8 +631,6 @@ impl Manager {
             })
             .draw(self, window, cx)
             .ml_auto()
-            // Its words end where the boxes under it do.
-            .mr(px(-9.0))
             .into_any_element()
     }
 
@@ -622,8 +683,17 @@ impl Manager {
 
     // ---- a template's form ------------------------------------------------------------------------
 
+    /// A box on one of Pages' forms, with what is wrong with it if it is this one.
+    fn box_for(&self, id: FieldId, label: impl Into<SharedString>) -> TextField<Self> {
+        TextField::new(id, label).error(self.wrong_with(id))
+    }
+
     /// Runs `f` on the template form in one of the two places a form can be.
     fn with_form(&mut self, slot: FormSlot, f: impl FnOnce(&mut TemplateForm)) {
+        if let (FormSlot::Edit, Some(e)) = (slot, self.model.edit.as_mut()) {
+            // It was about the old answer.
+            e.error = None;
+        }
         let form = match slot {
             FormSlot::Add => self.model.add.form.as_mut(),
             FormSlot::Edit => self.model.edit.as_mut().and_then(|e| e.form.as_mut()),
@@ -645,11 +715,17 @@ impl Manager {
             FormSlot::Edit => self.model.edit.as_ref().and_then(|e| e.form.clone()),
         };
         let Some(form) = form else { return Vec::new() };
+        let room = match slot {
+            FormSlot::Add => Width::Wide.room(window),
+            FormSlot::Edit => editor_room(window),
+        };
         let mut out = Vec::new();
         for (i, setting) in form.template.settings.iter().enumerate() {
             let hint = form.hint(i);
             let label = setting.label.clone();
             let id = format!("{slot:?}-setting-{i}");
+            let at = FieldId::Form(slot, i);
+            let wrong = self.wrong_with(at);
             out.push(match &form.inputs[i] {
                 Input::Text(_) | Input::Number(_) => {
                     let optional = !form.required(i) && setting.default.is_none();
@@ -658,7 +734,7 @@ impl Manager {
                     } else {
                         label
                     };
-                    TextField::new(FieldId::Form(slot, i), label)
+                    self.box_for(FieldId::Form(slot, i), label)
                         .hint(hint)
                         .draw(self, window, cx)
                         .into_any_element()
@@ -668,6 +744,8 @@ impl Manager {
                     let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
                     let chosen = options.iter().position(|o| o.chosen).unwrap_or(usize::MAX);
                     let pick = Segmented::new(id, label.clone(), &labels, chosen)
+                        .within(room)
+                        .wrong(wrong.is_some())
                         .on_choose(move |this: &mut Self, n, _, _| {
                             this.with_form(slot, |f| {
                                 if let Some(o) = f.options(i).get(n) {
@@ -676,7 +754,7 @@ impl Manager {
                             })
                         })
                         .draw(self, window, cx);
-                    labelled(label, pick, hint).into_any_element()
+                    self.answer(at, label, pick, hint, wrong)
                 }
                 Input::Multi(_) => {
                     let ticks: Vec<_> = form
@@ -691,8 +769,8 @@ impl Manager {
                                 .draw(self, window, cx)
                         })
                         .collect();
-                    labelled(label, div().flex().flex_col().px(px(8.0)).children(ticks), hint)
-                        .into_any_element()
+                    let ticks = div().flex().flex_col().px(px(8.0)).children(ticks);
+                    self.answer(at, label, ticks, hint, wrong)
                 }
                 Input::YesNo(yes) => {
                     let pick = Segmented::new(id, label.clone(), &["Yes", "No"], usize::from(!*yes))
@@ -700,11 +778,27 @@ impl Manager {
                             this.with_form(slot, |f| f.set_yes_no(i, n == 0))
                         })
                         .draw(self, window, cx);
-                    labelled(label, pick, hint).into_any_element()
+                    self.answer(at, label, pick, hint, wrong)
                 }
             });
         }
         out
+    }
+
+    /// The answer to a setting that isn't a text box, laid out as one is, with what is wrong with it.
+    fn answer(
+        &mut self,
+        at: FieldId,
+        label: String,
+        what: impl IntoElement,
+        hint: String,
+        wrong: Option<String>,
+    ) -> AnyElement {
+        let drawn = match wrong {
+            Some(words) => labelled(label, what, "").child(text::meta(words).text_color(c(BAD_TEXT))),
+            None => labelled(label, what, hint),
+        };
+        kit::shown_as(self, &field_key::<Self>(at), drawn).into_any_element()
     }
 
     // ---- New page ---------------------------------------------------------------------------------
@@ -731,7 +825,7 @@ impl Manager {
             return dialog
                 .width(Width::Wide)
                 .body(move |this: &mut Self, window, cx| {
-                    let error = this.model.add.form.as_ref().and_then(|f| f.error.clone());
+                    let error = this.unplaced_error();
                     steps_body()
                         .children(this.problem_here())
                         .child(text::muted(about))
@@ -845,6 +939,7 @@ impl Manager {
         let working = self.model.working();
         vec![
             Button::quiet("new-page-back", "Back")
+                .flush()
                 .enabled(!working)
                 .on_click(|this: &mut Self, _, _| this.model.leave_form())
                 .draw(self, window, cx)
@@ -853,7 +948,10 @@ impl Manager {
             self.close_button("Cancel", window, cx),
             Button::main("new-page-add", if working { "Adding" } else { "Add page" })
                 .enabled(self.model.busy.is_none())
-                .on_click(move |this: &mut Self, _, cx| add(this, cx))
+                .on_click(move |this: &mut Self, _, cx| {
+                    this.wrong = None;
+                    add(this, cx);
+                })
                 .draw(self, window, cx)
                 .into_any_element(),
         ]
@@ -864,7 +962,8 @@ impl Manager {
         let Some(form) = self.model.add.helper_page.clone() else {
             return div();
         };
-        let title = TextField::new(FieldId::HelperPageTitle, "Title")
+        let title = self
+            .box_for(FieldId::HelperPageTitle, "Title")
             .hint(format!("Up to {MAX_TITLE_LEN} characters."))
             .draw(self, window, cx);
         let names: Vec<String> = HELPER_PAGE_KINDS
@@ -877,6 +976,7 @@ impl Manager {
             .position(|k| *k == form.shape)
             .unwrap_or(usize::MAX);
         let kind = Segmented::new("helper-page-kind", "Kind of page", &labels, chosen)
+            .within(Width::Wide.room(window))
             .on_choose(|this: &mut Self, i, _, _| {
                 if let (Some(f), Some(k)) = (this.model.add.helper_page.as_mut(), HELPER_PAGE_KINDS.get(i)) {
                     f.choose_kind(*k);
@@ -884,14 +984,14 @@ impl Manager {
             })
             .draw(self, window, cx);
         let custom = form.shape.is_none().then(|| {
-            TextField::new(FieldId::HelperPageKind, "Your kind")
+            self.box_for(FieldId::HelperPageKind, "Your kind")
                 .hint(
                     "A name, a slash and a version, such as nearby-flights/1. Only a display whose firmware knows \
                      this kind can draw it.",
                 )
                 .draw(self, window, cx)
         });
-        let feed = TextField::new(FieldId::HelperPageFeed, "Feed")
+        let feed = self.box_for(FieldId::HelperPageFeed, "Feed")
             .hint(
                 "The name your helper sends to, such as bus-times: lower-case letters, digits and single hyphens.",
             )
@@ -906,22 +1006,18 @@ impl Manager {
             .child(labelled("Kind of page", kind, ""))
             .children(custom)
             .child(feed)
-            .children(form.error.map(|e| form_error(&e)))
+            .children(self.unplaced_error().map(|e| form_error(&e)))
+    }
+
+    /// What is wrong with New page's form, if that is about no one field.
+    fn unplaced_error(&self) -> Option<FormError> {
+        self.model.form_error().filter(|e| e.at.is_none()).cloned()
     }
 
     /// What was just done, or what went wrong, at the top of the steps after a page is added.
     fn said_here(&self) -> Option<AnyElement> {
         let n = self.model.notice.as_ref()?;
-        let lead = if n.title.ends_with(['.', '?', '!']) {
-            n.title.clone()
-        } else {
-            format!("{}.", n.title)
-        };
-        Some(
-            Notice::new(notice_tone(n.tone), lead, n.detail.clone())
-                .draw("dialog-notice")
-                .into_any_element(),
-        )
+        Some(self.said(n).draw("dialog-notice").into_any_element())
     }
 
     /// What to do once by hand after adding: the command, with a Copy button.
@@ -1151,8 +1247,39 @@ fn pair(a: Div, b: Div) -> Div {
         .child(div().flex_1().min_w_0().child(b))
 }
 
-/// What is wrong with a form's answers.
-fn form_error(words: &str) -> impl IntoElement {
+/// The width there is for the editor's boxes.
+fn editor_room(window: &Window) -> f32 {
+    let width = if narrow(window) { EDITOR_NARROW } else { EDITOR };
+    width - 2.0 * (SPACE_CARD + 1.0)
+}
+
+const NOT_SAVED: &str = "Not saved";
+
+/// The dot beside a page's state, for one that needs a look and one that is live.
+fn status_dot(row: &PageRow) -> Option<Tone> {
+    if row.unsaved || row.stale {
+        Some(Tone::Warn)
+    } else {
+        row.live.then_some(Tone::Good)
+    }
+}
+
+/// Something to know about the changes in the editor, above its buttons.
+fn remark(id: &'static str, words: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(words)
+        .flex()
+        .items_start()
+        .gap(px(8.0))
+        .child(dot(Tone::Warn).mt(px(5.0)))
+        .child(text::small(words).flex_1().min_w_0())
+}
+
+/// What is wrong with a form's answers as a whole.
+fn form_error(e: &FormError) -> impl IntoElement {
+    let words = &e.words;
     // The first sentence is the heading.
     let end = words.find(". ").map_or(words.len(), |i| i + 1);
     let (lead, rest) = words.split_at(end);

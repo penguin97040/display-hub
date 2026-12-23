@@ -33,7 +33,7 @@ impl Manager {
             .flex_col()
             .min_h_0()
             .child(head)
-            .child(self.columns("hub", left, right, window))
+            .child(self.columns("hub", left, right, window, cx))
     }
 
     /// Opens "How to update the hub".

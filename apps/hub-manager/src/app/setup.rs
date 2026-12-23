@@ -68,7 +68,7 @@ impl Manager {
             .flex_1()
             .flex_col()
             .min_h_0()
-            .child(scroll_area(self, "setup", content).flex_1())
+            .child(scroll_area(self, "setup", content, cx).flex_1())
     }
 
     fn install_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {

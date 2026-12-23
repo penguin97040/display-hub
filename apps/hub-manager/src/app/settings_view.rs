@@ -54,7 +54,7 @@ impl Manager {
                     .pb(px(12.0))
                     .child(switch),
             )
-            .child(self.columns("settings", left, right, window))
+            .child(self.columns("settings", left, right, window, cx))
     }
 
     // ---- general -----------------------------------------------------------------------------------
@@ -63,7 +63,7 @@ impl Manager {
         let mut body = card_body().pt(px(6.0));
         if let Some(hub) = self.model.hub.clone() {
             let open = self.key_details.as_deref() == Some(HUB_KEY);
-            let details = self.details_button(HUB_KEY, open, window, cx);
+            let details = Self::details_button(HUB_KEY, open).flush().draw(self, window, cx);
             body = body
                 .child(fact("Name on the hub", hub.label.clone()))
                 .child(fact("Connected", nz_date(hub.paired_at)))
@@ -92,8 +92,7 @@ impl Manager {
                         .pt(px(4.0)),
                     );
             }
-            // The button's words line up with the facts, so its padding goes outside.
-            body = body.child(div().flex().ml(px(-9.0)).pt(px(4.0)).child(details));
+            body = body.child(div().flex().pt(px(4.0)).child(details));
         }
         let disconnect = Button::danger("disconnect", "Disconnect from hub")
             .enabled(self.model.busy.is_none())

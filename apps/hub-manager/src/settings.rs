@@ -63,7 +63,7 @@ impl SavedHub {
 struct FileV1 {
     version: u32,
     hub: Option<SavedHub>,
-    /// The person closed the setup checklist on the Overview. Older files don't have this.
+    /// The person closed the setup checklist on Displays. Older files don't have this.
     #[serde(default)]
     guide_dismissed: bool,
 }

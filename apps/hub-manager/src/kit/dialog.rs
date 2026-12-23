@@ -23,6 +23,24 @@ pub enum Width {
     ExtraWide,
 }
 
+impl Width {
+    fn most(self) -> f32 {
+        match self {
+            Width::Normal => SIZE_DIALOG,
+            Width::Wide => SIZE_DIALOG_WIDE,
+            Width::ExtraWide => SIZE_DIALOG_EXTRA_WIDE,
+        }
+    }
+
+    /// The width there is for its content in this window.
+    pub fn room(self, window: &Window) -> f32 {
+        let panel = self
+            .most()
+            .min(f32::from(window.viewport_size().width) - 2.0 * SPACE_DIALOG);
+        panel - 2.0 * (SPACE_DIALOG + 1.0)
+    }
+}
+
 type Draw<V, T> = Box<dyn FnOnce(&mut V, &mut Window, &mut Context<V>) -> T>;
 
 /// A dialog to hand to [`super::screen`].
@@ -61,7 +79,9 @@ impl<V: View> Dialog<V> {
         self
     }
 
-    /// A wizard's step names above the title, and the current one, counted from 0.
+    /// A wizard's step names above the title, and the current one, counted from 0. The one Add a
+    /// display wizard will use it.
+    #[allow(dead_code)]
     pub fn steps(mut self, names: &[&str], now: usize) -> Self {
         self.steps = names.iter().map(|n| n.to_string().into()).collect();
         self.step = now;
@@ -122,13 +142,9 @@ impl<V: View> Dialog<V> {
             .pt(px(12.0))
             .pb(px(4.0))
             .children(content);
-        let scrolling = scroll_area(view, scroll_id, inside);
+        let scrolling = scroll_area(view, scroll_id, inside, cx);
         let panel = view.kit().dialog.as_ref().map(|d| d.panel.clone());
-        let width = match self.width {
-            Width::Normal => SIZE_DIALOG,
-            Width::Wide => SIZE_DIALOG_WIDE,
-            Width::ExtraWide => SIZE_DIALOG_EXTRA_WIDE,
-        };
+        let width = self.width.most();
         div()
             .id("scrim")
             .occlude()
