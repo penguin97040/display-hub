@@ -41,8 +41,8 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, div, point, prelude::*, px, AnyElement, Bounds, BoxShadow, Context, Div, ElementId, FocusHandle,
-    KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, SharedString,
-    Stateful, Window,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
+    SharedString, Stateful, Window,
 };
 
 pub use button::Button;
@@ -82,17 +82,50 @@ pub trait View: Render + Sized {
     /// number (Command on a Mac). The number can be past the last tab.
     fn section(&mut self, _index: usize, _window: &mut Window, _cx: &mut Context<Self>) {}
 
-    /// Any other key. Not called while a dialog or a menu is open.
+    /// Any other key. Not called while a dialog or a menu is open, nor for the Enter or Space that
+    /// uses the control with focus.
     fn key_down(&mut self, _e: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
 /// Where the control that Tab moved to is, in the window.
 type Reached = Rc<Cell<Option<Bounds<Pixels>>>>;
 
+/// Whether a control can have focus this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    /// Not drawn, or not yet.
+    Gone,
+    /// Drawn, but turned off: it isn't focusable, so keys sent to it would reach nothing.
+    Off,
+    On,
+}
+
+/// Focus handles by control. A control keeps its handle while it is turned off.
+type Handles<H> = HashMap<SharedString, (H, Presence)>;
+
+/// The handle that `is` picks out, if its control can have focus.
+fn usable<H: Clone>(handles: &Handles<H>, is: impl Fn(&SharedString, &H) -> bool) -> Option<H> {
+    handles
+        .iter()
+        .find(|(id, (h, at))| *at == Presence::On && is(id, h))
+        .map(|(_, (h, _))| h.clone())
+}
+
+/// Ends a frame: drops the handles it didn't draw, and tells whether the one with focus belongs to a
+/// control that can't have it any more.
+fn end_frame<H>(handles: &mut Handles<H>, focused: impl Fn(&H) -> bool) -> bool {
+    let mut lost = false;
+    handles.retain(|_, (h, at)| {
+        let was = std::mem::replace(at, Presence::Gone);
+        lost |= was != Presence::On && focused(h);
+        was != Presence::Gone
+    });
+    lost
+}
+
 /// What the parts remember between frames. One per window, held by its view.
 pub struct Kit<V: View> {
-    /// Focus handles by control, and whether this frame drew them.
-    focus: HashMap<SharedString, (FocusHandle, bool)>,
+    focus: Handles<FocusHandle>,
     /// Takes focus when the focused control goes away, so keys still reach the window.
     root: FocusHandle,
     hovered: Option<SharedString>,
@@ -166,14 +199,14 @@ impl<V: View> Kit<V> {
     }
 
     /// The control's focus handle. Behind an open dialog it isn't a tab stop.
-    fn handle(&mut self, id: &SharedString, cx: &mut Context<V>) -> FocusHandle {
+    fn handle(&mut self, id: &SharedString, enabled: bool, cx: &mut Context<V>) -> FocusHandle {
         let stop = self.dialog.is_none() || self.in_dialog;
         let e = self
             .focus
             .entry(id.clone())
-            .or_insert_with(|| (cx.focus_handle(), false));
+            .or_insert_with(|| (cx.focus_handle(), Presence::Gone));
         e.0 = e.0.clone().tab_stop(stop);
-        e.1 = true;
+        e.1 = if enabled { Presence::On } else { Presence::Off };
         e.0.clone()
     }
 
@@ -183,14 +216,10 @@ impl<V: View> Kit<V> {
         (self.tabbed && handle.is_focused(window)).then(|| self.reached.clone())
     }
 
-    /// Drops handles this frame didn't draw. If one had focus, the dialog or the window takes it.
+    /// Ends the frame for the focus handles. If the control with focus went away or was turned off,
+    /// the dialog or the window takes it.
     fn prune_focus(&mut self, window: &mut Window, cx: &mut Context<V>) {
-        let mut lost = false;
-        self.focus.retain(|_, (h, drawn)| {
-            let keep = std::mem::replace(drawn, false);
-            lost |= !keep && h.is_focused(window);
-            keep
-        });
+        let lost = end_frame(&mut self.focus, |h| h.is_focused(window));
         if lost || window.focused(cx).is_none() {
             let to = match &self.dialog {
                 Some(d) => d.panel.clone(),
@@ -205,6 +234,8 @@ impl<V: View> Kit<V> {
 struct Control {
     id: SharedString,
     handle: FocusHandle,
+    /// What a mouse press on it gives focus to: itself, unless it is part of something else.
+    press_focus: FocusHandle,
     enabled: bool,
     hot: bool,
     down: bool,
@@ -222,7 +253,7 @@ impl Control {
         cx: &mut Context<V>,
     ) -> Self {
         let kit = view.kit();
-        let handle = kit.handle(id, cx);
+        let handle = kit.handle(id, enabled, cx);
         #[allow(unused_mut)]
         let mut this = Self {
             id: id.clone(),
@@ -230,7 +261,8 @@ impl Control {
             hot: enabled && kit.hovered.as_ref() == Some(id),
             down: enabled && kit.pressed.as_ref() == Some(id),
             ring: enabled && handle.is_focused(window) && window.last_input_was_keyboard(),
-            reached: kit.tabbed_to(&handle, window),
+            reached: enabled.then(|| kit.tabbed_to(&handle, window)).flatten(),
+            press_focus: handle.clone(),
             handle,
         };
         #[cfg(feature = "dev-gallery")]
@@ -252,7 +284,7 @@ impl Control {
         cx: &mut Context<V>,
     ) -> Stateful<Div> {
         let (hover_id, press_id) = (self.id.clone(), self.id.clone());
-        let (enabled, handle) = (self.enabled, self.handle.clone());
+        let (enabled, press_focus) = (self.enabled, self.press_focus.clone());
         div()
             .id(ElementId::Name(self.id.clone()))
             .relative()
@@ -266,18 +298,18 @@ impl Control {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    if enabled {
-                        // Also what a menu or a dialog it opens gives focus back to.
-                        window.focus(&handle, cx);
+            // Any button: GPUI gives focus to what is under the pointer whichever is pressed.
+            .on_any_mouse_down(cx.listener(move |view, e: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    // Also what a menu or a dialog it opens gives focus back to.
+                    window.focus(&press_focus, cx);
+                    if e.button == MouseButton::Left {
                         view.kit().pressed = Some(press_id.clone());
-                        cx.notify();
                     }
-                }),
-            )
+                    cx.notify();
+                }
+            }))
             .when(!enabled, |d| {
                 d.a11y_synthetic_children(|b| b.parent_node().set_disabled())
             })
@@ -355,13 +387,13 @@ pub fn screen<V: View>(
     // Before the body is drawn, so its controls know whether a dialog is over them.
     let moved = dialog::sync(view, dialog.as_ref(), window, cx);
     let body = body(view, window, cx);
-    menu::sweep(view, window, cx);
     let over = dialog.map(|d| {
         view.kit().in_dialog = true;
         let drawn = d.draw(view, window, cx);
         view.kit().in_dialog = false;
         track_pointer(drawn, cx)
     });
+    menu::sweep(view, window, cx);
     let root = div()
         .id("kit-root")
         .track_focus(&view.kit().root)
@@ -426,12 +458,13 @@ enum Route {
     PreviousStop,
     CloseDialog,
     Section(usize),
-    /// A dialog is open and has no use for it.
+    /// A dialog is open and has no use for it, or it is used by the control it was pressed on.
     Nowhere,
     View,
 }
 
-fn route(key: &str, m: &Modifiers, menu: bool, dialog: bool) -> Route {
+/// `on_control` is whether a control has focus, rather than the window or a dialog.
+fn route(key: &str, m: &Modifiers, menu: bool, dialog: bool, on_control: bool) -> Route {
     let command = if MAC { m.platform } else { m.control };
     match key {
         _ if menu => Route::Menu,
@@ -439,6 +472,7 @@ fn route(key: &str, m: &Modifiers, menu: bool, dialog: bool) -> Route {
         "tab" => Route::NextStop,
         "escape" if dialog => Route::CloseDialog,
         _ if dialog => Route::Nowhere,
+        "enter" | "space" if on_control && !m.modified() => Route::Nowhere,
         _ if command && !m.shift && !m.alt => match key.parse::<usize>() {
             Ok(n @ 1..=9) => Route::Section(n - 1),
             _ => Route::View,
@@ -451,8 +485,9 @@ fn key_down<V: View>(view: &mut V, e: &KeyDownEvent, window: &mut Window, cx: &m
     let kit = view.kit();
     kit.tabbed = e.keystroke.key == "tab" && kit.menu.is_none();
     let (menu, dialog) = (kit.menu.is_some(), kit.dialog.is_some());
+    let on_control = kit.focus.values().any(|(h, _)| h.is_focused(window));
     let key = e.keystroke.key.as_str();
-    match route(key, &e.keystroke.modifiers, menu, dialog) {
+    match route(key, &e.keystroke.modifiers, menu, dialog, on_control) {
         Route::Menu => menu::key_down(view, key, window, cx),
         Route::NextStop => window.focus_next(cx),
         Route::PreviousStop => window.focus_prev(cx),
@@ -486,27 +521,80 @@ mod tests {
 
     #[test]
     fn section_shortcuts_stop_while_a_dialog_or_menu_is_open() {
-        assert_eq!(route("2", &command(), false, false), Route::Section(1));
-        assert_eq!(route("2", &command(), false, true), Route::Nowhere);
-        assert_eq!(route("2", &command(), true, false), Route::Menu);
-        assert_eq!(route("0", &command(), false, false), Route::View);
-        assert_eq!(route("2", &Modifiers::none(), false, false), Route::View);
+        assert_eq!(route("2", &command(), false, false, false), Route::Section(1));
+        assert_eq!(route("2", &command(), false, true, false), Route::Nowhere);
+        assert_eq!(route("2", &command(), true, false, false), Route::Menu);
+        assert_eq!(route("0", &command(), false, false, false), Route::View);
+        assert_eq!(route("2", &Modifiers::none(), false, false, false), Route::View);
     }
 
     #[test]
     fn escape_closes_the_menu_before_the_dialog() {
         let none = Modifiers::none();
-        assert_eq!(route("escape", &none, true, true), Route::Menu);
-        assert_eq!(route("escape", &none, false, true), Route::CloseDialog);
-        assert_eq!(route("escape", &none, false, false), Route::View);
+        assert_eq!(route("escape", &none, true, true, false), Route::Menu);
+        assert_eq!(route("escape", &none, false, true, false), Route::CloseDialog);
+        assert_eq!(route("escape", &none, false, false, false), Route::View);
     }
 
     #[test]
     fn tab_still_moves_inside_a_dialog() {
-        assert_eq!(route("tab", &Modifiers::none(), false, true), Route::NextStop);
         assert_eq!(
-            route("tab", &Modifiers::shift(), false, true),
+            route("tab", &Modifiers::none(), false, true, false),
+            Route::NextStop
+        );
+        assert_eq!(
+            route("tab", &Modifiers::shift(), false, true, false),
             Route::PreviousStop
         );
+    }
+
+    #[test]
+    fn enter_and_space_on_a_control_are_only_the_controls() {
+        let none = Modifiers::none();
+        for key in ["enter", "space"] {
+            assert_eq!(route(key, &none, false, false, true), Route::Nowhere, "{key}");
+            assert_eq!(route(key, &none, false, false, false), Route::View, "{key}");
+            assert_eq!(route(key, &none, true, false, true), Route::Menu, "{key}");
+            assert_eq!(route(key, &command(), false, false, true), Route::View, "{key}");
+        }
+        assert_eq!(route("f5", &none, false, false, true), Route::View);
+    }
+
+    fn handles() -> Handles<u8> {
+        HashMap::from([
+            ("on".into(), (1, Presence::On)),
+            ("off".into(), (2, Presence::Off)),
+            ("gone".into(), (3, Presence::Gone)),
+        ])
+    }
+
+    #[test]
+    fn focus_is_lost_when_its_control_goes_away_or_is_turned_off() {
+        assert!(!end_frame(&mut handles(), |h| *h == 1), "still usable");
+        assert!(end_frame(&mut handles(), |h| *h == 2), "turned off");
+        assert!(end_frame(&mut handles(), |h| *h == 3), "gone");
+        assert!(!end_frame(&mut handles(), |_| false), "focus is elsewhere");
+    }
+
+    #[test]
+    fn a_control_that_is_turned_off_keeps_its_handle_and_one_that_is_gone_does_not() {
+        let mut all = handles();
+        end_frame(&mut all, |_| false);
+        assert_eq!(
+            all.get("on"),
+            Some(&(1, Presence::Gone)),
+            "ready for the next frame"
+        );
+        assert_eq!(all.get("off"), Some(&(2, Presence::Gone)));
+        assert_eq!(all.get("gone"), None);
+    }
+
+    #[test]
+    fn only_a_usable_control_is_given_focus() {
+        for (id, handle) in [("on", Some(1)), ("off", None), ("gone", None), ("never", None)] {
+            assert_eq!(usable(&handles(), |i, _| i == id), handle, "{id}");
+        }
+        assert_eq!(usable(&handles(), |_, h| *h == 1), Some(1));
+        assert_eq!(usable(&handles(), |_, h| *h == 2), None);
     }
 }

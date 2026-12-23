@@ -19,6 +19,8 @@ use crate::kit::{
 pub enum Ask {
     Update,
     Add,
+    /// A form whose main button turns itself off, with a "…" menu in it.
+    Work,
 }
 
 /// What a scene starts with.
@@ -29,6 +31,10 @@ pub struct State {
     pub menu: bool,
     /// Only one display.
     pub one: bool,
+    /// "Add a display" opens [`Ask::Work`] instead.
+    pub work: bool,
+    /// The work that dialog starts is under way, so the buttons that start it are off.
+    pub busy: bool,
     pub asking: Option<Ask>,
 }
 
@@ -197,6 +203,7 @@ impl Render for Sample {
         let dialog = self.state.asking.map(|ask| match ask {
             Ask::Update => update_dialog(),
             Ask::Add => add_dialog(),
+            Ask::Work => work_dialog(self.state.busy),
         });
         kit::screen(self, dialog, window, cx, |this, window, cx| {
             let bar = top_bar(this.section, !this.state.offline, !this.state.one).draw(this, window, cx);
@@ -279,7 +286,10 @@ impl Sample {
     fn head(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let add = Button::main("add-display", "Add a display")
             .icon(Icon::Plus)
-            .on_click(|this: &mut Self, _, _| this.state.asking = Some(Ask::Add))
+            .enabled(!self.state.busy)
+            .on_click(|this: &mut Self, _, _| {
+                this.state.asking = Some(if this.state.work { Ask::Work } else { Ask::Add });
+            })
             .draw(self, window, cx);
         let (count, note) = match (self.state.offline, self.state.one) {
             (true, _) => ("2 displays", "Status unknown while the hub can't be reached"),
@@ -343,7 +353,9 @@ impl Sample {
         let menu = Menu::new(format!("more-{id}"), format!("More for {name}"))
             .item("Rename", |_, _, _| {})
             .item("Reinstall firmware over USB…", |_, _, _| {})
-            .item("Install another version…", |_, _, _| {})
+            .item("Install another version…", |this: &mut Self, _, _| {
+                this.state.asking = Some(Ask::Update);
+            })
             .rule()
             .danger("Remove display…", |_, _, _| {})
             .draw(self, window, cx)
@@ -603,6 +615,53 @@ fn add_dialog() -> Dialog<Sample> {
                     .draw(this, window, cx)
                     .into_any_element(),
                 Button::main("install", "Erase and install")
+                    .draw(this, window, cx)
+                    .into_any_element(),
+            ]
+        })
+}
+
+/// Not a real dialog: it holds what the keyboard could get lost in. Its main button turns itself off
+/// and may be off from the start, its secret field has a button inside, and it has a "…" menu.
+fn work_dialog(busy: bool) -> Dialog<Sample> {
+    Dialog::new("work", "Change the Wi-Fi password")
+        .start_on("work")
+        .on_close(dismiss)
+        .body(move |this, window, cx| {
+            let menu = Menu::new("more-work", "More for this password")
+                .item("Clear it", |this: &mut Sample, _, _| this.password.set(""))
+                .item("Add a display…", |this: &mut Sample, _, _| {
+                    this.state.asking = Some(Ask::Add);
+                })
+                .draw(this, window, cx);
+            let password = TextField::new(FieldId::Password, "Wi-Fi password").draw(this, window, cx);
+            let words = if busy {
+                "Sending it to Kitchen."
+            } else {
+                "Kitchen needs the new one."
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(text::muted(words).flex_1())
+                        .child(menu),
+                )
+                .child(password)
+        })
+        .buttons(move |this, window, cx| {
+            vec![
+                Button::secondary("cancel", "Cancel")
+                    .on_click(dismiss)
+                    .draw(this, window, cx)
+                    .into_any_element(),
+                Button::main("work", if busy { "Sending" } else { "Send" })
+                    .enabled(!busy)
+                    .on_click(|this: &mut Sample, _, _| this.state.busy = true)
                     .draw(this, window, cx)
                     .into_any_element(),
             ]

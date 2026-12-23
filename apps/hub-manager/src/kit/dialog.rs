@@ -11,7 +11,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, Div, FocusHandle, SharedStr
 
 use super::text::{self, sized};
 use super::tokens::*;
-use super::{scroll_area, shadow, Action, View};
+use super::{scroll_area, shadow, usable, Action, View};
 
 /// How wide a dialog gets, if the window has room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +67,8 @@ impl<V: View> Dialog<V> {
     }
 
     /// The control that has focus when the dialog opens: a button's id, or a field's
-    /// ([`super::field_key`]). Without it, the first Tab goes to the first control.
+    /// ([`super::field_key`]). Without it, or if that control is turned off, the first Tab goes
+    /// to the first control.
     pub fn start_on(mut self, control: impl Into<SharedString>) -> Self {
         self.start_on = Some(control.into());
         self
@@ -248,17 +249,17 @@ pub(super) fn sync<V: View>(
     }
 }
 
-/// Moves focus into a dialog that just opened, or back to where it was before.
+/// Moves focus into a dialog that just opened, or back to where it was before. A control that is gone
+/// or turned off can't take it: the dialog itself does, or the window.
 pub(super) fn settle<V: View>(view: &mut V, moved: Moved, window: &mut Window, cx: &mut Context<V>) {
     let kit = view.kit();
     let to = match moved {
         Moved::No => return,
         Moved::Opened(start_on) => start_on
-            .and_then(|id| kit.focus.get(&id).map(|(h, _)| h.clone()))
+            .and_then(|id| usable(&kit.focus, |i, _| *i == id))
             .or_else(|| kit.dialog.as_ref().map(|d| d.panel.clone())),
-        // Only if it's still on the screen.
         Moved::Closed(back) => back
-            .filter(|b| kit.focus.values().any(|(h, drawn)| *drawn && h == b))
+            .and_then(|b| usable(&kit.focus, |_, h| *h == b))
             .or_else(|| Some(kit.root.clone())),
     };
     // Once this frame is drawn: GPUI ignores a focus change's request to redraw while it is drawing,

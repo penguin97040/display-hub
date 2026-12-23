@@ -315,7 +315,8 @@ fn choose<V: View>(view: &mut V, index: usize, window: &mut Window, cx: &mut Con
     }
 }
 
-/// Forgets a menu whose button this frame didn't draw, so it can't hold on to the keyboard.
+/// Forgets a menu whose button this frame didn't draw, so it can't hold on to the keyboard. Call it
+/// once everything is drawn, the dialog too: the button can be in there.
 pub(super) fn sweep<V: View>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
     match &mut view.kit().menu {
         Some(open) if open.drawn => open.drawn = false,

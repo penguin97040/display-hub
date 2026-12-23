@@ -8,8 +8,8 @@ use std::rc::Rc;
 use gpui::accesskit::Role;
 use gpui::{
     canvas, div, fill, font, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context, CursorStyle,
-    Div, ElementId, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ShapedLine, SharedString,
-    Stateful, TextRun, Window,
+    Div, ElementId, FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ShapedLine,
+    SharedString, Stateful, TextRun, Window,
 };
 
 use super::text::{self, sized};
@@ -95,7 +95,7 @@ impl<V: View> TextField<V> {
     fn input(self, f: Field, view: &mut V, window: &Window, cx: &mut Context<V>) -> Stateful<Div> {
         let id = self.id;
         let key = field_key::<V>(id);
-        let handle = view.kit().handle(&key, cx);
+        let handle = view.kit().handle(&key, true, cx);
         #[allow(unused_mut)]
         let mut focused = handle.is_focused(window);
         #[cfg(feature = "dev-gallery")]
@@ -104,9 +104,11 @@ impl<V: View> TextField<V> {
         }
         let bounds = view.kit().field_bounds.clone();
         let reached = view.kit().tabbed_to(&handle, window);
-        let reveal = f.secret.then(|| self.reveal(f.revealed, view, window, cx));
+        let reveal = f
+            .secret
+            .then(|| self.reveal(f.revealed, &handle, view, window, cx));
         let about = self.error.clone().unwrap_or(self.hint.clone());
-        let click = handle.clone();
+        let (click, own) = (handle.clone(), handle.clone());
         let face = Face {
             mono: self.mono,
             shown: f.shown().into(),
@@ -141,9 +143,12 @@ impl<V: View> TextField<V> {
                     cx.notify();
                 }),
             )
-            .on_key_down(
-                cx.listener(move |view, e: &KeyDownEvent, window, cx| type_key(view, id, e, window, cx)),
-            )
+            .on_key_down(cx.listener(move |view, e: &KeyDownEvent, window, cx| {
+                // Keys pressed on the Show button come through here too, and aren't typing.
+                if own.is_focused(window) {
+                    type_key(view, id, e, window, cx);
+                }
+            }))
             // A text field shows its ring however it was reached: it's where typing goes.
             .when(focused, |d| d.child(super::ring(RADIUS_CONTROL, 1.0)))
             .child(line(f, face, focused, id, bounds))
@@ -151,11 +156,21 @@ impl<V: View> TextField<V> {
             .children(reveal)
     }
 
-    fn reveal(&self, shown: bool, view: &mut V, window: &Window, cx: &mut Context<V>) -> Stateful<Div> {
+    /// The Show and Hide button, inside the box of the field that `field` is the focus handle of.
+    fn reveal(
+        &self,
+        shown: bool,
+        field: &FocusHandle,
+        view: &mut V,
+        window: &Window,
+        cx: &mut Context<V>,
+    ) -> Stateful<Div> {
         let id = self.id;
         let word = if shown { "Hide" } else { "Show" };
         let key: SharedString = format!("reveal-{id:?}").into();
-        let ctl = Control::new(view, &key, true, window, cx);
+        let mut ctl = Control::new(view, &key, true, window, cx);
+        // Someone who clicks it to check what they typed goes on typing.
+        ctl.press_focus = field.clone();
         let toggle = Rc::new(move |view: &mut V, _: &mut Window, _: &mut Context<V>| {
             if let Some(f) = view.field_mut(id) {
                 f.revealed = !f.revealed;

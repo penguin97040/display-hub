@@ -88,6 +88,29 @@ const SCENES: &[(&str, Scene)] = &[
             cx,
         )
     }),
+    // For trying the keyboard: Send turns itself off, and "…" is a menu in a dialog.
+    ("dialog-work", |_, cx| {
+        sample::view(
+            sample::State {
+                asking: Some(sample::Ask::Work),
+                work: true,
+                ..Default::default()
+            },
+            cx,
+        )
+    }),
+    // The same with Send off from the start, though focus is meant to start on it.
+    ("dialog-working", |_, cx| {
+        sample::view(
+            sample::State {
+                asking: Some(sample::Ask::Work),
+                work: true,
+                busy: true,
+                ..Default::default()
+            },
+            cx,
+        )
+    }),
 ];
 
 /// What to draw, from the command line.
