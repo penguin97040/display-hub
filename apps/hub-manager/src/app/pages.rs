@@ -1100,13 +1100,14 @@ impl Manager {
                     ))
                     .child(heading("On another computer", None).mb_0().mt(px(4.0)))
                     .child(text::muted(format!(
-                        "1. Connect a helper for {}, under Hub. On that computer, run hub-send login and paste the \
-                         helper string.",
+                        "1. Connect a helper for {}, under Hub, to get its helper string.",
                         steps.feed
                     )))
                     .child(div().flex().child(invite))
+                    .child(text::muted("2. On that computer, run this and paste the string:"))
+                    .child(this.command("feed-login", super::hub::OWN_LOGIN, window, cx))
                     .child(text::muted(
-                        "2. Your helper sends each page with this command, giving the page's data as JSON on \
+                        "3. Your helper sends each page with this command, giving the page's data as JSON on \
                          standard input:",
                     ))
                     .child(send)

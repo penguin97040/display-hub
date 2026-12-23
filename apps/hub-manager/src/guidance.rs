@@ -8,6 +8,7 @@ use hub_protocol::pairing::PairingError;
 use hub_protocol::ErrorCode;
 
 use crate::firmware::{BoardError, InstallError, Phase, Progress, Retry, Signer, SignerKind, Step};
+use crate::model::PairingHelp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -145,6 +146,11 @@ fn host_of(address: &str) -> &str {
     address.rsplit_once(':').map_or(address, |(h, _)| h)
 }
 
+/// Whether an address is a name that only the local network can look up.
+fn by_local_name(address: &str) -> bool {
+    host_of(address).to_ascii_lowercase().ends_with(".local")
+}
+
 /// Technical detail for showing: control characters dropped and length capped.
 fn one_line(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(300).collect()
@@ -173,23 +179,21 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
         ClientError::NameNotFound { host, detail } => Guidance::problem(
             "This PC can't find the hub's name",
             format!(
-                "This PC couldn't find {host}. Some Windows setups, and VPNs, can't look up .local names. On the Pi, \
-                 make a pairing string with its address instead: sudo -u display-hub hubd pair-admin --host <the Pi's \
-                 address>. Running hostname -I on the Pi shows its address. Details: {}",
+                "This PC couldn't find {host}. Some Windows setups, and VPNs, can't look up .local names. Use a \
+                 pairing string with the Pi's address in it instead: how to make one is under the string. Details: {}",
                 one_line(detail)
             ),
             Next::Retry,
         ),
         ClientError::Timeout
-            if doing == Doing::Pairing && host_of(address).to_ascii_lowercase().ends_with(".local") =>
+            if doing == Doing::Pairing && by_local_name(address) =>
         {
             Guidance::problem(
             "Can't reach the hub",
             format!(
                 "Nothing answered at {address}. Check the Raspberry Pi is switched on and on the same network as this \
-                 PC. If it is, this PC may be slow to look up .local names (some Windows setups and VPNs are): on the \
-                 Pi, make a pairing string with its address instead: sudo -u display-hub hubd pair-admin --host <the \
-                 Pi's address>. Running hostname -I on the Pi shows its address."
+                 PC. If it is, this PC may be slow to look up .local names (some Windows setups and VPNs are). Use a \
+                 pairing string with the Pi's address in it instead: how to make one is under the string."
             ),
             Next::Retry,
         )
@@ -219,21 +223,18 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
         ClientError::Status { .. } => match (e.code(), doing) {
             (Some(EnrolmentExpired), Doing::Pairing) => Guidance::problem(
                 "That pairing string has expired",
-                "Pairing strings work for 10 minutes. On the Pi, run sudo -u display-hub hubd pair-admin again and \
-                 paste the new one.",
+                "Each one works for 10 minutes. Make a new one on the Pi and paste it here.",
                 Next::None,
             ),
             (Some(EnrolmentUsed), Doing::Pairing) => Guidance::danger(
                 "That pairing string was already used",
-                "Each string works once, and the hub has recorded this attempt as an alarm. If you didn't use it \
-                 yourself, someone else may have seen it: on the Pi, run hubd admin list and revoke anything you \
-                 don't recognise. Then make a new string with hubd pair-admin.",
+                "Each one works once. Make a new one on the Pi and paste it here.",
                 Next::None,
             ),
             (Some(Unauthorised | TokenRevoked | Forbidden), _) => Guidance::problem(
                 "This PC isn't paired any more",
-                "The hub no longer accepts this PC's credential. It may have been revoked with hubd admin revoke. \
-                 Pair again with a new string from hubd pair-admin.",
+                "The hub no longer accepts this PC's credential. It may have been revoked on the hub. Pair again with \
+                 a new pairing string.",
                 Next::PairAgain,
             ),
             (Some(RateLimited), _) => Guidance::problem(
@@ -270,24 +271,29 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
     }
 }
 
-pub fn from_pairing(e: &PairingError) -> Guidance {
-    let title = match e {
-        PairingError::NotPairing => "That isn't a pairing string",
-        PairingError::Damaged => "Part of the pairing string is missing or mistyped",
-        PairingError::NoHost => "The pairing string has no hub address",
-    };
-    // A sentence of its own here, though not where it comes from.
-    let mut why = e.to_string();
-    if let Some(first) = why.get_mut(..1) {
-        first.make_ascii_uppercase();
+/// What is wrong with a pairing string before anything is sent, to say under it.
+pub fn from_pairing(e: &PairingError) -> &'static str {
+    match e {
+        PairingError::NotPairing => {
+            "That isn't a pairing string. Copy the whole line the hub printed, starting with dh1."
+        }
+        PairingError::Damaged => {
+            "Part of the pairing string is missing or mistyped. Copy the whole line again, starting with dh1."
+        }
+        PairingError::NoHost => {
+            "That pairing string has no hub address in it. Make a new one on the Pi and paste it here."
+        }
     }
-    Guidance::problem(
-        title,
-        format!(
-            "{why}. On the Pi, run sudo -u display-hub hubd pair-admin, then copy the whole line starting with dh1."
-        ),
-        Next::None,
-    )
+}
+
+/// What more there is to do about a pairing string that failed like this.
+pub fn pairing_help(e: &ClientError, address: &str) -> Option<PairingHelp> {
+    match e {
+        ClientError::NameNotFound { .. } => Some(PairingHelp::ByAddress),
+        ClientError::Timeout if by_local_name(address) => Some(PairingHelp::ByAddress),
+        _ if e.code() == Some(ErrorCode::EnrolmentUsed) => Some(PairingHelp::Used),
+        _ => None,
+    }
 }
 
 pub fn from_store(detail: &str) -> Guidance {
@@ -451,6 +457,13 @@ pub fn paused_words(name: &str) -> String {
     )
 }
 
+/// The first sentence of some words, and the rest, for where the first is set apart.
+pub fn first_sentence(words: &str) -> (&str, &str) {
+    let end = words.find(". ").map_or(words.len(), |i| i + 1);
+    let (first, rest) = words.split_at(end);
+    (first, rest.trim_start())
+}
+
 /// How to try an offer's package again, by the button the card shows for it.
 fn try_again(retry: Option<&Retry>) -> String {
     match retry {
@@ -484,9 +497,9 @@ pub fn offer_words(
             "It checks the firmware before it writes anything.".into(),
         ),
         Phase::Restarting => (
-            format!("Downloading and installing firmware {v}"),
-            "It should be starting the new firmware by now. If that doesn't start properly within 5 minutes, \
-             it goes back by itself."
+            format!("Waiting for it to start firmware {v}"),
+            "It hasn't said anything for a few minutes, so it may be starting the new firmware. If that doesn't \
+             start properly, the display goes back to the old one by itself."
                 .into(),
         ),
         Phase::Installed => (format!("Updated to {v}"), String::new()),
@@ -506,8 +519,8 @@ pub fn offer_words(
         Phase::Refused(r) => {
             let why = match r {
                 ReportReason::NoTrustedKeys => {
-                    "It trusts no firmware keys, so it refuses every update. Use Reinstall firmware over USB once to \
-                     give it its maker's keys."
+                    "It trusts no firmware keys, so it refuses every update. To give it its maker's keys, choose \
+                     Reinstall firmware over USB in its … menu. You only need to do that once."
                 }
                 ReportReason::TooLarge => "The firmware is too big for the display's spare space.",
                 ReportReason::BadFormat => {
@@ -606,7 +619,11 @@ mod tests {
         let g = from_client(&e, Doing::Pairing, "raspberrypi.local:8443");
         assert_eq!(g.title, "This PC can't find the hub's name");
         assert!(g.detail.contains("couldn't find raspberrypi.local"));
-        assert!(g.detail.contains("hubd pair-admin --host <the Pi's address>"));
+        assert!(g.detail.contains("with the Pi's address in it"));
+        assert_eq!(
+            pairing_help(&e, "raspberrypi.local:8443"),
+            Some(PairingHelp::ByAddress)
+        );
         assert!(g.detail.contains("Details: dns error"));
         assert!(!g.detail.contains('\u{1b}'));
         assert_eq!(g.next, Next::Retry);
@@ -615,9 +632,12 @@ mod tests {
     #[test]
     fn a_timeout_on_a_local_name_suggests_the_address_but_an_ip_does_not() {
         let local = from_client(&ClientError::Timeout, Doing::Pairing, "pi.local:8443");
-        assert!(local.detail.contains("hubd pair-admin --host"));
+        assert!(local.detail.contains("with the Pi's address in it"));
+        let help = |address| pairing_help(&ClientError::Timeout, address);
+        assert_eq!(help("pi.local:8443"), Some(PairingHelp::ByAddress));
         let ip = from_client(&ClientError::Timeout, Doing::Pairing, "192.168.1.20:8443");
-        assert!(!ip.detail.contains("pair-admin"));
+        assert!(!ip.detail.contains("the Pi's address"));
+        assert_eq!(help("192.168.1.20:8443"), None);
     }
 
     fn status(code: ErrorCode) -> ClientError {
@@ -638,7 +658,12 @@ mod tests {
     fn pairing_codes_explain_what_to_do() {
         let used = from_client(&status(ErrorCode::EnrolmentUsed), Doing::Pairing, "x");
         assert_eq!(used.tone, Tone::Danger);
-        assert!(used.detail.contains("hubd admin list"));
+        // What to do about someone else having used it, with the commands for it.
+        assert_eq!(
+            pairing_help(&status(ErrorCode::EnrolmentUsed), "x"),
+            Some(PairingHelp::Used)
+        );
+        assert_eq!(pairing_help(&status(ErrorCode::EnrolmentExpired), "x"), None);
         assert!(
             from_client(&status(ErrorCode::EnrolmentExpired), Doing::Pairing, "x")
                 .title

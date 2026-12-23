@@ -14,12 +14,13 @@ use hub_protocol::provisioning::{Bundle, Wifi};
 use hub_protocol::Timestamp;
 use zeroize::Zeroizing;
 
-use super::{minutes, wifi_of, Busy, Confirm, EnrolStage, Model, Op, PackageSays, Refresh};
-use crate::field::Field;
+use super::{minutes, wifi_of, Busy, Confirm, EnrolStage, Model, Op, PackageSays, Refresh, NAME_A_DISPLAY};
+use crate::field::{Field, FieldId};
 use crate::firmware::{
-    self, bundle_firmware, display_firmware, package_title, Bundled, DisplayFirmware, Loaded, Plan, Progress,
-    ProgressCell, Signer, SignerKind,
+    self, bundle_firmware, display_firmware, friendly_title, Bundled, DisplayFirmware, Loaded, Plan,
+    Progress, ProgressCell, Signer, SignerKind,
 };
+use crate::forms::FormError;
 use crate::guidance::{self, signer_phrase, Guidance, Next, Tone};
 
 /// How often the open app checks the hub while a display has an update on offer.
@@ -156,10 +157,13 @@ impl Default for InstallFlow {
     }
 }
 
-/// Keys from an install whose setup details weren't sent, waiting for Add a display. They go only
-/// to the port the firmware was installed through, and only while the owner leaves them in.
+/// Keys from an install whose setup details weren't sent, waiting for them in Add a display. They go
+/// only to the port the firmware was installed through, and only while the owner leaves them in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingKeys {
+    /// What the display was to be called when it was installed: whose keys these are, whatever is typed
+    /// in the form since.
+    pub name: String,
     pub firmware: BundleFirmware,
     /// The port the firmware was installed through.
     pub port: String,
@@ -230,11 +234,7 @@ impl PackageRow {
     /// "Official Display Hub firmware 0.1.1", or for another maker's the device type it gives, quoted
     /// as everywhere: a package can't name itself.
     pub fn title(&self) -> String {
-        if self.signer.kind == SignerKind::Official {
-            format!("{} {}", firmware::OFFICIAL_NAME, self.version)
-        } else {
-            package_title(&self.device_type, &self.version)
-        }
+        friendly_title(&self.signer, &self.device_type, &self.version)
     }
 
     /// Whether the app offers it for an install over USB.
@@ -650,6 +650,7 @@ impl Model {
     // ---- signer names ------------------------------------------------------------------------------
 
     pub fn begin_label(&mut self, key_id: &str) {
+        self.field_error = None;
         let mut field = Field::new(48);
         if let Some(l) = self.signer_labels().iter().find(|l| l.key_id == key_id) {
             field.set(&l.label);
@@ -662,9 +663,11 @@ impl Model {
 
     pub fn cancel_label(&mut self) {
         self.fw.label_edit = None;
+        self.field_error = None;
     }
 
-    /// Saves the owner's name for a key. An empty name removes it.
+    /// Saves the owner's name for a key. An empty name removes it. The form closes once the hub has it,
+    /// so a name it refuses is still there to change.
     pub fn save_label(&mut self) -> Option<Op> {
         let edit = self.fw.label_edit.as_ref()?;
         let key_id = edit.key_id.clone();
@@ -673,15 +676,15 @@ impl Model {
             None
         } else {
             match clean_title(&typed) {
-                Some(l) if firmware::reserved_label(&l) => return self.problem(reserved_name()),
+                Some(l) if firmware::reserved_label(&l) => {
+                    return self.wrong(FieldId::SignerLabel, reserved_name())
+                }
                 Some(l) => Some(l),
                 None => {
-                    return self.problem(Guidance {
-                        tone: Tone::Problem,
-                        title: "Names are 1 to 48 characters".into(),
-                        detail: "Plain text, such as the maker's name.".into(),
-                        next: Next::None,
-                    })
+                    return self.wrong(
+                        FieldId::SignerLabel,
+                        "Names are 1 to 48 characters of plain text, such as the maker's name.",
+                    )
                 }
             }
         };
@@ -695,11 +698,8 @@ impl Model {
                 firmware::fingerprint(&key_id)
             ),
         };
-        let op = self.start(Busy::Naming { done }, Op::SetSignerLabel { key_id, label });
-        if op.is_some() {
-            self.fw.label_edit = None;
-        }
-        op
+        self.field_error = None;
+        self.start(Busy::Naming { done }, Op::SetSignerLabel { key_id, label })
     }
 
     // ---- publishers --------------------------------------------------------------------------------
@@ -709,7 +709,7 @@ impl Model {
         self.fw.publisher_string = None;
         self.fw.publisher_open = true;
         // As for `open_enrol`.
-        self.notice = None;
+        self.clear_said();
     }
 
     /// Closes "Add a publisher". The string goes with it: it was shown once.
@@ -721,16 +721,14 @@ impl Model {
 
     pub fn create_publisher(&mut self) -> Option<Op> {
         let Some(label) = clean_title(self.fw.publisher_label.trimmed()) else {
-            return self.problem(Guidance {
-                tone: Tone::Problem,
-                title: "Give the publisher a name".into(),
-                detail: "Such as the maker, or the computer they build firmware on.".into(),
-                next: Next::None,
-            });
+            return self.wrong(
+                FieldId::PublisherLabel,
+                "Give the publisher a name, such as the maker, or the computer they build firmware on.",
+            );
         };
         self.fw.publisher_string = None;
         self.fw.publisher_copied = false;
-        self.notice = None;
+        self.clear_said();
         self.start(Busy::Saving { done: String::new() }, Op::NewPublisher { label })
     }
 
@@ -765,7 +763,7 @@ impl Model {
             ..InstallFlow::default()
         };
         // As for `open_enrol`.
-        self.notice = None;
+        self.clear_said();
         self.section = super::Section::Displays;
     }
 
@@ -839,6 +837,7 @@ impl Model {
     /// Back to choosing a package.
     pub fn choose_again(&mut self) {
         if self.fw.install.stage == InstallStage::Ready {
+            self.field_error = None;
             self.fw.install.loaded = None;
             self.fw.install.stage = InstallStage::Choose;
         }
@@ -860,8 +859,8 @@ impl Model {
         if port.is_empty() {
             return None;
         }
-        if let Err(g) = self.install_details() {
-            return self.problem(g);
+        if let Err(e) = self.install_details() {
+            return self.refuse(super::Refusal::Field(e));
         }
         let signer = loaded.signer(self.signer_labels());
         let m = &loaded.checked.manifest;
@@ -914,7 +913,7 @@ impl Model {
             },
             m.hardware_revisions.join(", "),
         ));
-        self.notice = None;
+        self.clear_said();
         self.confirm = Some(Confirm::Install {
             port: port.clone(),
             title: format!("Erase the display on {port} and install this firmware?"),
@@ -932,23 +931,21 @@ impl Model {
 
     /// The display's name, its Wi-Fi details and any maker's name, checked.
     #[allow(clippy::type_complexity)]
-    fn install_details(&self) -> Result<(String, Wifi, Option<String>), Guidance> {
+    fn install_details(&self) -> Result<(String, Wifi, Option<String>), FormError> {
         let i = &self.fw.install;
-        let Some(name) = clean_title(i.name.trimmed()) else {
-            return Err(Guidance {
-                tone: Tone::Problem,
-                title: "Give the display a name".into(),
-                detail: "Such as Desk or Kitchen, so you can tell displays apart later.".into(),
-                next: Next::None,
-            });
-        };
-        let wifi = wifi_of(&i.ssid, &i.password)?.ok_or_else(|| Guidance {
-            tone: Tone::Problem,
-            title: "Enter the Wi-Fi network's name".into(),
-            detail: "Installing erases the display's Wi-Fi settings, so it needs them again. Displays use 2.4 GHz \
-                     networks."
-                .into(),
-            next: Next::None,
+        let wrong = |at, words: &str| FormError::new(Some(at), words);
+        let name =
+            clean_title(i.name.trimmed()).ok_or_else(|| wrong(FieldId::InstallName, NAME_A_DISPLAY))?;
+        let wifi = wifi_of(
+            (FieldId::InstallSsid, &i.ssid),
+            (FieldId::InstallPassword, &i.password),
+        )?
+        .ok_or_else(|| {
+            wrong(
+                FieldId::InstallSsid,
+                "Enter the Wi-Fi network's name. Installing erases the display's Wi-Fi settings, so it needs them \
+                 again.",
+            )
         })?;
         // An older hub can't keep names for keys, so the field isn't shown and anything in it is
         // ignored.
@@ -960,14 +957,14 @@ impl Model {
         let maker = if typed.is_empty() {
             None
         } else {
-            let m = clean_title(typed).ok_or_else(|| Guidance {
-                tone: Tone::Problem,
-                title: "The maker's name is 1 to 48 characters".into(),
-                detail: "Plain text, or leave it empty.".into(),
-                next: Next::None,
+            let m = clean_title(typed).ok_or_else(|| {
+                wrong(
+                    FieldId::InstallMaker,
+                    "Names are 1 to 48 characters of plain text. You can leave it empty.",
+                )
             })?;
             if firmware::reserved_label(&m) {
-                return Err(reserved_name());
+                return Err(wrong(FieldId::InstallMaker, &reserved_name()));
             }
             Some(m)
         };
@@ -980,7 +977,7 @@ impl Model {
         let plan = Plan::of(&loaded.checked).ok()?;
         let (name, wifi, maker) = match self.install_details() {
             Ok(d) => d,
-            Err(g) => return self.problem(g),
+            Err(e) => return self.refuse(super::Refusal::Field(e)),
         };
         let signer = loaded.signer(self.signer_labels());
         // A name is saved only for a key the app doesn't name itself, and only when it changes.
@@ -1007,9 +1004,15 @@ impl Model {
         )?;
         // Keys and setup details left from an earlier install are for that display, not this one.
         self.pending_firmware = None;
-        self.enrol = super::Enrol::default();
+        // The ports are the install dialog's too, and it shows them again if the install fails.
+        self.enrol = super::Enrol {
+            ports: std::mem::take(&mut self.enrol.ports),
+            ..super::Enrol::default()
+        };
         self.fw.install.progress = progress;
         self.fw.install.stage = InstallStage::Running { port };
+        // Together: a network's name with no password would be taken for an open network.
+        self.fw.install.ssid.clear();
         self.fw.install.password.clear();
         self.fw.install.known = self.displays().iter().map(|d| d.id.clone()).collect();
         Some(op)
@@ -1032,7 +1035,9 @@ impl Model {
         };
         let known = std::mem::take(&mut self.fw.install.known);
         let labels = self.signer_labels().to_vec();
+        let name = clean_title(self.fw.install.name.trimmed()).unwrap_or_default();
         let pending = self.fw.install.loaded.as_ref().map(|l| PendingKeys {
+            name: name.clone(),
             firmware: bundle_firmware(&l.checked),
             port: port.clone(),
             keys: l.trusted_keys(&labels),
@@ -1043,9 +1048,8 @@ impl Model {
             .install
             .loaded
             .as_ref()
-            .map(Loaded::title)
+            .map(|l| l.friendly_title(&labels))
             .unwrap_or_default();
-        let name = clean_title(self.fw.install.name.trimmed()).unwrap_or_default();
         let maker = clean_title(self.fw.install.maker.trimmed()).unwrap_or_default();
         let unsaved = self.maker_not_saved(&maker, label);
         let unreadable = self.take_refresh_opt(refresh, now);
@@ -1076,23 +1080,20 @@ impl Model {
                 ));
             }
             AfterFlash::Usb { error, mut bundle } => {
-                // The firmware is in; only the setup details are missing. They are kept for Send
-                // under Displays, and the keys wait to go with them to this port.
+                // The firmware is in; only the setup details are missing. Add a display has them to
+                // send again, and the keys wait to go with them to this port.
                 bundle.firmware = None;
                 self.enrol.name.set(&name);
                 self.enrol.bundle = Some(*bundle);
                 self.enrol.stage = EnrolStage::Ready;
-                self.enrol.ports = Vec::new();
-                self.enrol.scanned = false;
                 self.pending_firmware = pending;
                 self.fw.install = InstallFlow::default();
                 let why = crate::guidance::from_usb(&error);
                 self.notice = Some(Guidance {
                     tone: Tone::Problem,
-                    title: format!("{INSTALLED_BUT} the setup details weren't sent"),
+                    title: "The firmware is installed, but the setup details weren't sent".into(),
                     detail: format!(
-                        "{}: {} Under Displays, Finish setting up {name} has them ready to send again to {port}, \
-                         with the firmware's keys.{unsaved}",
+                        "{}: {} Send them to {port} again below: the app adds the firmware's keys.{unsaved}",
                         why.title, why.detail
                     ),
                     next: Next::None,
@@ -1100,8 +1101,8 @@ impl Model {
                 self.section = super::Section::Displays;
             }
             AfterFlash::Hub(e) => {
-                // Without setup details, the next Add a display to this port carries the firmware's
-                // keys instead.
+                // Add a display makes the setup details instead, and sends the firmware's keys to this
+                // port with them.
                 self.pending_firmware = pending;
                 self.enrol.stage = EnrolStage::Form;
                 self.enrol.name.set(&name);
@@ -1109,10 +1110,10 @@ impl Model {
                 let why = crate::guidance::from_client(&e, crate::guidance::Doing::Other, &self.address());
                 self.notice = Some(Guidance {
                     tone: Tone::Problem,
-                    title: format!("{INSTALLED_BUT} the hub couldn't make setup details"),
+                    title: "The firmware is installed, but the hub couldn't make setup details".into(),
                     detail: format!(
-                        "{}. {} Choose Finish setting up {name} under Displays, and send the details to {port}: \
-                         the app adds the firmware's keys.{unsaved}",
+                        "{}. {} Then create them below and send them to {port}: the app adds the firmware's \
+                         keys.{unsaved}",
                         why.title, why.detail
                     ),
                     next: why.next,
@@ -1165,36 +1166,6 @@ impl Model {
         b
     }
 
-    /// The name of a display that Add a display would carry on with: its firmware is installed, but it
-    /// still waits for its setup details.
-    pub fn unfinished_setup(&self) -> Option<&str> {
-        self.pending_firmware.as_ref()?;
-        Some(self.enrol.name.trimmed()).filter(|n| !n.is_empty())
-    }
-
-    /// What to say once Add a display is closed on a display whose firmware is installed but whose
-    /// setup details aren't sent: nothing is lost, and where to go on. The notice about the install
-    /// itself says more, so it stays if it is still there.
-    pub(super) fn setup_unfinished(&mut self) {
-        let Some(p) = &self.pending_firmware else { return };
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|n| n.title.starts_with(INSTALLED_BUT))
-        {
-            return;
-        }
-        self.notice = Some(Guidance {
-            tone: Tone::Problem,
-            title: format!("The display on {} still needs its setup details", p.port),
-            detail: format!(
-                "Its firmware is installed. Under Displays, Finish setting up {} carries on where you left off.",
-                self.enrol.name.trimmed()
-            ),
-            next: Next::None,
-        });
-    }
-
     /// Keys waiting from an install, for the Add a display form to show.
     pub fn pending_keys(&self) -> Option<&PendingKeys> {
         self.pending_firmware.as_ref()
@@ -1209,7 +1180,7 @@ impl Model {
 
     pub(super) fn uploaded(&mut self, p: &FirmwarePackageView, new: bool) {
         let signer = self.signer(&p.signer_key_id);
-        let title = package_title(&p.device_type, &p.firmware_version);
+        let title = friendly_title(&signer, &p.device_type, &p.firmware_version);
         let mut detail = format!(
             "Signed by {}. {}",
             signer_phrase(&signer),
@@ -1222,7 +1193,7 @@ impl Model {
         if let Some(gone) = &p.evicted {
             detail.push_str(&format!(
                 " To make room, the hub removed {}.",
-                package_title(&gone.device_type, &gone.firmware_version)
+                firmware::package_title(&gone.device_type, &gone.firmware_version)
             ));
         }
         self.notice = Some(Guidance::done(
@@ -1236,21 +1207,13 @@ impl Model {
     }
 }
 
-/// How the notices about an install that is only half done start.
-const INSTALLED_BUT: &str = "The firmware is installed, but";
-
 /// A name the app keeps for its own official keys.
-fn reserved_name() -> Guidance {
-    Guidance {
-        tone: Tone::Problem,
-        title: "That name is kept for official firmware".into(),
-        detail: format!(
-            "\"{}\" is what the app calls keys built into it, so a key you name can't use it or anything like \
-             it. Name the key after its maker instead.",
-            firmware::OFFICIAL_NAME
-        ),
-        next: Next::None,
-    }
+fn reserved_name() -> String {
+    format!(
+        "That name is kept for official firmware. \"{}\" is what the app calls keys built into it, so a key you \
+         name can't use it or anything like it. Name the key after its maker instead.",
+        firmware::OFFICIAL_NAME
+    )
 }
 
 fn not_understood() -> Guidance {
@@ -1600,10 +1563,15 @@ mod tests {
             words(Phase::Waiting).0,
             "Waiting for its next check-in, within 5 minutes"
         );
-        // Today's hub can't tell these two apart, so the card shows them as one step.
-        for p in [Phase::Downloading, Phase::Restarting] {
-            assert_eq!(words(p).0, "Downloading and installing firmware 1.3.0-beta.1");
-        }
+        assert_eq!(
+            words(Phase::Downloading).0,
+            "Downloading and installing firmware 1.3.0-beta.1"
+        );
+        // Quiet for longer than a download takes. Whether it has restarted isn't known.
+        assert_eq!(
+            words(Phase::Restarting).0,
+            "Waiting for it to start firmware 1.3.0-beta.1"
+        );
         assert_eq!(words(Phase::Installed).0, "Updated to 1.3.0-beta.1");
         assert!(words(Phase::Expired).1.contains("24 hours"));
         assert!(words(Phase::Cancelled("package_deleted".into()))
@@ -1648,8 +1616,8 @@ mod tests {
             Some(Op::SetSignerLabel { key_id, label: None }) => assert_eq!(key_id, key),
             other => panic!("{other:?}"),
         }
-        assert!(m.fw.label_edit.is_none());
-        m.busy = None;
+        m.finish(Ok(Outcome::Refreshed(None)), Instant::now());
+        assert!(m.fw.label_edit.is_none(), "closed once the hub has it");
 
         assert!(m.create_publisher().is_none(), "a publisher needs a name");
         m.fw.publisher_label.set("Kea build PC");
@@ -1696,10 +1664,8 @@ mod tests {
         ] {
             m.fw.label_edit.as_mut().unwrap().field.set(bad);
             assert!(m.save_label().is_none(), "{bad}");
-            assert_eq!(
-                m.notice.as_ref().unwrap().title,
-                "That name is kept for official firmware"
-            );
+            let words = &m.form_error().unwrap().words;
+            assert!(words.starts_with("That name is kept for official firmware"));
         }
         m.fw.label_edit.as_mut().unwrap().field.set("Kea Displays");
         assert!(matches!(m.save_label(), Some(Op::SetSignerLabel { .. })));
@@ -1715,9 +1681,9 @@ mod tests {
             )),
         };
         m.finish(Err(Failure::Client(refused)), Instant::now());
-        let n = m.notice.as_ref().unwrap();
-        assert_eq!(n.title, "The hub won't use that name");
-        assert!(n.detail.contains("built into the app"));
+        let words = &m.form_error().unwrap().words;
+        assert!(words.starts_with("The hub won't use that name"));
+        assert!(words.contains("built into the app"));
 
         // And as the maker's name typed during Install firmware.
         let (mut m, _) = with_firmware();
@@ -1726,10 +1692,9 @@ mod tests {
         m.fw.install.maker.set("Official Display Hub Firmware!");
         assert!(m.ask_install("COM5").is_none());
         assert!(m.confirm.is_none());
-        assert_eq!(
-            m.notice.as_ref().unwrap().title,
-            "That name is kept for official firmware"
-        );
+        let wrong = m.form_error().unwrap();
+        assert!(wrong.words.starts_with("That name is kept for official firmware"));
+        assert_eq!(wrong.at, Some(FieldId::InstallMaker));
     }
 
     #[test]
@@ -2141,7 +2106,8 @@ mod tests {
         // Wi-Fi is needed: the install erases it.
         assert!(m.ask_install("COM5").is_none());
         assert!(m.confirm.is_none());
-        assert_eq!(m.notice.as_ref().unwrap().title, "Enter the Wi-Fi network's name");
+        let words = &m.form_error().unwrap().words;
+        assert!(words.starts_with("Enter the Wi-Fi network's name"));
         m.fw.install.ssid.set("Home");
         m.fw.install.password.set("correct horse");
         m.fw.install.maker.set("Kea Displays");
@@ -2477,6 +2443,7 @@ mod tests {
             .detail
             .contains("adds the firmware's keys"));
         // Add a display: the bundle it makes carries them.
+        m.enrol.ssid.set("Home");
         let op = m.create_setup();
         assert!(matches!(op, Some(Op::NewEnrolment { .. })), "{:?}", m.notice);
         let grant = hub_core::api::EnrolmentGrant {
@@ -2613,40 +2580,190 @@ mod tests {
     }
 
     #[test]
-    fn closing_after_a_half_done_install_keeps_what_add_a_display_needs_to_carry_on() {
+    fn closing_after_an_install_without_its_setup_details_asks_first_and_keeps_nothing() {
         let (mut m, now) = keys_waiting();
-        let name = m.enrol.name.text.clone();
-        assert_eq!(m.unfinished_setup(), Some(name.as_str()));
-        m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2027-11-10T20:10:00Z");
-        // What was said about the install is still true once the dialog has closed, so it stays.
+        m.enrol.ports = vec![crate::model::PortInfo {
+            name: "COM5".into(),
+            description: String::new(),
+        }];
+        // Typed over since: the keys are still for the display that was installed.
+        m.enrol.name.set("Hall");
         m.escape();
-        assert!(!m.enrol.open);
-        assert!(m.notice.as_ref().unwrap().title.starts_with(INSTALLED_BUT));
-        // Later, with something else said since, closing says it again in a few words.
-        m.open_enrol(now);
-        assert!(m.enrol.open && m.enrol.stage == EnrolStage::Ready);
-        assert_eq!(m.pending_keys().unwrap().port, "COM5");
-        m.escape();
-        let n = m.notice.as_ref().unwrap();
+        assert!(m.enrol.open && m.pending_keys().is_some(), "it asks first");
+        let (title, detail, _) = m.confirm.as_ref().unwrap().question();
+        assert!(title.contains("Desk"), "{title}");
         assert!(
-            n.title.contains("COM5 still needs its setup details"),
-            "{}",
-            n.title
+            detail.contains("firmware is installed")
+                && detail.contains("no Wi-Fi or hub details")
+                && detail.contains("over USB again"),
+            "{detail}"
         );
-        // Carrying on sends the same details, with the keys.
-        m.open_enrol(now);
-        assert!(matches!(m.send_usb("COM5"), Some(Op::SendUsb { bundle, .. }) if bundle.firmware.is_some()));
-        m.finish(Ok(Outcome::Sent(usb_display())), now);
-        assert!(m.unfinished_setup().is_none());
+        // Cancel goes back to the dialog, as it was.
+        m.escape();
+        assert!(m.confirm.is_none() && m.enrol.open && m.enrol.stage == EnrolStage::Ready);
+        assert_eq!(m.pending_keys().unwrap().port, "COM5");
 
-        // Setup details that ran out meanwhile are made again, under the same name and with the keys.
+        m.escape();
+        assert!(m.confirm_yes().is_none(), "nothing to send");
+        assert!(!m.enrol.open && m.enrol.bundle.is_none() && m.pending_keys().is_none());
+        assert!(m.enrol.ports.is_empty() && m.enrol.name.text == "Desk");
+        let n = m.notice.clone().unwrap();
+        assert!(n.title.contains("Desk") && n.detail == detail, "{n:?}");
+        assert!(!n.detail.contains("ready"), "{}", n.detail);
+        // Add a display is an ordinary one again.
+        m.open_enrol();
+        assert!(m.enrol.stage == EnrolStage::Form && m.pending_keys().is_none());
+        m.escape();
+        assert!(!m.enrol.open && m.confirm.is_none());
+
+        // Once the details are sent there is nothing to ask.
+        let (mut m, _) = keys_waiting();
+        m.send_usb("COM5").unwrap();
+        m.finish(Ok(Outcome::Sent(usb_display())), now);
+        m.escape();
+        assert!(!m.enrol.open && m.confirm.is_none());
+
+        // Turning to a different display says how the first was left.
+        let (mut m, _) = keys_waiting();
+        m.set_up_another();
+        assert!(m.notice.as_ref().unwrap().title.contains("Desk"));
+    }
+
+    #[test]
+    fn setup_details_made_again_after_an_install_need_the_network_again() {
         let (mut m, now) = keys_waiting();
         m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
-        m.escape();
-        m.open_enrol(now);
-        assert_eq!(m.enrol.stage, EnrolStage::Form);
-        assert!(m.enrol.bundle.is_none() && m.pending_keys().is_some());
-        assert_eq!(m.enrol.name.text, name);
+        assert!(m.expire_setup(now));
+        assert!(!m.expire_setup(now), "once");
+        assert!(m.enrol.stage == EnrolStage::Form && m.enrol.bundle.is_none());
+        assert!(m.pending_keys().is_some() && m.enrol.name.text == "Desk");
+        // The display was erased, so an empty network can't mean that it has one.
+        assert!(m.create_setup().is_none());
+        let wrong = m.form_error().unwrap();
+        assert_eq!(wrong.at, Some(FieldId::Ssid));
+        assert!(
+            wrong.words.contains("erased the display's Wi-Fi settings"),
+            "{}",
+            wrong.words
+        );
+        m.enrol.ssid.set("Home");
+        assert!(matches!(m.create_setup(), Some(Op::NewEnrolment { .. })));
+
+        // Details that still work, or are being sent, are left alone.
+        let (mut m, now) = keys_waiting();
+        m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2027-11-10T20:10:00Z");
+        assert!(!m.expire_setup(now));
+        m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
+        m.send_usb("COM5").unwrap();
+        assert!(!m.expire_setup(now));
+
+        // An ordinary Add a display may still leave the network out.
+        let (mut m, _) = connected(vec![]);
+        m.open_enrol();
+        assert!(matches!(m.create_setup(), Some(Op::NewEnrolment { .. })));
+    }
+
+    #[test]
+    fn a_failed_install_still_lists_the_ports_and_asks_for_the_network_again() {
+        let (mut m, now) = connected(vec![]);
+        ready_to_install(&mut m, false);
+        m.fw.install.ssid.set("Home");
+        m.fw.install.password.set("correct horse");
+        m.first_install_scan();
+        m.finish(
+            Ok(Outcome::Ports(vec![crate::model::PortInfo {
+                name: "COM5".into(),
+                description: String::new(),
+            }])),
+            now,
+        );
+        m.ask_install("COM5");
+        m.confirm_yes().unwrap();
+        m.finish(
+            Err(Failure::Install(InstallError::Board {
+                error: BoardError::Lost("cable".into()),
+                erased: true,
+            })),
+            now,
+        );
+        assert_eq!(m.fw.install.stage, InstallStage::Ready);
+        assert_eq!(m.enrol.ports.len(), 1, "the board is still there to try again");
+        // The password isn't kept. The network's name alone would install for an open network.
+        assert!(m.fw.install.password.text.is_empty());
+        m.ask_install("COM5");
+        assert!(m.confirm.is_none(), "the Wi-Fi details have to be typed again");
+    }
+
+    #[test]
+    fn a_problem_with_a_field_is_said_at_that_field() {
+        let at = |m: &Model| m.form_error().and_then(|e| e.at);
+        let (mut m, _) = connected(vec![]);
+        m.last.as_mut().unwrap().firmware = Some(Shelf::default());
+        ready_to_install(&mut m, false);
+        m.fw.install.ssid.clear();
+        m.ask_install("COM5");
+        assert_eq!(at(&m), Some(FieldId::InstallSsid));
+        m.fw.install.ssid.set("Home");
+        m.fw.install.password.set("short");
+        m.ask_install("COM5");
+        assert_eq!(at(&m), Some(FieldId::InstallPassword));
+        m.fw.install.password.set("correct horse");
+        m.fw.install.maker.set(firmware::OFFICIAL_NAME);
+        m.ask_install("COM5");
+        assert_eq!(at(&m), Some(FieldId::InstallMaker));
+        m.fw.install.name.clear();
+        m.ask_install("COM5");
+        assert_eq!(at(&m), Some(FieldId::InstallName));
+        assert!(m.notice.is_none() && m.confirm.is_none());
+        m.close_install();
+        assert_eq!(at(&m), None, "it goes with the form");
+
+        m.section = Section::Settings;
+        m.open_publisher();
+        m.create_publisher();
+        assert_eq!(at(&m), Some(FieldId::PublisherLabel));
+        m.close_publisher();
+
+        // A name the app refuses, then one the hub does: the form stays for another try.
+        m.begin_label("k");
+        m.fw.label_edit
+            .as_mut()
+            .unwrap()
+            .field
+            .set(firmware::OFFICIAL_NAME);
+        assert!(m.save_label().is_none());
+        assert_eq!(at(&m), Some(FieldId::SignerLabel));
+        m.fw.label_edit.as_mut().unwrap().field.set("Kea");
+        m.save_label().unwrap();
+        assert_eq!(at(&m), None);
+        let refused = ClientError::Status {
+            status: 400,
+            body: Some(hub_protocol::ErrorBody::new(
+                hub_protocol::ErrorCode::BadRequest,
+                "Not that one.",
+            )),
+        };
+        m.finish(Err(Failure::Client(refused)), Instant::now());
+        let wrong = m.form_error().unwrap();
+        assert!(wrong.at == Some(FieldId::SignerLabel) && wrong.words.contains("Not that one."));
+        assert!(m.notice.is_none());
+        assert_eq!(m.fw.label_edit.as_ref().unwrap().field.text, "Kea");
+        // On another section it is out of view, and Pages has errors of its own.
+        m.section = Section::Pages;
+        assert_eq!(at(&m), None);
+    }
+
+    #[test]
+    fn a_pause_matters_only_to_a_display_with_an_update() {
+        let (mut m, now) = with_firmware();
+        let fw = |m: &Model| m.display_firmware("d", now).unwrap();
+        let info = m.last.as_mut().unwrap().displays[0].device.as_mut().unwrap();
+        info.firmware.as_mut().unwrap().attempts_left = Some(0);
+        assert!(fw(&m).available.is_some() && fw(&m).pause_matters());
+        m.last.as_mut().unwrap().firmware = Some(Shelf::default());
+        assert!(fw(&m).paused && !fw(&m).pause_matters(), "nothing to wait for");
+        give_offer(&mut m, offered("1.3.0-beta.1", "offered"));
+        assert!(fw(&m).pause_matters());
     }
 
     #[test]

@@ -21,7 +21,7 @@ use hub_core::Source;
 use hub_protocol::limits::{MAX_PAGES, MAX_TITLE_LEN};
 use hub_protocol::pairing::PairingString;
 use hub_protocol::provisioning::{Bundle, Wifi, MAX_HOSTS};
-use hub_protocol::{DataQuality, Snapshot, Timestamp};
+use hub_protocol::{DataQuality, ErrorCode, Snapshot, Timestamp};
 use zeroize::Zeroizing;
 
 use hub_templates::Template;
@@ -388,6 +388,10 @@ pub enum Confirm {
         label: String,
     },
     Forget,
+    /// Close Add a display on one whose firmware was just installed, but that has no setup details.
+    StopSetup {
+        name: String,
+    },
     RemovePackage {
         id: String,
         title: String,
@@ -453,8 +457,29 @@ impl Confirm {
         }
     }
 
+    /// Commands to run elsewhere as well, and the words that go before them.
+    pub fn commands(&self) -> Option<(&'static str, &'static [&'static str])> {
+        match self {
+            Confirm::RevokeHelper { .. } => Some((
+                "To tidy up on that computer too, run the command of the program it uses there:",
+                &["usage-helper logout", "hub-send logout"],
+            )),
+            Confirm::Forget => Some((
+                "To cut this computer off on the hub too, run these on the Pi. The first lists the computers, each \
+                 with its id. Put this computer's in place of <id> in the second.",
+                &[ADMIN_LIST_COMMAND, ADMIN_REVOKE_COMMAND],
+            )),
+            _ => None,
+        }
+    }
+
     pub fn question(&self) -> (String, String, &'static str) {
         match self {
+            Confirm::StopSetup { name } => (
+                format!("Stop setting up {name}?"),
+                not_set_up(name),
+                "Stop setting up",
+            ),
             Confirm::DiscardEdit { title, .. } => (
                 format!("Discard changes to {title}?"),
                 "They haven't been saved. The page stays as it is on the hub.".into(),
@@ -475,8 +500,7 @@ impl Confirm {
             ),
             Confirm::RevokeHelper { label, .. } => (
                 format!("Remove the helper on {label}?"),
-                "Its credential stops working straight away. Pages it fed keep their last figures, and go stale. On \
-                 that computer, usage-helper logout or hub-send logout tidies up."
+                "Its credential stops working straight away. Pages it fed keep their last figures, and go stale."
                     .into(),
                 "Remove helper",
             ),
@@ -496,13 +520,21 @@ impl Confirm {
             Confirm::Forget => (
                 "Disconnect from hub?".into(),
                 "This computer deletes its credential and the hub's details. The hub and your displays keep working. \
-                 To connect again you need a new pairing string. To cut this computer off on the hub too, run \
-                 hubd admin list, then hubd admin revoke with this computer's id, on the Pi."
+                 To connect again you need a new pairing string."
                     .into(),
                 "Disconnect",
             ),
         }
     }
+}
+
+/// What is true of a display whose firmware was just installed, once it is left without its setup
+/// details.
+fn not_set_up(name: &str) -> String {
+    format!(
+        "{name}'s firmware is installed, but it has no Wi-Fi or hub details yet. To finish later, you need to install \
+         its firmware over USB again, which gives it its keys again."
+    )
 }
 
 /// Where a page's content comes from, as the edit form words it.
@@ -909,9 +941,14 @@ pub struct Model {
     /// what the person changed, so a page added meanwhile follows the hub. A display's changes leave
     /// here when their save starts, and then they are in [`Busy::Ticking`].
     tick_changes: HashMap<String, HashMap<String, bool>>,
-    /// The displays whose last tick changes weren't saved. Kept until the person ticks something there
-    /// again or a save for that display works, since the notice about it doesn't last.
-    ticks_lost: HashSet<String>,
+    /// The displays whose last tick changes weren't saved, as far as this app knows, and the pages each
+    /// would have ticked if they had been. Kept until the person ticks something there again, a save for
+    /// that display works, or the hub turns out to have just those, since the notice doesn't last.
+    ticks_lost: HashMap<String, HashSet<String>>,
+    /// What is wrong with a field of a form that isn't on Pages. That form is the only one in view.
+    field_error: Option<FormError>,
+    /// More to do about a pairing string that didn't work.
+    pub pairing_help: Option<PairingHelp>,
     pub enrol: Enrol,
     pub helper: HelperForm,
     /// The person closed the setup checklist (kept in `manager.json`).
@@ -924,8 +961,8 @@ pub struct Model {
     pub install_line: Option<&'static str>,
     /// Display firmware on the hub, and installing over USB.
     pub fw: FirmwareUi,
-    /// The keys from an install whose setup details weren't sent, for the next Add a display to
-    /// the same port.
+    /// The keys from an install whose setup details weren't sent, to go with them to the same port
+    /// while Add a display stays open on that display.
     pub pending_firmware: Option<PendingKeys>,
     /// The owner has been shown that the hub's firmware lists couldn't be read, since they were
     /// last readable.
@@ -938,6 +975,48 @@ pub struct Model {
 pub const INSTALL_COMMAND: &str = "sudo bash display-hub-pi/install.sh";
 /// For a pairing string that has expired or was lost.
 pub const NEW_PAIRING_COMMAND: &str = "sudo -u display-hub hubd pair-admin";
+/// For a pairing string that has the Pi's address in it, for a PC that can't look up its name.
+pub const PAIR_BY_ADDRESS_COMMAND: &str = "sudo -u display-hub hubd pair-admin --host <address>";
+/// Shows the Pi's address.
+pub const ADDRESS_COMMAND: &str = "hostname -I";
+pub const ADMIN_LIST_COMMAND: &str = "sudo -u display-hub hubd admin list";
+pub const ADMIN_REVOKE_COMMAND: &str = "sudo -u display-hub hubd admin revoke <id>";
+pub const FINGERPRINT_COMMAND: &str = "sudo -u display-hub hubd fingerprint";
+
+/// What more there is to do about a pairing string that didn't work, beside what is wrong with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingHelp {
+    /// It was used already, perhaps by someone else.
+    Used,
+    /// The hub may only be reachable by its address.
+    ByAddress,
+}
+
+/// Whether this app has a command that updates the hub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubUpdate {
+    /// The hub runs this app's version or an older one.
+    Offered,
+    /// The hub is newer: the command here would put on an older version, which can't read its data.
+    AppOlder,
+    /// The hub's version can't be compared with this app's.
+    Unreadable,
+    /// The hub hasn't answered yet.
+    NotKnown,
+}
+
+/// Whether text is a pairing string, or was meant as one: a secret that mustn't stay on the clipboard.
+pub fn is_pairing_string(text: &str) -> bool {
+    text.trim_start().starts_with("dh1.")
+}
+
+/// Why a form can't be sent.
+enum Refusal {
+    /// Something about one field, to say under it.
+    Field(FormError),
+    /// About the form as a whole.
+    Form(Guidance),
+}
 
 /// One line of the setup checklist on Displays.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -989,7 +1068,9 @@ impl Model {
             edit_notices: Vec::new(),
             selected: None,
             tick_changes: HashMap::new(),
-            ticks_lost: HashSet::new(),
+            ticks_lost: HashMap::new(),
+            field_error: None,
+            pairing_help: None,
             enrol: Enrol::default(),
             helper: HelperForm::blank(),
             guide_dismissed: false,
@@ -1129,6 +1210,19 @@ impl Model {
         }
     }
 
+    /// Whether "How to update the hub" can give this app's command, which installs this app's version.
+    pub fn hub_update(&self, app: &str) -> HubUpdate {
+        use std::cmp::Ordering;
+        let Some(r) = &self.last else {
+            return HubUpdate::NotKnown;
+        };
+        match crate::firmware::compare_versions(&r.status.version, app) {
+            Some(Ordering::Greater) => HubUpdate::AppOlder,
+            Some(_) => HubUpdate::Offered,
+            None => HubUpdate::Unreadable,
+        }
+    }
+
     /// The hub's clock now, from its last answer plus the time since.
     pub fn hub_now(&self, now: Instant) -> Option<Timestamp> {
         let r = self.last.as_ref()?;
@@ -1145,26 +1239,51 @@ impl Model {
     }
 
     fn problem(&mut self, g: Guidance) -> Option<Op> {
+        self.clear_said();
         self.notice = Some(g);
         None
+    }
+
+    /// Something is wrong with a field: said under it, in place of any notice.
+    fn wrong(&mut self, at: FieldId, words: impl Into<String>) -> Option<Op> {
+        self.refuse(Refusal::Field(FormError::new(Some(at), words)))
+    }
+
+    fn refuse(&mut self, why: Refusal) -> Option<Op> {
+        match why {
+            Refusal::Field(e) => {
+                self.clear_said();
+                self.field_error = Some(e);
+                None
+            }
+            Refusal::Form(g) => self.problem(g),
+        }
+    }
+
+    /// Clears what was last said, as something new starts or opens.
+    fn clear_said(&mut self) {
+        self.notice = None;
+        self.field_error = None;
     }
 
     // ---- connecting ------------------------------------------------------------------------------
 
     pub fn submit_pairing(&mut self) -> Option<Op> {
+        if self.busy.is_some() {
+            return None;
+        }
+        self.pairing_help = None;
         let pairing = match PairingString::decode(self.pairing.trimmed()) {
             Ok(p) => p,
-            Err(e) => return self.problem(guidance::from_pairing(&e)),
+            Err(e) => return self.wrong(FieldId::Pairing, guidance::from_pairing(&e)),
         };
         let Some(label) = clean_title(self.pc_name.trimmed()) else {
-            return self.problem(Guidance {
-                tone: Tone::Problem,
-                title: "Give this PC a name".into(),
-                detail: "The hub lists each paired PC by name, so you can tell them apart later.".into(),
-                next: Next::None,
-            });
+            return self.wrong(
+                FieldId::PcName,
+                "Give this PC a name. The hub lists each paired PC by name, so you can tell them apart later.",
+            );
         };
-        self.notice = None;
+        self.clear_said();
         self.start(Busy::Pairing, Op::Pair { pairing, label })
     }
 
@@ -1258,8 +1377,14 @@ impl Model {
         self.add.open && self.section == Section::Pages
     }
 
-    /// The hub refuses this computer, so nothing that needs it can be open: the pairing screen is all
-    /// there is, and what was open mustn't come back once this computer is paired again.
+    /// This computer has to be paired again. The pairing screen is all there is until then.
+    pub fn pair_again(&mut self) {
+        self.needs_pairing = true;
+        self.close_dialogs();
+    }
+
+    /// Closes every dialog and question, and forgets what they held: setup details and keys made with
+    /// the hub's old pairing are no use to a new one, and what was open mustn't come back after it.
     fn close_dialogs(&mut self) {
         self.confirm = None;
         self.add.open = false;
@@ -1267,9 +1392,12 @@ impl Model {
         self.helper = HelperForm::blank();
         self.fw.publisher_open = false;
         self.fw.publisher_string = None;
+        self.fw.publisher_label.clear();
         self.fw.label_edit = None;
-        self.close_install();
-        self.close_enrol();
+        self.fw.install = InstallFlow::default();
+        self.enrol = Enrol::default();
+        self.pending_firmware = None;
+        self.drop_form_notice();
     }
 
     /// Closes the New page dialog, whichever step it is on. What was typed in it goes.
@@ -1282,6 +1410,7 @@ impl Model {
     /// A problem with a form is shown in its dialog, and goes when the dialog closes. That the hub
     /// can't be reached, or isn't the paired one, isn't about the form, so it stays.
     fn drop_form_notice(&mut self) {
+        self.field_error = None;
         let form = |n: &Guidance| n.tone == Tone::Problem && n.next != Next::Retry;
         if self.notice.as_ref().is_some_and(form) {
             self.notice = None;
@@ -1416,7 +1545,7 @@ impl Model {
         };
         self.section = Section::Hub;
         // As for `open_enrol`.
-        self.notice = None;
+        self.clear_said();
     }
 
     /// Closes it. The helper string goes with it: it was shown once.
@@ -1496,8 +1625,13 @@ impl Model {
         self.add.helper_page = None;
     }
 
-    /// What is wrong with the form on Pages in view: New page's, or the editor's.
+    /// What is wrong with the form in view.
     pub fn form_error(&self) -> Option<&FormError> {
+        let on_pages =
+            self.connected() && self.section == Section::Pages && !self.enrol.open && !self.fw.install.open;
+        if self.field_error.is_some() && !on_pages {
+            return self.field_error.as_ref();
+        }
         if !self.new_page_shown() {
             return self.edit.as_ref()?.error.as_ref();
         }
@@ -1510,6 +1644,7 @@ impl Model {
 
     /// Clears messages about what was typed once someone types again.
     pub fn typing(&mut self) {
+        self.field_error = None;
         if let Some(f) = self.add.form.as_mut() {
             f.error = None;
         }
@@ -1645,7 +1780,12 @@ impl Model {
 
     /// The pages ticked on a display now, with changes still waiting to be sent.
     fn effective_ticks(&self, display: &str) -> Option<HashSet<String>> {
-        let mut on: HashSet<String> = self.saved_ticks(display)?.iter().cloned().collect();
+        Some(self.with_changes(display, self.saved_ticks(display)?))
+    }
+
+    /// These ticks with a display's waiting changes made to them.
+    fn with_changes(&self, display: &str, saved: &[String]) -> HashSet<String> {
+        let mut on: HashSet<String> = saved.iter().cloned().collect();
         for (page, want) in self.tick_changes.get(display).into_iter().flatten() {
             if *want {
                 on.insert(page.clone());
@@ -1653,7 +1793,7 @@ impl Model {
                 on.remove(page);
             }
         }
-        Some(on)
+        on
     }
 
     /// The pages a display shows, just as the hub sends them to it. `None` if the hub doesn't say
@@ -1720,7 +1860,7 @@ impl Model {
             saving: self.tick_changes.contains_key(display)
                 || matches!(&self.busy, Some(Busy::Ticking { display: d, .. }) if d == display),
             full: ticked >= MAX_PAGES,
-            lost: self.ticks_lost.contains(display),
+            lost: self.ticks_lost.contains_key(display),
         })
     }
 
@@ -1787,11 +1927,22 @@ impl Model {
     /// A display's ticks weren't saved, so its boxes go back to what the hub has, along with any
     /// changes made to them since. When the hub can't be reached, so do those waiting for other
     /// displays: each would only fail in its turn.
-    fn ticks_failed(&mut self, display: &str, unreachable: bool, why: Guidance) -> Guidance {
+    fn ticks_failed(&mut self, display: &str, sent: &[String], unreachable: bool, why: Guidance) -> Guidance {
         let mut names = vec![self.display_name(display)];
-        self.ticks_lost.insert(display.to_string());
+        let wanted = self.with_changes(display, sent);
+        self.ticks_lost.insert(display.to_string(), wanted);
         if unreachable {
-            self.ticks_lost.extend(self.tick_changes.keys().cloned());
+            let others: Vec<String> = self
+                .tick_changes
+                .keys()
+                .filter(|d| *d != display)
+                .cloned()
+                .collect();
+            for d in others {
+                if let Some(wanted) = self.effective_ticks(&d) {
+                    self.ticks_lost.insert(d, wanted);
+                }
+            }
             names.extend(
                 self.displays()
                     .iter()
@@ -1811,7 +1962,7 @@ impl Model {
         };
         Guidance {
             tone: why.tone,
-            title: format!("The pages on {} weren't saved", names.join(" and ")),
+            title: format!("The pages on {} {NOT_SAVED}", names.join(" and ")),
             detail: format!("{reason} The ticks are back to what the hub last said."),
             // Not `Retry`: the next refresh that works would take the notice away unread.
             next: match why.next {
@@ -1896,41 +2047,62 @@ impl Model {
         }
     }
 
-    /// Opens Add a display. If firmware was installed over USB and the display still waits for its
-    /// setup details, it carries on with those: see [`Model::close_enrol`].
-    pub fn open_enrol(&mut self, now: Instant) -> Option<Op> {
-        if self.pending_firmware.is_some() {
-            self.enrol.open = true;
-            if self.enrol.stage == EnrolStage::Ready && self.setup_expires_in(now).is_some_and(|s| s <= 0) {
-                // They have run out, so it needs new ones. The name and the keys still hold.
-                self.enrol.bundle = None;
-                self.enrol.stage = EnrolStage::Form;
-            }
-        } else {
-            self.enrol = Enrol {
-                open: true,
-                ..Enrol::default()
-            };
-        }
+    /// Opens Add a display, on an empty form.
+    pub fn open_enrol(&mut self) {
+        self.pending_firmware = None;
+        self.enrol = Enrol {
+            open: true,
+            ..Enrol::default()
+        };
         // Its form says what is wrong with it in the notice's place, so nothing older may be there.
-        self.notice = None;
-        None
+        self.clear_said();
     }
 
     pub fn create_setup(&mut self) -> Option<Op> {
         let Some(name) = clean_title(self.enrol.name.trimmed()) else {
-            return self.problem(Guidance {
-                tone: Tone::Problem,
-                title: "Give the display a name".into(),
-                detail: "Such as Desk or Kitchen, so you can tell displays apart later.".into(),
-                next: Next::None,
-            });
+            return self.wrong(FieldId::EnrolName, NAME_A_DISPLAY);
         };
-        if let Err(g) = wifi_of(&self.enrol.ssid, &self.enrol.password) {
-            return self.problem(g);
+        match self.enrol_wifi() {
+            Err(e) => return self.refuse(Refusal::Field(e)),
+            Ok(None) if self.pending_firmware.is_some() => {
+                return self.wrong(
+                    FieldId::Ssid,
+                    "Enter the Wi-Fi network's name. Installing erased the display's Wi-Fi settings, so it needs them \
+                     again.",
+                )
+            }
+            Ok(_) => {}
         }
-        self.notice = None;
+        self.clear_said();
         self.start(Busy::Enrolling, Op::NewEnrolment { name })
+    }
+
+    fn enrol_wifi(&self) -> Result<Option<Wifi>, FormError> {
+        wifi_of(
+            (FieldId::Ssid, &self.enrol.ssid),
+            (FieldId::Password, &self.enrol.password),
+        )
+    }
+
+    /// Goes back to the form once the setup details run out, as the hub won't take them any more. True if
+    /// they just did.
+    pub fn expire_setup(&mut self, now: Instant) -> bool {
+        if self.busy.is_some()
+            || self.enrol.stage != EnrolStage::Ready
+            || self.setup_expires_in(now).is_none_or(|s| s > 0)
+        {
+            return false;
+        }
+        self.enrol.bundle = None;
+        self.enrol.stage = EnrolStage::Form;
+        self.problem(Guidance {
+            tone: Tone::Problem,
+            title: "The setup details ran out before they were sent".into(),
+            detail: "Create new ones. Type your Wi-Fi details again too, as the app doesn't keep them."
+                .into(),
+            next: Next::None,
+        });
+        true
     }
 
     /// The addresses a display should try: the hub's own list, then the address this PC uses.
@@ -2011,14 +2183,24 @@ impl Model {
     }
 
     fn send_usb_without_keys(&mut self, port: String, bundle: Bundle, keys: Option<bool>) -> Option<Op> {
-        self.notice = None;
-        self.start(
+        self.clear_said();
+        let op = self.start(
             Busy::Sending {
                 port: port.clone(),
                 keys,
             },
             Op::SendUsb { port, bundle },
-        )
+        );
+        self.note_known(op.is_some());
+        op
+    }
+
+    /// Notes the displays there are as setup details go out, so that only one added since is taken for
+    /// the one they are for.
+    fn note_known(&mut self, going: bool) {
+        if going {
+            self.enrol.known = self.displays().iter().map(|d| d.id.clone()).collect();
+        }
     }
 
     /// Saves the setup details to a file. Keys waiting from an install never go in it: they go
@@ -2026,34 +2208,44 @@ impl Model {
     /// display. Once it is saved they are dropped, as the details can't then be sent from here.
     pub fn save_bundle(&mut self, path: PathBuf) -> Option<Op> {
         let bundle = self.enrol.bundle.clone()?;
-        self.start(Busy::SavingFile, Op::SaveBundle { path, bundle })
+        let op = self.start(Busy::SavingFile, Op::SaveBundle { path, bundle });
+        self.note_known(op.is_some());
+        op
     }
 
-    /// Cancels Add a display, or closes it once done. While a display waits for its setup details
-    /// after an install, closing keeps them and its maker's keys, so Add a display can carry on: without
-    /// those keys the display would refuse every update over Wi-Fi. The dialog then names the display
-    /// and the port they are for, and [`Model::set_up_another`] drops them, so they can't reach an
-    /// unrelated display unseen.
+    /// Cancels Add a display, or closes it once done: nothing about the display outlives the dialog. One
+    /// whose firmware was just installed and that still has no setup details can then only be finished
+    /// by installing again, so that asks first.
     pub fn close_enrol(&mut self) {
-        if self.pending_firmware.is_some() {
-            self.enrol.open = false;
-            self.enrol.password.clear();
-            self.setup_unfinished();
-        } else {
-            self.enrol = Enrol::default();
-            self.drop_form_notice();
+        if let Some(p) = &self.pending_firmware {
+            self.confirm = Some(Confirm::StopSetup { name: p.name.clone() });
+            return;
         }
+        self.enrol = Enrol::default();
+        self.drop_form_notice();
     }
 
-    /// In Add a display, while it is carrying on after an install: starts again for a different display,
-    /// without the first one's setup details and keys.
-    pub fn set_up_another(&mut self) {
+    /// Leaves a display whose firmware was just installed without its setup details, and says so.
+    fn stop_setup(&mut self, name: &str) {
         self.pending_firmware = None;
-        self.enrol = Enrol {
-            open: true,
-            ..Enrol::default()
+        self.enrol = Enrol::default();
+        self.field_error = None;
+        self.notice = Some(Guidance {
+            tone: Tone::Problem,
+            title: format!("{name} isn't set up yet"),
+            detail: not_set_up(name),
+            next: Next::None,
+        });
+    }
+
+    /// In Add a display, after an install: starts again for a different display, without the first one's
+    /// setup details and keys, and says how that one was left.
+    pub fn set_up_another(&mut self) {
+        let Some(p) = self.pending_firmware.take() else {
+            return;
         };
-        self.notice = None;
+        self.stop_setup(&p.name);
+        self.enrol.open = true;
     }
 
     /// The setup details' expiry, by the hub's clock.
@@ -2144,7 +2336,8 @@ impl Model {
     }
 
     /// The feeds the helper form asks for, checked by the hub's rules, or what is wrong.
-    fn helper_feeds(&self) -> Result<Vec<String>, Guidance> {
+    fn helper_feeds(&self) -> Result<Vec<String>, Refusal> {
+        let typed_wrong = |words: String| Refusal::Field(FormError::new(Some(FieldId::HelperOther), words));
         // Each service the usage helper reports is the feed of the same name.
         let mut feeds: Vec<String> = [
             (self.helper.claude, Service::ClaudeMax),
@@ -2160,12 +2353,10 @@ impl Model {
         // A paste is cut to fit, back to a character boundary, so treat a box within one character
         // (at most 4 bytes) of full as cut.
         if self.helper.other.text.len() + 4 > self.helper.other.max_len {
-            return Err(Guidance {
-                tone: Tone::Problem,
-                title: "That list of feeds is too long".into(),
-                detail: "Type fewer feeds, or tick the ones your pages already have.".into(),
-                next: Next::None,
-            });
+            return Err(typed_wrong(
+                "That list of feeds is too long. Type fewer, or tick the ones your pages already have."
+                    .into(),
+            ));
         }
         for typed in self
             .helper
@@ -2175,34 +2366,32 @@ impl Model {
             .filter(|t| !t.is_empty())
         {
             if !valid_feed(typed) {
-                return Err(Guidance {
-                    tone: Tone::Problem,
-                    title: format!("{typed} can't be a feed's name"),
-                    detail: feed_rule(),
-                    next: Next::None,
-                });
+                return Err(typed_wrong(format!(
+                    "{typed} can't be a feed's name. {}",
+                    feed_rule()
+                )));
             }
             feeds.push(typed.to_string());
         }
         let mut seen = HashSet::new();
         feeds.retain(|f| seen.insert(f.clone()));
         if feeds.is_empty() {
-            return Err(Guidance {
+            return Err(Refusal::Form(Guidance {
                 tone: Tone::Problem,
                 title: "Choose what the helper sends to".into(),
                 detail: "Claude Max (from Claude Code), ChatGPT Plus (from Codex), or a feed of your own: tick one \
                          of your helper pages' feeds, or type its name."
                     .into(),
                 next: Next::None,
-            });
+            }));
         }
         if feeds.len() > HUB_PAGE_LIMIT {
-            return Err(Guidance {
+            return Err(Refusal::Form(Guidance {
                 tone: Tone::Problem,
                 title: format!("A helper can send to at most {HUB_PAGE_LIMIT} feeds"),
                 detail: "Choose fewer.".into(),
                 next: Next::None,
-            });
+            }));
         }
         Ok(feeds)
     }
@@ -2210,15 +2399,18 @@ impl Model {
     pub fn create_helper(&mut self) -> Option<Op> {
         let feeds = match self.helper_feeds() {
             Ok(f) => f,
-            Err(g) => {
-                self.helper.problem = Some(g.title.clone());
-                return self.problem(g);
+            Err(why) => {
+                if let Refusal::Form(g) = &why {
+                    self.helper.problem = Some(g.title.clone());
+                }
+                return self.refuse(why);
             }
         };
         let label = clean_title(self.pc_name.trimmed()).unwrap_or_else(|| "Helper".into());
         if self.busy.is_some() {
             return None;
         }
+        self.field_error = None;
         self.helper.string = None;
         self.helper.copied = false;
         self.helper.invited = feeds.clone();
@@ -2279,6 +2471,10 @@ impl Model {
                 self.start(Busy::Saving { done }, Op::RevokeHelper { id })
             }
             Confirm::Forget => self.start(Busy::Forgetting, Op::Forget),
+            Confirm::StopSetup { name } => {
+                self.stop_setup(&name);
+                None
+            }
             Confirm::RemovePackage { id, title, .. } => {
                 let done = format!("Removed {title} from the hub.");
                 self.start(Busy::Saving { done }, Op::RemoveFirmware { id })
@@ -2354,6 +2550,7 @@ impl Model {
         self.online = Some(true);
         self.missed_refreshes = 0;
         self.prune_tick_changes();
+        self.prune_ticks_lost();
         self.prune_helper_feeds();
         unreadable
     }
@@ -2397,6 +2594,31 @@ impl Model {
         });
     }
 
+    /// Forgets that ticks weren't saved where the hub has just those after all: it took them, and only its
+    /// answer was lost.
+    fn prune_ticks_lost(&mut self) {
+        let Some(r) = self.last.as_ref() else { return };
+        if self.ticks_lost.is_empty() {
+            return;
+        }
+        self.ticks_lost.retain(|display, wanted| {
+            let has: HashSet<&str> = r
+                .ticks
+                .get(display)
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            // A page removed since can't be ticked.
+            let wanted = wanted.iter().filter(|id| r.pages.iter().any(|p| p.id == **id));
+            has != wanted.map(String::as_str).collect()
+        });
+        let said = |n: &Guidance| n.title.ends_with(NOT_SAVED);
+        if self.ticks_lost.is_empty() && self.notice.as_ref().is_some_and(said) {
+            self.notice = None;
+        }
+    }
+
     pub fn finish(&mut self, result: Result<Outcome, Failure>, now: Instant) {
         if self.take_outcome(result, now) {
             self.tell_unreadable_lists();
@@ -2435,18 +2657,17 @@ impl Model {
         let mut unreadable = false;
         match result {
             Ok(Outcome::Paired { hub, refresh }) => {
+                // Left from before the credential stopped working: a dialog that was open, and the strings,
+                // setup details and ticks the old pairing asked for.
+                self.close_dialogs();
+                self.ticks_lost.clear();
+                self.pairing_help = None;
                 self.pairing.clear();
                 // A hub newly paired: its firmware lists haven't been told about yet.
                 self.lists_told = false;
                 self.hub = Some(hub);
                 self.needs_pairing = false;
                 self.section = Section::Displays;
-                // Left from before the credential stopped working: a dialog that was open, and strings
-                // and ticks the old pairing asked for.
-                self.helper = HelperForm::blank();
-                self.fw.publisher_open = false;
-                self.fw.publisher_string = None;
-                self.ticks_lost.clear();
                 unreadable = self.take_refresh_opt(refresh, now);
                 self.notice = Some(Guidance::done(
                     "Paired",
@@ -2466,6 +2687,7 @@ impl Model {
                 match &busy {
                     Some(Busy::SavingPage { saving, .. }) => self.edit_saved(saving),
                     Some(Busy::RemovingPage { id, .. }) => self.page_removed(id),
+                    Some(Busy::Naming { .. }) => self.fw.label_edit = None,
                     _ => {}
                 }
                 if r.is_some() {
@@ -2538,11 +2760,14 @@ impl Model {
             }
             Ok(Outcome::Enrolment { grant, refresh }) => {
                 unreadable = self.take_refresh_opt(refresh, now);
-                let wifi = wifi_of(&self.enrol.ssid, &self.enrol.password).ok().flatten();
-                self.enrol.password.clear();
+                let wifi = self.enrol_wifi().ok().flatten();
                 let port = self.bundle_port();
                 match hub_client::provisioning::bundle(&grant, self.bundle_hosts(), port, wifi) {
                     Ok(b) => {
+                        // The password isn't kept, nor the network's name: with a name alone, the form
+                        // would make details for an open network if it were ever shown again.
+                        self.enrol.ssid.clear();
+                        self.enrol.password.clear();
                         // Keys waiting from an install are added when the details are sent, to the
                         // port it was installed through.
                         self.enrol.bundle = Some(b);
@@ -2632,7 +2857,9 @@ impl Model {
             }
             Ok(Outcome::Forgotten) => {
                 let name = self.pc_name.text.clone();
-                *self = Model::new(None, &name);
+                // It came with the app, not from the hub.
+                let bundled = self.fw.bundled.take();
+                *self = Model::new(None, &name).with_bundled(bundled);
                 self.notice = Some(Guidance::done(
                     "Disconnected from the hub",
                     "Paste a new pairing string to connect again.",
@@ -2670,7 +2897,13 @@ impl Model {
             _ => Doing::Other,
         };
         let quiet = self.background_refresh && busy == Some(Busy::Refreshing) && self.online != Some(false);
-        let g = match &f {
+        let address = match (&busy, &self.hub) {
+            (_, Some(h)) => format!("{}:{}", h.host, h.port),
+            _ => PairingString::decode(self.pairing.trimmed())
+                .map(|p| format!("{}:{}", p.host, p.port))
+                .unwrap_or_default(),
+        };
+        let mut g = match &f {
             Failure::Client(e) if quiet && is_blip(e) && self.missed_refreshes < QUIET_MISSES => {
                 // The first background miss keeps what is on screen and tries again soon.
                 self.missed_refreshes += 1;
@@ -2678,12 +2911,6 @@ impl Model {
                 return;
             }
             Failure::Client(e) => {
-                let address = match (&busy, &self.hub) {
-                    (_, Some(h)) => format!("{}:{}", h.host, h.port),
-                    _ => PairingString::decode(self.pairing.trimmed())
-                        .map(|p| format!("{}:{}", p.host, p.port))
-                        .unwrap_or_default(),
-                };
                 if e.is_connection() {
                     self.online = Some(false);
                     // Don't retry straight away.
@@ -2723,8 +2950,11 @@ impl Model {
             self.install_failed();
         }
         if g.next == Next::PairAgain && self.hub.is_some() {
-            self.needs_pairing = true;
-            self.close_dialogs();
+            // The dialog that would have finished setting up a display goes too.
+            if let Some(p) = &self.pending_firmware {
+                g.detail = format!("{} {}", g.detail, not_set_up(&p.name));
+            }
+            self.pair_again();
         }
         // A reorder shown early is put back by the next refresh.
         if matches!(
@@ -2751,10 +2981,29 @@ impl Model {
                 return;
             }
         }
+        if let Failure::Client(e) = &f {
+            // What the hub says about a field is said under it, like what this app finds itself.
+            let field = match (e.code(), &busy) {
+                (Some(ErrorCode::EnrolmentExpired | ErrorCode::EnrolmentUsed), Some(Busy::Pairing)) => {
+                    Some(FieldId::Pairing)
+                }
+                (Some(ErrorCode::BadRequest), Some(Busy::Naming { .. })) if self.fw.label_edit.is_some() => {
+                    Some(FieldId::SignerLabel)
+                }
+                _ => None,
+            };
+            if busy == Some(Busy::Pairing) {
+                self.pairing_help = guidance::pairing_help(e, &address);
+            }
+            if let Some(field) = field {
+                self.wrong(field, format!("{}. {}", g.title, g.detail));
+                return;
+            }
+        }
         self.notice = Some(match busy {
-            Some(Busy::Ticking { display, .. }) => {
+            Some(Busy::Ticking { display, sent }) => {
                 let unreachable = matches!(&f, Failure::Client(e) if e.is_connection());
-                self.ticks_failed(&display, unreachable, g)
+                self.ticks_failed(&display, &sent, unreachable, g)
             }
             _ => g,
         });
@@ -2804,30 +3053,32 @@ fn is_blip(e: &ClientError) -> bool {
     e.is_connection() && !matches!(e, ClientError::IdentityMismatch)
 }
 
-fn wifi_of(ssid: &Field, password: &Field) -> Result<Option<Wifi>, Guidance> {
+/// How the notice about ticks that weren't saved ends.
+const NOT_SAVED: &str = "weren't saved";
+
+const NAME_A_DISPLAY: &str =
+    "Give the display a name, such as Desk or Kitchen, so you can tell displays apart later.";
+
+/// The network in two fields, or what is wrong with one of them. `None` if both are empty.
+fn wifi_of(ssid: (FieldId, &Field), password: (FieldId, &Field)) -> Result<Option<Wifi>, FormError> {
+    let wrong = |at, words: &str| Err(FormError::new(Some(at), words));
+    let ((at_ssid, ssid), (at_password, password)) = (ssid, password);
     let name = ssid.trimmed();
     if name.is_empty() {
         if !password.text.is_empty() {
-            return Err(Guidance {
-                tone: Tone::Problem,
-                title: "Enter the Wi-Fi network's name".into(),
-                detail: "A password needs a network name. Leave both empty if the display already has Wi-Fi."
-                    .into(),
-                next: Next::None,
-            });
+            return wrong(at_ssid, "Enter the Wi-Fi network's name. The password needs one.");
         }
         return Ok(None);
     }
+    if name.len() > 32 {
+        return wrong(at_ssid, "That's too long. Network names are up to 32 bytes.");
+    }
     let len = password.text.len();
-    if name.len() > 32 || (len != 0 && !(8..=63).contains(&len)) {
-        return Err(Guidance {
-            tone: Tone::Problem,
-            title: "Those Wi-Fi details won't work".into(),
-            detail: "Network names are up to 32 bytes, and WPA2 passwords are 8 to 63 characters. Leave the password \
-                     empty for an open network. Displays use 2.4 GHz networks."
-                .into(),
-            next: Next::None,
-        });
+    if len != 0 && !(8..=63).contains(&len) {
+        return wrong(
+            at_password,
+            "Wi-Fi passwords are 8 to 63 characters. Leave it empty for an open network.",
+        );
     }
     Ok(Some(Wifi {
         ssid: name.into(),
@@ -3006,12 +3257,12 @@ mod tests {
         let mut m = Model::new(None, "PC");
         m.pairing.set("hello");
         assert!(m.submit_pairing().is_none());
-        assert!(m
-            .notice
-            .as_ref()
-            .unwrap()
-            .title
-            .contains("isn't a pairing string"));
+        let wrong = m.form_error().unwrap();
+        assert_eq!(wrong.at, Some(FieldId::Pairing));
+        assert!(wrong.words.contains("isn't a pairing string"));
+        assert!(m.notice.is_none(), "said once, under the field");
+        m.typing();
+        assert!(m.form_error().is_none());
         let good = PairingString {
             host: "pi.local".into(),
             port: 8443,
@@ -4019,10 +4270,11 @@ mod tests {
     #[test]
     fn setting_up_a_display_builds_a_bundle_and_watches_for_it() {
         let (mut m, now) = connected(vec![]);
-        m.open_enrol(Instant::now());
+        m.open_enrol();
         m.enrol.ssid.set("Home");
         m.enrol.password.set("short");
         assert!(m.create_setup().is_none());
+        assert_eq!(m.form_error().unwrap().at, Some(FieldId::Password));
         m.enrol.password.set("long enough");
         let Some(Op::NewEnrolment { name }) = m.create_setup() else {
             panic!("enrol")
@@ -4047,7 +4299,10 @@ mod tests {
         let b = m.enrol.bundle.as_ref().expect("bundle");
         assert_eq!(b.hub.hosts, ["raspberrypi.local", "192.168.1.20"]);
         assert_eq!(b.wifi.as_ref().unwrap().password, "long enough");
-        assert!(m.enrol.password.text.is_empty(), "the password field is wiped");
+        assert!(
+            m.enrol.password.text.is_empty() && m.enrol.ssid.text.is_empty(),
+            "both fields are wiped: a name alone would mean an open network"
+        );
         assert_eq!(m.setup_expires_in(now), Some(600));
 
         assert!(matches!(m.first_scan(), Some(Op::ListPorts)));
@@ -4118,6 +4373,152 @@ mod tests {
     }
 
     #[test]
+    fn the_update_command_is_only_for_a_hub_that_isnt_newer() {
+        let (mut m, _) = connected(vec![]);
+        m.last.as_mut().unwrap().status.version = "0.1.1".into();
+        assert_eq!(m.hub_update("0.1.1"), HubUpdate::Offered);
+        assert_eq!(m.hub_update("0.2.0"), HubUpdate::Offered);
+        assert_eq!(m.hub_update("0.1.0"), HubUpdate::AppOlder);
+        m.last.as_mut().unwrap().status.version = "a local build".into();
+        assert_eq!(m.hub_update("0.1.1"), HubUpdate::Unreadable);
+        m.last = None;
+        assert_eq!(m.hub_update("0.1.1"), HubUpdate::NotKnown);
+    }
+
+    #[test]
+    fn what_was_pasted_says_whether_it_is_a_pairing_string() {
+        assert!(is_pairing_string("dh1.AAAA.00000000"));
+        assert!(is_pairing_string("  dh1.AAAA"), "copied with the space before it");
+        assert!(!is_pairing_string("something else, not dh1."));
+        assert!(!is_pairing_string(""));
+    }
+
+    #[test]
+    fn a_pairing_string_the_hub_refuses_is_wrong_at_its_field() {
+        let string = PairingString {
+            host: "pi.local".into(),
+            port: 8443,
+            spki_sha256: [1; 32],
+            secret: [2; 16],
+        };
+        let refuse = |error: ClientError| {
+            let mut m = Model::new(None, "PC");
+            m.pairing.set(&string.encode());
+            m.submit_pairing().unwrap();
+            m.finish(Err(Failure::Client(error)), Instant::now());
+            m
+        };
+        let status = |code| ClientError::Status {
+            status: 401,
+            body: Some(hub_protocol::ErrorBody::new(code, "msg")),
+        };
+        let m = refuse(status(ErrorCode::EnrolmentExpired));
+        let wrong = m.form_error().unwrap();
+        assert!(wrong.at == Some(FieldId::Pairing) && wrong.words.contains("expired"));
+        assert!(m.notice.is_none() && m.pairing_help.is_none());
+
+        let mut m = refuse(status(ErrorCode::EnrolmentUsed));
+        assert_eq!(m.form_error().unwrap().at, Some(FieldId::Pairing));
+        assert_eq!(m.pairing_help, Some(PairingHelp::Used));
+        m.typing();
+        assert!(
+            m.form_error().is_none() && m.pairing_help.is_some(),
+            "that someone may have seen it doesn't go when a new one is typed"
+        );
+        m.submit_pairing().unwrap();
+        assert!(m.pairing_help.is_none());
+
+        // Not about the string: said as before, with how to get round it.
+        let m = refuse(ClientError::Timeout);
+        assert!(m.notice.is_some() && m.form_error().is_none());
+        assert_eq!(m.pairing_help, Some(PairingHelp::ByAddress));
+
+        let mut m = Model::new(None, "");
+        m.pairing.set(&string.encode());
+        assert!(m.submit_pairing().is_none());
+        assert_eq!(m.form_error().unwrap().at, Some(FieldId::PcName));
+    }
+
+    #[test]
+    fn a_display_added_elsewhere_isnt_taken_for_the_one_being_set_up() {
+        let (mut m, now) = connected(vec![]);
+        m.open_enrol();
+        m.enrol.bundle = Some(
+            serde_json::from_str(include_str!(
+                "../../../protocol/v1/examples/device/provisioning-bundle.json"
+            ))
+            .unwrap(),
+        );
+        m.enrol.stage = EnrolStage::Ready;
+        let with = |shown: &[(&str, &str)]| {
+            let mut r = refresh(vec![]);
+            r.displays = shown.iter().map(|(id, name)| display(id, name)).collect();
+            Ok(Outcome::Refreshed(Some(r)))
+        };
+        // Someone adds one from another computer before these details are sent.
+        m.finish(with(&[("k", "Kitchen")]), now);
+        m.send_usb("COM5").unwrap();
+        m.finish(
+            Ok(Outcome::Sent(UsbDisplay {
+                device: display_simulator_like(),
+                provisioned: false,
+            })),
+            now,
+        );
+        m.finish(with(&[("k", "Kitchen")]), now);
+        assert!(
+            matches!(m.enrol.stage, EnrolStage::Waiting { .. }),
+            "{:?}",
+            m.enrol.stage
+        );
+        m.finish(with(&[("k", "Kitchen"), ("d", "Desk")]), now);
+        assert_eq!(m.enrol.stage, EnrolStage::Joined { name: "Desk".into() });
+    }
+
+    #[test]
+    fn a_change_the_hub_did_save_isnt_called_lost() {
+        let shows = [("d1", "Desk", names(2)), ("d2", "Kitchen", names(1))];
+        let lost = |m: &Model, d: &str| m.tick_view(d).unwrap().lost;
+        let fail = |more: bool| {
+            let (mut m, now) = with_ticks(4, &shows);
+            m.toggle_tick("d1", "p03");
+            m.save_due_ticks().unwrap();
+            if more {
+                m.toggle_tick("d1", "p04");
+            }
+            m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+            assert!(lost(&m, "d1"));
+            m.refresh().unwrap();
+            (m, now)
+        };
+        // Only its answer was lost.
+        let (mut m, now) = fail(false);
+        let r = answer(&m, &[("d1", &["p03", "p01", "p02"]), ("d2", &["p01"])]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(!lost(&m, "d1"));
+        assert!(m.notice.is_none(), "nor does the notice say so: {:?}", m.notice);
+        // Another tick came after it, and that one is lost.
+        let (mut m, now) = fail(true);
+        let r = answer(&m, &[("d1", &["p01", "p02", "p03"]), ("d2", &["p01"])]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(lost(&m, "d1") && m.notice.is_some());
+    }
+
+    #[test]
+    fn disconnecting_keeps_the_firmware_that_came_with_the_app() {
+        let (m, now) = connected(vec![]);
+        let (loaded, _) = crate::firmware::tests::usb_package("esp32s3", false);
+        let mut m = m.with_bundled(Some(crate::firmware::Bundled {
+            loaded,
+            board: crate::firmware::OFFICIAL_BOARD,
+        }));
+        m.forget();
+        m.confirm_yes().unwrap();
+        m.finish(Ok(Outcome::Forgotten), now);
+        assert!(!m.connected() && m.bundled().is_some());
+    }
+
+    #[test]
     fn a_change_that_wasnt_saved_stays_on_its_display_after_the_notice_goes() {
         let shows = [("d1", "Desk", names(2)), ("d2", "Kitchen", names(1))];
         let (mut m, now) = with_ticks(4, &shows);
@@ -4140,7 +4541,7 @@ mod tests {
         m.refresh();
         let back = m.last.clone();
         m.finish(Ok(Outcome::Refreshed(back)), now);
-        m.open_enrol(now);
+        m.open_enrol();
         m.close_enrol();
         assert!(m.notice.is_none() && lost(&m, "d1") && lost(&m, "d2"));
 
@@ -4154,13 +4555,14 @@ mod tests {
 
     #[test]
     fn a_problem_with_a_form_goes_when_its_dialog_closes() {
-        let (mut m, now) = connected(vec![]);
-        m.open_enrol(now);
+        let (mut m, _) = connected(vec![]);
+        m.open_enrol();
         m.enrol.name.clear();
         assert!(m.create_setup().is_none());
-        assert_eq!(m.notice.as_ref().unwrap().title, "Give the display a name");
+        assert_eq!(m.form_error().unwrap().at, Some(FieldId::EnrolName));
+        assert!(m.notice.is_none());
         m.escape();
-        assert!(!m.enrol.open && m.notice.is_none());
+        assert!(!m.enrol.open && m.form_error().is_none());
     }
 
     #[test]
@@ -5142,11 +5544,10 @@ mod own_helper_tests {
         let (mut m, _) = connected(vec![]);
         m.helper.claude = false;
         m.helper.chatgpt = false;
-        m.helper.other.set("Bad_Name");
         assert!(m.create_helper().is_none());
         assert_eq!(
             m.helper.problem.as_deref(),
-            Some("Bad_Name can't be a feed's name")
+            Some("Choose what the helper sends to")
         );
         // Something else is showing by the time the string arrives: it stays.
         m.notice = Some(Guidance {
@@ -5181,7 +5582,8 @@ mod own_helper_tests {
         m.helper.other.set("");
         m.helper.other.insert(&"a".repeat(HELPER_OTHER_MAX + 50));
         assert!(m.create_helper().is_none());
-        assert!(m.notice.as_ref().unwrap().title.contains("too long"));
+        let wrong = m.form_error().unwrap();
+        assert!(wrong.words.contains("too long") && wrong.at == Some(FieldId::HelperOther));
     }
 
     #[test]
@@ -5305,11 +5707,13 @@ mod own_helper_tests {
             .contains("Choose what the helper sends to"));
         m.helper.other.set("Sauna_Temp");
         assert!(m.create_helper().is_none());
-        let n = m.notice.clone().unwrap();
+        let wrong = m.form_error().unwrap();
         assert!(
-            n.title.contains("Sauna_Temp") && n.detail.contains("lower-case"),
-            "{n:?}"
+            wrong.words.contains("Sauna_Temp") && wrong.words.contains("lower-case"),
+            "{wrong:?}"
         );
+        assert_eq!(wrong.at, Some(FieldId::HelperOther));
+        assert!(m.notice.is_none(), "the earlier problem gives way to it");
         assert!(m.busy.is_none());
         let many: Vec<String> = (0..=HUB_PAGE_LIMIT).map(|i| format!("f{i}")).collect();
         m.helper.other.set(&many.join(" "));

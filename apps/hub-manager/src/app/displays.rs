@@ -72,14 +72,9 @@ impl Manager {
             _ if ids.iter().all(|id| self.model.up_to_date(id, now)) => "All up to date".into(),
             _ => String::new(),
         };
-        // A display with new firmware that still waits for its setup details comes first.
-        let words = match self.model.unfinished_setup() {
-            Some(name) => format!("Finish setting up {name}"),
-            None => "Add a display".into(),
-        };
-        let add = Button::main("add-display", words)
+        let add = Button::main("add-display", "Add a display")
             .icon(Icon::Plus)
-            .on_click(|this: &mut Self, _, cx| this.add_display(cx))
+            .on_click(|this: &mut Self, _, _| this.model.open_enrol())
             .draw(self, window, cx);
         kit::screen_head(count, note, window).child(add)
     }
@@ -92,11 +87,6 @@ impl Manager {
     /// Opens "Display details" for a display.
     pub fn show_details(&mut self, display: &str) {
         self.over = Some(Over::Details(display.to_string()));
-    }
-
-    fn add_display(&mut self, cx: &mut Context<Self>) {
-        let op = self.model.open_enrol(Instant::now());
-        self.run(op, cx);
     }
 
     fn display_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -121,7 +111,7 @@ impl Manager {
                 title,
                 "Plug it into this computer with a USB cable.",
             )
-            .on_click(|this: &mut Self, _, cx| this.add_display(cx))
+            .on_click(|this: &mut Self, _, _| this.model.open_enrol())
             .draw(self, window, cx)
             .self_stretch();
             tiles.push(if stacked { tile.flex_none() } else { tile.flex_1() }.into_any_element());
@@ -177,7 +167,7 @@ impl Manager {
                 Button::secondary(format!("guide-go-{i}"), label)
                     .small()
                     .on_click(move |this: &mut Self, _, cx| match go {
-                        GuideGo::AddDisplay => this.add_display(cx),
+                        GuideGo::AddDisplay => this.model.open_enrol(),
                         GuideGo::Pages => this.go(Section::Pages, cx),
                     })
                     .draw(self, window, cx)
@@ -475,7 +465,7 @@ impl Manager {
                 .children(update),
         );
         out = out.children(self.firmware_ended(d, fw));
-        if fw.paused {
+        if fw.pause_matters() {
             out = out.child(paused(&d.name).pt(px(8.0)));
         }
         let why = if fw.hub_unaware {
@@ -485,12 +475,12 @@ impl Manager {
                 Trust::NotReported => Some(
                     "It hasn't said which firmware keys it trusts, so it can't update over Wi-Fi. Unplug it and plug \
                      it back in to try again. If this message is still here afterwards, its firmware may be older \
-                     than signed updates, or it was set up without keys: Reinstall firmware over USB, in its … menu, \
-                     gives it new firmware and its maker's keys.",
+                     than signed updates, or it was set up without keys. To give it new firmware and its maker's \
+                     keys, choose Reinstall firmware over USB in its … menu.",
                 ),
                 Trust::NoKeys => Some(
-                    "It trusts no firmware keys, so it refuses every update over Wi-Fi. Use Reinstall firmware over \
-                     USB, in its … menu, once to give it its maker's keys.",
+                    "It trusts no firmware keys, so it refuses every update over Wi-Fi. To give it its maker's keys, \
+                     choose Reinstall firmware over USB in its … menu. You only need to do that once.",
                 ),
                 Trust::Keys(_) => None,
             }
@@ -551,14 +541,19 @@ impl Manager {
         )
         .child(text::body(title))
         .child(step_strip(UPDATE_STEPS, step).mt(px(8.0)).mb(px(12.0)));
-        let out = out.when(!waiting, |out| {
-            out.child(
-                Notice::warning(
-                    format!("Don't unplug {} or turn it off.", d.name),
-                    "It restarts by itself when it's done.",
-                )
-                .draw(format!("updating-{}", d.id)),
+        // It has been quiet for longer than a download takes. It may have lost its power, so the warning
+        // is about what to do while it still may not have.
+        let quiet = *phase == Phase::Restarting;
+        let warning = if quiet {
+            Notice::warning(format!("Leave {} plugged in for now.", d.name), detail)
+        } else {
+            Notice::warning(
+                format!("Don't unplug {} or turn it off.", d.name),
+                "It restarts by itself when it's done.",
             )
+        };
+        let out = out.when(!waiting, |out| {
+            out.child(warning.draw(format!("updating-{}", d.id)))
         });
         if !fw.can_cancel() {
             return out;
@@ -572,12 +567,11 @@ impl Manager {
                 this.run(op, cx);
             })
             .draw(self, window, cx);
-        let words = if !waiting {
-            // It has been quiet for longer than a download takes.
-            text::small(format!(
-                "{detail} If it has lost its power or Wi-Fi for good, you can cancel the update here. If it's \
-                 still working on it, it may finish anyway."
-            ))
+        let words = if quiet {
+            text::small(
+                "If it doesn't come back, it may have lost its power or Wi-Fi. You can cancel the update then, though \
+                 a display that is still working on it may finish anyway.",
+            )
         } else if fw.paused {
             paused(&d.name)
         } else {
@@ -609,10 +603,8 @@ fn said(lead: &str, rest: &str) -> Div {
 /// Why a display isn't trying updates for now.
 fn paused(name: &str) -> Div {
     let words = guidance::paused_words(name);
-    // The first sentence is the heading.
-    let end = words.find(". ").map_or(words.len(), |i| i + 1);
-    let (lead, rest) = words.split_at(end);
-    said(lead, rest.trim_start())
+    let (lead, rest) = guidance::first_sentence(&words);
+    said(lead, rest)
 }
 
 /// Words at the right-hand end of a heading.

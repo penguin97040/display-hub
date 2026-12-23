@@ -29,7 +29,7 @@ fn pair_again(then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
     displays::after(
         |_, _| {},
         |m| {
-            m.needs_pairing = true;
+            m.pair_again();
             then(m);
         },
         cx,
@@ -38,14 +38,31 @@ fn pair_again(then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
 
 /// A try at pairing that the hub answered with this.
 fn refused(code: ErrorCode, cx: &mut App) -> AnyView {
+    failed(
+        ClientError::Status {
+            status: 401,
+            body: Some(ErrorBody::new(code, "made up")),
+        },
+        cx,
+    )
+}
+
+fn failed(error: ClientError, cx: &mut App) -> AnyView {
     pair_again(
         |m| {
             m.busy = Some(Busy::Pairing);
-            let error = ClientError::Status {
-                status: 401,
-                body: Some(ErrorBody::new(code, "made up")),
-            };
             m.finish(Err(Failure::Client(error)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// This computer can't look up the hub's name.
+pub fn by_address(_: &mut Window, cx: &mut App) -> AnyView {
+    failed(
+        ClientError::NameNotFound {
+            host: "raspberrypi.local".into(),
+            detail: "made up".into(),
         },
         cx,
     )

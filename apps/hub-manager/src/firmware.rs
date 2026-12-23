@@ -419,6 +419,11 @@ impl DisplayFirmware {
         matches!(self.offer, Some((_, Phase::Downloading | Phase::Restarting)))
     }
 
+    /// Whether it matters that updates are paused: one is waiting to start, or could be started.
+    pub fn pause_matters(&self) -> bool {
+        self.paused && (self.available.is_some() || self.updating())
+    }
+
     /// Whether calling the update off is worth offering: before the display takes it up, and again
     /// once a download has gone quiet, which may mean the display has lost its power for good. Never
     /// during a healthy download, which finishes whatever the hub says.
@@ -594,6 +599,12 @@ impl Loaded {
         package_title(&m.device_type, &m.firmware_version)
     }
 
+    /// What to call it in a heading: see [`friendly_title`].
+    pub fn friendly_title(&self, labels: &[SignerView]) -> String {
+        let m = &self.checked.manifest;
+        friendly_title(&self.signer(labels), &m.device_type, &m.firmware_version)
+    }
+
     /// The keys a display trusts after a first install from this package: its `key_set` if it has
     /// one, otherwise the key that signed it.
     pub fn trusted_keys(&self, labels: &[SignerView]) -> Vec<Signer> {
@@ -608,6 +619,16 @@ impl Loaded {
 /// because it is the maker's text; the version can only be numbers, letters, `.` and `-`.
 pub fn package_title(device_type: &str, version: &str) -> String {
     format!("\"{device_type}\" {version}")
+}
+
+/// "Official Display Hub firmware 0.1.1", or for another maker's the device type it gives, quoted: a
+/// package can't name itself.
+pub fn friendly_title(signer: &Signer, device_type: &str, version: &str) -> String {
+    if signer.kind == SignerKind::Official {
+        format!("{OFFICIAL_NAME} {version}")
+    } else {
+        package_title(device_type, version)
+    }
 }
 
 /// The bundle's `firmware` section after a first install from this package: its `key_set` if it

@@ -12,7 +12,7 @@ use crate::guidance::{self, size_text};
 use crate::kit::icon::Icon;
 use crate::kit::tokens::*;
 use crate::kit::{
-    card, card_body, card_head, field_key, heading, list_row, pill, text, Button, Dialog, TextField, Tone,
+    card, card_body, field_key, heading, list_row, pill, section_head, text, Button, Dialog, TextField, Tone,
     Width,
 };
 use crate::model::{KeyRow, Model, Op, PackageRow};
@@ -175,16 +175,14 @@ impl Manager {
         for (i, k) in rows.into_iter().enumerate() {
             list = list.child(self.key_row(i == 0, k, window, cx));
         }
-        card()
-            .child(card_head("Trusted firmware keys", None, None))
-            .child(
-                card_body()
-                    .pt(px(4.0))
-                    .child(text::small(
-                        "A display only installs firmware signed with a key it trusts.",
-                    ))
-                    .child(list),
-            )
+        card().child(section_head("Trusted firmware keys", None)).child(
+            card_body()
+                .pt(px(4.0))
+                .child(text::small(
+                    "A display only installs firmware signed with a key it trusts.",
+                ))
+                .child(list),
+        )
     }
 
     fn key_row(&mut self, first: bool, k: KeyRow, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -249,6 +247,7 @@ impl Manager {
         }
         let field = TextField::new(FieldId::SignerLabel, "Your name for this key")
             .hint("Such as the maker's name. Leave it empty to remove the name.")
+            .error(self.wrong_with(FieldId::SignerLabel))
             .draw(self, window, cx);
         let cancel = Button::secondary("label-cancel", "Cancel")
             .small()
@@ -260,10 +259,7 @@ impl Manager {
         let save = Button::main("label-save", "Save")
             .small()
             .enabled(self.model.busy.is_none())
-            .on_click(|this: &mut Self, _, cx| {
-                let op = this.model.save_label();
-                this.run(op, cx);
-            })
+            .on_click(|this: &mut Self, _, cx| this.send_form(FieldId::SignerLabel, cx))
             .draw(self, window, cx);
         div()
             .flex()
@@ -322,7 +318,7 @@ impl Manager {
             .enabled(!self.model.working())
             .on_click(|this: &mut Self, _, _| this.model.open_publisher())
             .draw(self, window, cx);
-        card().child(card_head("Firmware publishers", None, None)).child(
+        card().child(section_head("Firmware publishers", None)).child(
             card_body()
                 .pt(px(4.0))
                 .child(text::small(
@@ -344,7 +340,7 @@ impl Manager {
         let (id, title, start) = if made {
             (
                 "publisher-string",
-                "Paste this string into hub-firmware",
+                "Give this string to the publisher",
                 SharedString::from("publisher-copy"),
             )
         } else {
@@ -363,11 +359,12 @@ impl Manager {
                 let Some(s) = string else {
                     let name = TextField::new(FieldId::PublisherLabel, "Publisher's name")
                         .hint("Such as the maker, or the computer they build firmware on.")
+                        .error(this.wrong_with(FieldId::PublisherLabel))
                         .draw(this, window, cx);
                     return out
-                        .child(text::muted(
-                            "A publisher is a firmware maker's hub-firmware tool. It can add packages to this hub and \
-                             list them, and nothing else.",
+                        .child(text::muted_code(
+                            "A publisher is a firmware maker's `hub-firmware` tool. It can add packages to this hub \
+                             and list them, and nothing else.",
                         ))
                         .child(name);
                 };
@@ -386,9 +383,9 @@ impl Manager {
                 ))
                 .child(shown)
                 .child(heading("On the maker's computer", None).mb_0())
-                .child(text::muted(
-                    "Run hub-firmware login and paste it. Then hub-firmware add sends a package here.",
-                ))
+                .child(text::muted("Run this and paste the string:"))
+                .child(this.command("publisher-login", "hub-firmware login", window, cx))
+                .child(text::muted_code("Then `hub-firmware add` sends a package here."))
             })
             .buttons(move |this, window, cx| {
                 if made {
@@ -396,10 +393,7 @@ impl Manager {
                 }
                 let create = Button::main("publisher-create", "Create publisher string")
                     .enabled(this.model.busy.is_none())
-                    .on_click(|this: &mut Self, _, cx| {
-                        let op = this.model.create_publisher();
-                        this.run(op, cx);
-                    })
+                    .on_click(|this: &mut Self, _, cx| this.send_form(FieldId::PublisherLabel, cx))
                     .draw(this, window, cx)
                     .into_any_element();
                 vec![this.close_button("Cancel", window, cx), create]
@@ -409,7 +403,7 @@ impl Manager {
 
 fn firmware_card(content: Div) -> Div {
     card()
-        .child(card_head("Display firmware for Wi-Fi updates", None, None))
+        .child(section_head("Display firmware for Wi-Fi updates", None))
         .child(card_body().pt(px(4.0)).child(content))
 }
 

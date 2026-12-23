@@ -1,19 +1,22 @@
 //! Settings: this computer's connection to the hub, what few people need (Advanced, in
 //! `firmware_view`), and what the app is. Wording and layout only.
 
-use gpui::{div, prelude::*, px, Context, Div, Window};
+use gpui::{div, prelude::*, px, Context, Div, SharedString, Window};
 
 use super::{nz_date, Manager};
 use crate::guidance::Guidance;
 use crate::kit::icon::Icon;
 use crate::kit::{
-    card, card_body, card_head, fact, fact_mono, fact_under, foot, text, window_padding, Button, Segmented,
+    card, card_body, fact, fact_long, fact_mono, fact_under, foot, section_head, text, window_padding,
+    Button, Segmented,
 };
-use crate::model::SettingsTab;
+use crate::model::{SettingsTab, FINGERPRINT_COMMAND};
 
 /// The hub's own key, for "Show key details".
 pub(super) const HUB_KEY: &str = "hub";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Said of the diagnostics wherever they are offered.
+pub(crate) const NOTHING_SECRET: &str = "No passwords, codes or Wi-Fi details are included.";
 /// The key that goes with a letter or number in a shortcut.
 const COMMAND: &str = if super::MAC { "Cmd" } else { "Ctrl" };
 const ALT: &str = if super::MAC { "Option" } else { "Alt" };
@@ -77,7 +80,7 @@ impl Manager {
                         this.copy(fingerprint.clone(), cx);
                         this.model.notice = Some(Guidance::done(
                             "Copied the key fingerprint",
-                            "Compare it with hubd fingerprint on the Pi.",
+                            "Compare it with the one the hub shows on the Pi.",
                         ));
                     })
                     .draw(self, window, cx);
@@ -90,7 +93,9 @@ impl Manager {
                              system's credential store, not in a file.",
                         )
                         .pt(px(4.0)),
-                    );
+                    )
+                    .child(text::small("To see the hub's key on the Pi and compare the two, run this there:").py(px(8.0)))
+                    .child(self.command("fingerprint-command", FINGERPRINT_COMMAND, window, cx));
             }
             body = body.child(div().flex().pt(px(4.0)).child(details));
         }
@@ -101,7 +106,7 @@ impl Manager {
             })
             .draw(self, window, cx);
         card()
-            .child(card_head("This computer", None, None))
+            .child(section_head("This computer", None))
             .child(body)
             .child(foot(
                 "The hub and your displays keep working. To connect again you need a new pairing string.",
@@ -130,15 +135,12 @@ impl Manager {
             .on_click(|this: &mut Self, _, cx| {
                 let text = this.model.diagnostics(VERSION, std::env::consts::OS);
                 this.copy(text, cx);
-                this.model.notice = Some(Guidance::done(
-                    "Copied diagnostics",
-                    "They hold no credentials, secrets or Wi-Fi details.",
-                ));
+                this.model.notice = Some(Guidance::done("Copied diagnostics", NOTHING_SECRET));
             })
             .draw(self, window, cx);
         action_card(
             "Troubleshooting",
-            "A summary of this app and your hub for a bug report. It holds no passwords or codes.",
+            format!("A summary of this app and your hub for a bug report. {NOTHING_SECRET}"),
             copy,
         )
     }
@@ -146,7 +148,7 @@ impl Manager {
     // ---- about -------------------------------------------------------------------------------------
 
     fn about_card(&self) -> Div {
-        card().child(card_head("Display Hub", None, None)).child(
+        card().child(section_head("Display Hub", None)).child(
             card_body()
                 .pt(px(6.0))
                 .child(fact("App version", VERSION))
@@ -177,16 +179,16 @@ fn shortcuts_card() -> Div {
         ("Use a control", "Enter or Space".into()),
         ("Move the selected page", format!("{ALT}+Up, {ALT}+Down")),
     ];
-    card().child(card_head("Keyboard shortcuts", None, None)).child(
+    card().child(section_head("Keyboard shortcuts", None)).child(
         card_body()
             .pt(px(6.0))
-            .children(keys.map(|(what, keys)| fact_mono(what, keys))),
+            .children(keys.map(|(what, keys)| fact_long(what, keys))),
     )
 }
 
 /// A card that is a few words and one button.
-fn action_card(title: &'static str, words: &'static str, button: impl IntoElement) -> Div {
-    card().child(card_head(title, None, None)).child(
+fn action_card(title: &'static str, words: impl Into<SharedString>, button: impl IntoElement) -> Div {
+    card().child(section_head(title, None)).child(
         card_body()
             .pt(px(4.0))
             .flex_row()

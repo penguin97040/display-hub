@@ -155,18 +155,46 @@ pub fn helper_remove(_: &mut Window, cx: &mut App) -> AnyView {
 
 /// How to update the hub, in a developer build.
 pub fn update(_: &mut Window, cx: &mut App) -> AnyView {
-    how_to_update(None, cx)
+    how_to_update(None, |_| {}, cx)
 }
 
 /// The same in a release build.
 pub fn update_release(_: &mut Window, cx: &mut App) -> AnyView {
-    how_to_update(Some(INSTALL_LINE), cx)
+    how_to_update(Some(INSTALL_LINE), |_| {}, cx)
 }
 
-fn how_to_update(line: Option<&'static str>, cx: &mut App) -> AnyView {
+/// The hub is newer than the app.
+pub fn update_newer(_: &mut Window, cx: &mut App) -> AnyView {
+    how_to_update(Some(INSTALL_LINE), |m| hub_runs(m, "99.0.0"), cx)
+}
+
+/// The hub's version can't be compared with the app's.
+pub fn update_unreadable(_: &mut Window, cx: &mut App) -> AnyView {
+    how_to_update(Some(INSTALL_LINE), |m| hub_runs(m, "local build"), cx)
+}
+
+pub fn update_no_answer(_: &mut Window, cx: &mut App) -> AnyView {
+    how_to_update(
+        Some(INSTALL_LINE),
+        |m| {
+            m.last = None;
+            no_reply(m);
+        },
+        cx,
+    )
+}
+
+fn hub_runs(m: &mut Model, version: &str) {
+    if let Some(r) = &mut m.last {
+        r.status.version = version.into();
+    }
+}
+
+fn how_to_update(line: Option<&'static str>, then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
     let mut model = model(|_, _| {});
     usual_helpers(&mut model);
     model.install_line = line;
+    then(&mut model);
     cx.new(|cx| {
         let mut view = Manager::for_gallery(model, cx);
         view.show_update_hub();

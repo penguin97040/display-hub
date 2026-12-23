@@ -48,7 +48,8 @@ use gpui::{
 
 pub use button::Button;
 pub use card::{
-    band, card, card_body, card_head, fact, fact_mono, fact_under, foot, heading, list_row, AddTile, Tile,
+    band, card, card_body, card_head, fact, fact_long, fact_mono, fact_under, foot, heading, list_row,
+    section_head, AddTile, Tile,
 };
 pub use choice::{Segmented, Tick};
 pub use command::{command_box, copy_box};
@@ -79,9 +80,9 @@ pub trait View: Render + Sized {
     /// The text a field edits, or `None` once its form is gone.
     fn field_mut(&mut self, id: Self::Field) -> Option<&mut Field>;
 
-    /// The user changed a field's text. `pasted` is true when it came from the clipboard, so a view
-    /// can clear a secret from there.
-    fn edited(&mut self, _id: Self::Field, _pasted: bool, _cx: &mut Context<Self>) {}
+    /// The user changed a field's text. `pasted` is what came from the clipboard, if that is where it
+    /// came from, so a view can clear a secret from there.
+    fn edited(&mut self, _id: Self::Field, _pasted: Option<&str>, _cx: &mut Context<Self>) {}
 
     /// Enter in a field.
     fn submit(&mut self, _id: Self::Field, _window: &mut Window, _cx: &mut Context<Self>) {}

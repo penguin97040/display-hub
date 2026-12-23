@@ -1,5 +1,7 @@
 //! Text in the kit's six sizes.
 
+use std::ops::Range;
+
 use gpui::{
     div, font, prelude::*, px, Div, FontWeight, HighlightStyle, SharedString, StyledText, TextRun, Window,
 };
@@ -28,7 +30,11 @@ pub(super) fn width(text: &SharedString, t: Type, window: &Window) -> f32 {
 }
 
 fn plain(text: impl Into<SharedString>, t: Type, colour: u32) -> Div {
-    sized(div(), t).text_color(c(colour)).child(text.into())
+    around(text.into(), t, colour)
+}
+
+fn around(text: impl IntoElement, t: Type, colour: u32) -> Div {
+    sized(div(), t).text_color(c(colour)).child(text)
 }
 
 fn strong(text: impl Into<SharedString>, t: Type) -> Div {
@@ -51,6 +57,39 @@ pub fn body(text: impl Into<SharedString>) -> Div {
 
 pub fn muted(text: impl Into<SharedString>) -> Div {
     plain(text, BODY, TEXT_MUTED)
+}
+
+/// As [`small`], with any program's name in it, `like this`, in Geist Mono.
+pub fn small_code(text: &str) -> Div {
+    around(with_code(text), SMALL, TEXT_MUTED)
+}
+
+/// As [`muted`], with any program's name in it, `like this`, in Geist Mono.
+pub fn muted_code(text: &str) -> Div {
+    around(with_code(text), BODY, TEXT_MUTED)
+}
+
+fn with_code(text: &str) -> StyledText {
+    let (plain, code) = code_in(text);
+    // The font applies to whole runs, so each name has to be a run of its own.
+    let runs = code.clone().into_iter().map(|at| (at, HighlightStyle::default()));
+    StyledText::new(plain)
+        .with_highlights(runs)
+        .with_font_family_overrides(code.into_iter().map(|at| (at, FONT_MONO.into())))
+}
+
+/// The text without its backticks, and where what was between each pair of them is.
+fn code_in(text: &str) -> (String, Vec<Range<usize>>) {
+    let mut out = String::with_capacity(text.len());
+    let mut code = Vec::new();
+    for (i, part) in text.split('`').enumerate() {
+        let start = out.len();
+        out.push_str(part);
+        if i % 2 == 1 {
+            code.push(start..out.len());
+        }
+    }
+    (out, code)
 }
 
 /// Something typed or copied, such as an address.
@@ -104,4 +143,18 @@ pub fn lead(strong: &str, rest: &str) -> StyledText {
             ..Default::default()
         },
     )])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_names_are_found_between_backticks() {
+        let (words, code) = code_in("Run `hub-send` or `usage-helper` there.");
+        assert_eq!(words, "Run hub-send or usage-helper there.");
+        let names: Vec<&str> = code.into_iter().map(|at| &words[at]).collect();
+        assert_eq!(names, ["hub-send", "usage-helper"]);
+        assert_eq!(code_in("None here."), ("None here.".into(), vec![]));
+    }
 }

@@ -26,8 +26,18 @@ pub fn card() -> Div {
         .rounded(px(RADIUS_CARD))
 }
 
-/// The title row, with an optional state after the title and a "…" menu at the right.
+/// The title row of a card about one thing, such as a display by its name, with an optional state after
+/// the title and a "…" menu at the right.
 pub fn card_head(title: impl Into<SharedString>, state: Option<AnyElement>, menu: Option<AnyElement>) -> Div {
+    head(text::title(title), state, menu)
+}
+
+/// The heading of a card that is one section of a screen, such as "Helpers" on Hub.
+pub fn section_head(title: impl Into<SharedString>, state: Option<AnyElement>) -> Div {
+    head(text::section(title), state, None)
+}
+
+fn head(title: Div, state: Option<AnyElement>, menu: Option<AnyElement>) -> Div {
     div()
         .flex()
         .items_center()
@@ -37,7 +47,7 @@ pub fn card_head(title: impl Into<SharedString>, state: Option<AnyElement>, menu
         .pl(px(SPACE_CARD))
         .pr(px(if menu.is_some() { 10.0 } else { SPACE_CARD }))
         .pb(px(2.0))
-        .child(text::title(title).min_w_0().truncate())
+        .child(title.min_w_0().truncate())
         .children(state)
         .child(div().flex_1())
         .children(menu)
@@ -80,6 +90,18 @@ pub fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Di
 /// The same for something typed or copied, such as an address.
 pub fn fact_mono(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
     fact_of(name, text::mono(value))
+}
+
+/// A list of facts whose names are sentences: the name takes the room there is, and what is typed or
+/// copied sits at the right.
+pub fn fact_long(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(16.0))
+        .py(px(4.0))
+        .child(text::muted(name).flex_1().min_w_0())
+        .child(text::mono(value).flex_none())
 }
 
 /// A second line under a fact's value.

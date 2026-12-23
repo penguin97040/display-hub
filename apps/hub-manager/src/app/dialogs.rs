@@ -15,7 +15,7 @@ use crate::kit::{
     fact, fact_mono, fact_under, field_key, heading, list_row, text, Button, Dialog, Notice, TextField, Width,
 };
 use crate::model::{
-    Busy, Confirm, EnrolStage, InstallStage, PackageRow, PackageSays, PackageSource, Section,
+    Busy, Confirm, EnrolStage, HubUpdate, InstallStage, PackageRow, PackageSays, PackageSource, Section,
 };
 
 const PORT_HINT: &str = "Such as COM5, /dev/ttyACM0 or /dev/cu.usbmodem1101.";
@@ -234,8 +234,58 @@ impl Manager {
 
     /// "How to update the hub": the installer upgrades a hub it finds (`docs/install.md`, Upgrading).
     fn update_hub_dialog(&mut self) -> Dialog<Self> {
-        let command = self.model.install_command();
         let version = env!("CARGO_PKG_VERSION");
+        let update = self.model.hub_update(version);
+        let hub = self
+            .model
+            .last
+            .as_ref()
+            .map(|r| r.status.version.clone())
+            .unwrap_or_default();
+        let dialog = Dialog::new("update-hub", "How to update the hub")
+            .width(Width::Wide)
+            .on_close(|this: &mut Self, _, _| this.over = None);
+        let dialog = match update {
+            HubUpdate::Offered => dialog
+                .start_on("update-hub-copy")
+                .body(move |this, window, cx| this.update_hub_steps(version, window, cx)),
+            HubUpdate::AppOlder => dialog.start_on("cancel").body(move |_, _, _| {
+                column()
+                    .child(
+                        Notice::warning(
+                            "Update this app first.",
+                            format!("The hub runs {hub}, which is newer than this app ({version})."),
+                        )
+                        .draw("update-app-first"),
+                    )
+                    .child(text::muted(
+                        "This app's update command would put older hub software on the Pi. That can't read the newer \
+                         hub's data, so the hub would stop. Get the newest app, then come back here for its command.",
+                    ))
+            }),
+            HubUpdate::Unreadable => dialog.start_on("cancel").body(move |_, _, _| {
+                column()
+                    .child(text::body(format!(
+                        "The hub gives its version as \"{hub}\", which this app can't compare with its own ({version})."
+                    )))
+                    .child(text::muted(
+                        "If the hub is newer, this app's update command would put older hub software on the Pi, which \
+                         can't read the newer hub's data. So the app only gives that command for a hub it knows isn't \
+                         newer. docs/deploy-raspberry-pi.md has the steps for upgrading by hand.",
+                    ))
+            }),
+            HubUpdate::NotKnown => dialog.start_on("cancel").body(|_, _, _| {
+                column().child(text::muted(
+                    "The hub hasn't answered yet, so this app can't tell which version it runs. The steps depend on \
+                     that, and appear here when it answers.",
+                ))
+            }),
+        };
+        dialog.buttons(|this, window, cx| vec![this.over_button("Close", window, cx)])
+    }
+
+    /// The command for a hub that runs this app's version or an older one.
+    fn update_hub_steps(&mut self, version: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let how = if self.model.install_downloads() {
             format!(
                 "Run this on the Pi, in a terminal there or over SSH. It downloads the hub software {version}, the \
@@ -246,41 +296,33 @@ impl Manager {
              the Pi, in the folder that holds it."
                 .to_string()
         };
-        Dialog::new("update-hub", "How to update the hub")
-            .width(Width::Wide)
-            .start_on("update-hub-copy")
-            .on_close(|this: &mut Self, _, _| this.over = None)
-            .body(move |this, window, cx| {
-                let copied = this.update_copied;
-                let copy = this.copy_command("update-hub-copy", command, copied, window, cx, |this| {
-                    this.update_copied = true;
-                });
-                column()
-                    .child(text::muted(how))
-                    .child(copy)
-                    .child(text::muted(
-                        "The installer finds the hub that is already there, backs it up, replaces its programs and \
-                         restarts it. Your pages, displays, helpers and settings are kept, and this app stays \
-                         connected. Displays carry on by themselves at their next check-in.",
-                    ))
-                    .child(text::small(
-                        "Update the app and the hub together, to the same version. For a newer version, get the new \
-                         app first: its command here is for that version.",
-                    ))
-            })
-            .buttons(|this, window, cx| vec![this.over_button("Close", window, cx)])
+        let command = self.model.install_command();
+        let copied = self.copied == Some("update-hub-copy");
+        let copy = self.copy_command("update-hub-copy", command, copied, window, cx, |this| {
+            this.copied = Some("update-hub-copy");
+        });
+        column()
+            .child(text::muted(how))
+            .child(copy)
+            .child(text::muted(
+                "The installer finds the hub that is already there, backs it up, replaces its programs and restarts \
+                 it. Your pages, displays, helpers and settings are kept, and this app stays connected. Displays \
+                 carry on by themselves at their next check-in.",
+            ))
+            .child(text::small(
+                "Update the app and the hub together, to the same version. For a newer version, get the new app \
+                 first: its command here is for that version.",
+            ))
     }
 
     // ---- add a display -----------------------------------------------------------------------------
 
     fn enrol_dialog(&mut self) -> Dialog<Self> {
         let stage = self.model.enrol.stage.clone();
+        let installed = self.model.pending_keys().map(|p| p.name.clone());
         let title = match &stage {
-            EnrolStage::Form | EnrolStage::Ready if self.model.unfinished_setup().is_some() => {
-                format!(
-                    "Finish setting up {}",
-                    self.model.unfinished_setup().unwrap_or_default()
-                )
+            EnrolStage::Form | EnrolStage::Ready if installed.is_some() => {
+                format!("Finish setting up {}", installed.unwrap_or_default())
             }
             EnrolStage::Form => "Add a display".to_string(),
             EnrolStage::Ready => "Send the setup details".into(),
@@ -310,12 +352,11 @@ impl Manager {
             })
             .buttons(move |this, window, cx| {
                 let idle = this.model.busy.is_none();
-                // Closing keeps what is waiting, so it isn't called Cancel.
-                let resuming = this.model.pending_keys().is_some();
-                let close = if resuming { "Close" } else { "Cancel" };
+                // After an install, there is that display to finish first.
+                let installed = this.model.pending_keys().is_some();
                 let mut out = Vec::new();
                 match buttons {
-                    EnrolStage::Form | EnrolStage::Ready if resuming => out.push(
+                    EnrolStage::Form | EnrolStage::Ready if installed => out.push(
                         Button::quiet("enrol-another", "Set up a different display")
                             .flush()
                             .enabled(idle)
@@ -327,7 +368,7 @@ impl Manager {
                 }
                 match buttons {
                     EnrolStage::Form => {
-                        if !resuming {
+                        if !installed {
                             out.push(
                                 Button::quiet("enrol-install", "Install firmware first…")
                                     .flush()
@@ -341,14 +382,11 @@ impl Manager {
                             );
                         }
                         out.push(div().flex_1().into_any_element());
-                        out.push(this.close_button(close, window, cx));
+                        out.push(this.close_button("Cancel", window, cx));
                         out.push(
                             Button::main("enrol-create", "Create setup details")
                                 .enabled(idle)
-                                .on_click(|this: &mut Self, _, cx| {
-                                    let op = this.model.create_setup();
-                                    this.run(op, cx);
-                                })
+                                .on_click(|this: &mut Self, _, cx| this.send_form(FieldId::EnrolName, cx))
                                 .draw(this, window, cx)
                                 .into_any_element(),
                         );
@@ -363,7 +401,7 @@ impl Manager {
                                 .into_any_element(),
                         );
                         out.push(div().flex_1().into_any_element());
-                        out.push(this.close_button(close, window, cx));
+                        out.push(this.close_button("Cancel", window, cx));
                     }
                     EnrolStage::Waiting { .. } => out.push(this.close_button("Close", window, cx)),
                     EnrolStage::Joined { .. } => out.push(this.close_button("Done", window, cx)),
@@ -387,23 +425,34 @@ impl Manager {
     }
 
     fn enrol_form(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let name = TextField::new(FieldId::EnrolName, "Display name").draw(self, window, cx);
+        let keys = self.pending_keys(window, cx);
+        let installed = keys.is_some();
+        let name = TextField::new(FieldId::EnrolName, "Display name")
+            .error(self.wrong_with(FieldId::EnrolName))
+            .draw(self, window, cx);
         let ssid = TextField::new(FieldId::Ssid, "Wi-Fi network (2.4 GHz)")
-            .hint("Leave empty if the display already has Wi-Fi.")
+            .hint(if installed {
+                "Installing erased the display's Wi-Fi settings."
+            } else {
+                "Leave empty if the display already has Wi-Fi."
+            })
+            .error(self.wrong_with(FieldId::Ssid))
             .draw(self, window, cx);
         let password = TextField::new(FieldId::Password, "Wi-Fi password")
             .hint("Empty for an open network.")
+            .error(self.wrong_with(FieldId::Password))
             .draw(self, window, cx);
-        let keys = self.pending_keys(window, cx);
-        let resuming = keys.is_some();
-        out.child(text::muted(
+        out.child(text::muted(if installed {
+            "Keep the display plugged into this computer. The app sends it the hub's details, a one-time secret and \
+             your Wi-Fi settings."
+        } else {
             "Plug the display into this computer with a USB cable. The app sends it the hub's details, a one-time \
-             secret and your Wi-Fi settings, if you give them.",
-        ))
+             secret and your Wi-Fi settings, if you give them."
+        }))
         .child(name)
         .child(side_by_side(ssid, password))
         .children(keys)
-        .when(!resuming, |d| {
+        .when(!installed, |d| {
             d.child(
                 text::small("If the display has no firmware yet, choose Install firmware first.")
                     .text_color(c(TEXT_FAINT)),
@@ -496,7 +545,7 @@ impl Manager {
         let prints: Vec<Div> = prints.map(|k| text::fingerprint(k.fingerprint.clone())).collect();
         let (lead, rest, label) = if p.include {
             (
-                format!("This display will trust keys from {}.", keys.join("; ")),
+                format!("{} will trust keys from {}.", p.name, keys.join("; ")),
                 format!(
                     "They come from the firmware just installed on {0}, and are sent only to {0} over USB, never in \
                      a saved file. Set up from a saved file, the display keeps the keys it already trusts, if any. \
@@ -507,7 +556,10 @@ impl Manager {
             )
         } else {
             (
-                format!("The keys from the firmware just installed on {} are left out.", p.port),
+                format!(
+                    "The keys from the firmware just installed on {} ({}) are left out.",
+                    p.name, p.port
+                ),
                 "The display keeps the keys it already trusts, if any. With none, it accepts no updates until it \
                  gets keys over USB."
                     .into(),
@@ -555,7 +607,9 @@ impl Manager {
                 .install
                 .loaded
                 .as_ref()
-                .map_or_else(String::new, |l| format!("Install {}", l.title())),
+                .map_or_else(String::new, |l| {
+                    format!("Install {}", l.friendly_title(self.model.signer_labels()))
+                }),
             InstallStage::Running { port } => format!("Installing on {port}"),
             InstallStage::Done { name, .. } => format!("{name} is installed"),
         };
@@ -742,14 +796,19 @@ impl Manager {
         let maker = (signer.kind == SignerKind::Unknown && self.model.hub_has_firmware()).then(|| {
             TextField::new(FieldId::InstallMaker, "Your name for this maker (optional)")
                 .hint("Saved on the hub, so displays and packages signed with this key show it.")
+                .error(self.wrong_with(FieldId::InstallMaker))
                 .draw(self, window, cx)
         });
-        let name = TextField::new(FieldId::InstallName, "Display name").draw(self, window, cx);
+        let name = TextField::new(FieldId::InstallName, "Display name")
+            .error(self.wrong_with(FieldId::InstallName))
+            .draw(self, window, cx);
         let ssid = TextField::new(FieldId::InstallSsid, "Wi-Fi network (2.4 GHz)")
             .hint("Installing erases the display's Wi-Fi settings.")
+            .error(self.wrong_with(FieldId::InstallSsid))
             .draw(self, window, cx);
         let password = TextField::new(FieldId::InstallPassword, "Wi-Fi password")
             .hint("Empty for an open network.")
+            .error(self.wrong_with(FieldId::InstallPassword))
             .draw(self, window, cx);
         let ports = self.ports(
             "Erase and install on",
@@ -757,6 +816,7 @@ impl Manager {
             window,
             cx,
             |this, port, cx| {
+                this.wrong = None;
                 let op = this.model.ask_install(port);
                 this.run(op, cx);
             },
@@ -793,24 +853,37 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         _ => "confirm",
     };
     let update = matches!(confirm, Confirm::Update { .. } | Confirm::UpdateAgain { .. });
-    // An update's question, in order: when it starts, the warning, what happens if it goes wrong, and
-    // who signed firmware that isn't official.
+    // An update's question, in order: when it starts, who signed firmware that isn't official, the
+    // warning, and what happens if it goes wrong.
     let (fallback, signed) = match &confirm {
         Confirm::Update { fallback, signed, .. } => (Some(fallback.clone()), signed.clone()),
         _ => (None, None),
     };
     let says = confirm.package_says().cloned();
+    let commands = confirm.commands();
     Dialog::new(id, title)
-        .width(if says.is_some() {
+        .width(if says.is_some() || commands.is_some() {
             Width::Wide
         } else {
             Width::Normal
         })
         .start_on("cancel")
         .on_close(|this: &mut Manager, _, _| this.model.confirm_no())
-        .body(move |_, _, _| {
+        .body(move |this, window, cx| {
+            let mut run = Vec::new();
+            if let Some((words, commands)) = commands {
+                run.push(text::muted_code(words));
+                for line in commands {
+                    run.push(this.command(line, line, window, cx));
+                }
+            }
             column()
                 .child(text::muted(detail))
+                .children(signed.map(|words| {
+                    let (lead, rest) = guidance::first_sentence(&words);
+                    Notice::warning(lead.to_string(), rest.to_string()).draw("not-official")
+                }))
+                .children(run)
                 .when_some(fallback, |d, fallback| {
                     d.child(
                         Notice::warning("Once it starts, don't unplug the display or turn it off.", "")
@@ -818,7 +891,6 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                     )
                     .child(text::muted(fallback))
                 })
-                .children(signed.map(text::body))
                 .children(says.as_ref().map(package_says))
         })
         .buttons(move |this, window, cx| {

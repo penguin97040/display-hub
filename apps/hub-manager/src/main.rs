@@ -136,18 +136,17 @@ fn main() {
         match ctx.resume(&hub) {
             Ok(true) => start = Some(Op::Refresh),
             Ok(false) => {
-                model.needs_pairing = true;
+                model.pair_again();
                 problem = Some(Guidance {
                     tone: Tone::Problem,
                     title: "This PC's credential is missing".into(),
-                    detail: "It isn't in the system's credential store any more. Pair again with a new string from \
-                             hubd pair-admin."
+                    detail: "It isn't in the system's credential store any more. Pair again with a new pairing string."
                         .into(),
                     next: Next::None,
                 });
             }
             Err(model::Failure::Store(e)) => problem = Some(guidance::from_store(&e)),
-            Err(_) => model.needs_pairing = true,
+            Err(_) => model.pair_again(),
         }
     }
     model.notice = problem;

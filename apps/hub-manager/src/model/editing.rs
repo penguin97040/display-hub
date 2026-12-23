@@ -781,6 +781,7 @@ impl Model {
 mod tests {
     use super::super::tests::{connected, page, refresh, with_content};
     use super::*;
+    use crate::model::{EnrolStage, InstallStage, PendingKeys};
     use crate::model::{Failure, Outcome};
     use hub_client::ClientError;
     use serde_json::json;
@@ -1157,32 +1158,97 @@ mod tests {
                 )),
             }))
         };
-        let open: [fn(&mut Model); 7] = [
-            |m| m.open_new_page(),
-            |m| m.open_helper_page(),
-            |m| m.open_helper(),
-            |m| {
-                m.open_enrol(Instant::now());
+        let installed = |m: &mut Model| {
+            let (loaded, _) = crate::firmware::tests::usb_package("esp32s3", false);
+            m.open_enrol();
+            m.enrol.bundle = Some(
+                serde_json::from_str(include_str!(
+                    "../../../../protocol/v1/examples/device/provisioning-bundle.json"
+                ))
+                .unwrap(),
+            );
+            m.enrol.stage = EnrolStage::Ready;
+            m.pending_firmware = Some(PendingKeys {
+                name: "Desk".into(),
+                firmware: crate::firmware::bundle_firmware(&loaded.checked),
+                port: "COM5".into(),
+                keys: loaded.trusted_keys(&[]),
+                include: true,
+            });
+        };
+        let install = |m: &mut Model| {
+            let (loaded, _) = crate::firmware::tests::usb_package("esp32s3", false);
+            m.open_install();
+            m.take_loaded(loaded);
+            m.fw.install.ssid.set("Home");
+            m.fw.install.password.set("correct horse");
+        };
+        let open: [&dyn Fn(&mut Model); 12] = [
+            &|m| m.open_new_page(),
+            &|m| m.open_helper_page(),
+            &|m| m.open_helper(),
+            &|m| m.open_enrol(),
+            &|m| m.open_install(),
+            &|m| m.open_publisher(),
+            &|m| m.ask_remove_page("bins"),
+            &|m| {
+                m.forget();
             },
-            |m| m.open_install(),
-            |m| m.fw.publisher_open = true,
-            |m| m.ask_remove_page("bins"),
+            &installed,
+            // Asking whether to leave that display.
+            &|m| {
+                installed(m);
+                m.escape();
+            },
+            &install,
+            // Asking whether to erase the display.
+            &|m| {
+                install(m);
+                m.ask_install("COM5");
+                assert!(m.confirm.is_some());
+            },
         ];
+        let nothing_open = |m: &Model| {
+            assert!(!m.add.open && m.add.form.is_none() && m.add.helper_page.is_none());
+            assert!(!m.helper.open && !m.enrol.open && !m.fw.install.open && !m.fw.publisher_open);
+            assert!(m.confirm.is_none());
+            // Nor is anything left that was made with the old pairing.
+            assert!(m.enrol.bundle.is_none() && m.pending_firmware.is_none());
+            assert!(m.enrol.stage == EnrolStage::Form && m.fw.install.stage == InstallStage::Choose);
+            assert!(m.fw.install.loaded.is_none() && m.fw.install.password.text.is_empty());
+        };
         for open in open {
             let (mut m, now) = connected(two());
             m.section = Section::Pages;
             m.refresh().unwrap();
             open(&mut m);
+            let left = m.pending_firmware.is_some();
             m.finish(refused(), now);
             assert!(!m.connected());
+            let n = m.notice.as_ref().unwrap();
+            assert_eq!(n.next, Next::PairAgain, "and it says why");
             assert_eq!(
-                m.notice.as_ref().unwrap().next,
-                Next::PairAgain,
-                "and it says why"
+                n.detail.contains("Desk's firmware is installed, but"),
+                left,
+                "and how a display was left: {}",
+                n.detail
             );
-            assert!(!m.add.open && m.add.form.is_none() && m.add.helper_page.is_none());
-            assert!(!m.helper.open && !m.enrol.open && !m.fw.install.open && !m.fw.publisher_open);
-            assert!(m.confirm.is_none());
+            nothing_open(&m);
+
+            // Paired again, whatever was still open then.
+            let (mut m, now) = connected(two());
+            open(&mut m);
+            m.needs_pairing = true;
+            let hub = m.hub.clone().unwrap();
+            m.finish(Ok(Outcome::Paired { hub, refresh: None }), now);
+            assert!(m.connected());
+            nothing_open(&m);
+
+            // Disconnected.
+            let (mut m, now) = connected(two());
+            open(&mut m);
+            m.finish(Ok(Outcome::Forgotten), now);
+            nothing_open(&m);
         }
         // Changes to a page that couldn't be saved are still there afterwards.
         let (mut m, now) = connected(two());

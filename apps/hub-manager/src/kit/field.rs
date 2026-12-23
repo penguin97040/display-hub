@@ -225,7 +225,7 @@ fn type_key<V: View>(view: &mut V, id: V::Field, e: &KeyDownEvent, window: &mut 
     let m = e.keystroke.modifiers;
     let command = if MAC { m.platform } else { m.control };
     let word = if MAC { m.alt } else { m.control };
-    let mut pasted = false;
+    let mut pasted = None;
     let edit = {
         let Some(f) = view.field_mut(id) else { return };
         let mut clipboard = |copied: Option<String>| match copied {
@@ -235,7 +235,7 @@ fn type_key<V: View>(view: &mut V, id: V::Field, e: &KeyDownEvent, window: &mut 
             }
             None => {
                 let t = cx.read_from_clipboard().and_then(|c| c.text());
-                pasted = t.is_some();
+                pasted = t.clone();
                 t
             }
         };
@@ -249,7 +249,7 @@ fn type_key<V: View>(view: &mut V, id: V::Field, e: &KeyDownEvent, window: &mut 
         )
     };
     if edit.changed {
-        view.edited(id, pasted, cx);
+        view.edited(id, pasted.as_deref(), cx);
     }
     if edit.handled {
         cx.stop_propagation();

@@ -17,7 +17,7 @@ use crate::kit::{
     self, command_box, copy_box, field_key, narrow, scroll_area, window_padding, Button, Kit, Notice, Tab,
     TopBar, View,
 };
-use crate::model::{Failure, Model, Op, Section, SettingsTab};
+use crate::model::{is_pairing_string, Failure, Model, Op, Section, SettingsTab};
 use crate::worker::{self, Ctx};
 
 mod dialogs;
@@ -27,6 +27,9 @@ mod hub;
 mod pages;
 mod settings_view;
 mod setup;
+
+#[cfg(feature = "dev-gallery")]
+pub(crate) use settings_view::NOTHING_SECRET;
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -55,8 +58,8 @@ pub struct Manager {
     over: Option<Over>,
     /// Whose key details are showing in Settings: a key's id, or `settings_view::HUB_KEY`.
     key_details: Option<String>,
-    /// The command to update the hub was put on the clipboard.
-    update_copied: bool,
+    /// The command last put on the clipboard with [`Manager::command`], by its control's id.
+    copied: Option<&'static str>,
     /// The field last scrolled to because something is wrong with it.
     wrong: Option<FieldId>,
     smoke_test: bool,
@@ -79,6 +82,9 @@ impl Manager {
             cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let alive = this.update(cx, |this, cx| {
+                    if this.model.expire_setup(Instant::now()) {
+                        cx.notify();
+                    }
                     let op = this.model.refresh_due(Instant::now());
                     if op.is_some() {
                         this.run(op, cx);
@@ -114,7 +120,7 @@ impl Manager {
             previewing: HashMap::new(),
             over: None,
             key_details: None,
-            update_copied: false,
+            copied: None,
             wrong: None,
             smoke_test: false,
         }
@@ -151,7 +157,7 @@ impl Manager {
         .detach();
     }
 
-    /// Enter in a field submits its form.
+    /// Sends the form that a field is in: Enter in the field, or the form's own button.
     fn send_form(&mut self, id: FieldId, cx: &mut Context<Self>) {
         let now = Instant::now();
         self.wrong = None;
@@ -379,6 +385,32 @@ impl Manager {
         )
     }
 
+    /// A short command to run elsewhere, with its Copy button beside it.
+    fn command(
+        &mut self,
+        id: &'static str,
+        command: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let copied = self.copied == Some(id);
+        let copy = Button::secondary(id, if copied { "Copied" } else { "Copy" })
+            .spoken(format!("Copy {command}"))
+            .small()
+            .icon(if copied { Icon::Tick } else { Icon::Copy })
+            .on_click(move |this: &mut Self, _, cx| {
+                this.copied = Some(id);
+                this.copy(command.to_string(), cx);
+            })
+            .draw(self, window, cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(command_box(format!("{id}-text"), command).flex_1())
+            .child(copy.flex_none())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn with_copy(
         &mut self,
@@ -472,7 +504,8 @@ impl Render for Manager {
         }
         // A field that has just been found wrong is where to go on typing, and may be out of view.
         let wrong = self.model.form_error().and_then(|e| e.at);
-        if self.wrong != wrong {
+        // The first frame can come before the window has a size, when there is nowhere to scroll to yet.
+        if self.wrong != wrong && window.viewport_size().height > px(0.0) {
             self.wrong = wrong;
             if let Some(id) = wrong {
                 self.kit.show(field_key::<Self>(id));
@@ -602,9 +635,10 @@ impl View for Manager {
         })
     }
 
-    fn edited(&mut self, id: FieldId, pasted: bool, cx: &mut Context<Self>) {
-        // A pairing string is secret: once it's in the field, clear it from the clipboard.
-        if id == FieldId::Pairing && pasted && self.model.pairing.trimmed().starts_with("dh1.") {
+    fn edited(&mut self, id: FieldId, pasted: Option<&str>, cx: &mut Context<Self>) {
+        // A pairing string is secret: once it's in the field, clear it from the clipboard. What was
+        // pasted decides, whatever else the field holds.
+        if id == FieldId::Pairing && pasted.is_some_and(is_pairing_string) {
             self.copy(String::new(), cx);
         }
         self.model.typing();

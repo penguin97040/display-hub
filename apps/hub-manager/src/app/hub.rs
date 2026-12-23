@@ -9,18 +9,20 @@ use crate::guidance;
 use crate::kit::icon::Icon;
 use crate::kit::tokens::*;
 use crate::kit::{
-    self, card, card_body, card_head, fact, fact_mono, foot, heading, list_row, pill, text, Button, Dialog,
-    Notice, TextField, Tick, Tone, Width,
+    self, card, card_body, fact, fact_mono, foot, heading, list_row, pill, section_head, text, Button,
+    Dialog, Notice, TextField, Tick, Tone, Width,
 };
-use crate::model::HelperRow;
+use crate::model::{HelperRow, ADMIN_LIST_COMMAND};
 
+/// Says whether the Pi's clock follows a time server.
+const CLOCK_COMMAND: &str = "timedatectl status";
 /// The lines a helper's string is for, by program.
 const USAGE_LOGIN: &str = "usage-helper login";
-const OWN_LOGIN: &str = "hub-send login";
+pub(super) const OWN_LOGIN: &str = "hub-send login";
 
 impl Manager {
     pub(super) fn hub(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let left = vec![self.status_card(window, cx), self.computers_card()];
+        let left = vec![self.status_card(window, cx), self.computers_card(window, cx)];
         let right = vec![self.helpers_card(window, cx)];
         let head = kit::screen_head(
             "Hub",
@@ -38,7 +40,7 @@ impl Manager {
 
     /// Opens "How to update the hub".
     pub fn show_update_hub(&mut self) {
-        self.update_copied = false;
+        self.copied = None;
         self.over = Some(Over::UpdateHub);
     }
 
@@ -79,12 +81,15 @@ impl Manager {
                         div().pt(px(10.0)).child(
                             Notice::warning(
                                 "The hub's clock isn't synchronised.",
-                                "Ages and reset times come from the Pi's clock, so they may be wrong. Check the Pi can \
-                                 reach a time server: run timedatectl status on it.",
+                                "Ages and reset times come from the Pi's clock, so they may be wrong. Check that the \
+                                 Pi can reach a time server.",
                             )
                             .draw("clock-wrong"),
                         ),
                     );
+                    facts = facts
+                        .child(text::small("Run this on the Pi to see whether it does:").py(px(8.0)))
+                        .child(self.command("clock-command", CLOCK_COMMAND, window, cx));
                 }
                 if self.model.online == Some(false) {
                     facts = facts.child(
@@ -106,7 +111,7 @@ impl Manager {
             .on_click(|this: &mut Self, _, _| this.show_update_hub())
             .draw(self, window, cx);
         card()
-            .child(card_head("Status", Some(state.into_any_element()), None))
+            .child(section_head("Status", Some(state.into_any_element())))
             .child(facts)
             .child(foot(
                 "The hub is updated separately from your displays, with one command on the Pi.",
@@ -114,7 +119,7 @@ impl Manager {
             ))
     }
 
-    fn computers_card(&mut self) -> Div {
+    fn computers_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut body = card_body().pt(px(6.0));
         if let Some(hub) = &self.model.hub {
             body = body.child(
@@ -153,10 +158,10 @@ impl Manager {
                     ))
                     .py(px(8.0)),
                 )
-                .child(kit::command_box("admin-list", "sudo -u display-hub hubd admin list"));
+                .child(self.command("admin-list", ADMIN_LIST_COMMAND, window, cx));
         }
         card()
-            .child(card_head("Computers that can manage this hub", None, None))
+            .child(section_head("Computers that can manage this hub", None))
             .child(body)
     }
 
@@ -200,7 +205,7 @@ impl Manager {
             .enabled(!self.model.working())
             .on_click(|this: &mut Self, _, _| this.model.open_helper())
             .draw(self, window, cx);
-        card().child(card_head("Helpers", None, None)).child(
+        card().child(section_head("Helpers", None)).child(
             card_body()
                 .pt(px(4.0))
                 .child(text::small(
@@ -245,10 +250,7 @@ impl Manager {
                 }
                 let create = Button::main("helper-create", "Create helper string")
                     .enabled(this.model.busy.is_none())
-                    .on_click(|this: &mut Self, _, cx| {
-                        let op = this.model.create_helper();
-                        this.run(op, cx);
-                    })
+                    .on_click(|this: &mut Self, _, cx| this.send_form(FieldId::HelperOther, cx))
                     .draw(this, window, cx)
                     .into_any_element();
                 vec![this.close_button("Cancel", window, cx), create]
@@ -289,20 +291,21 @@ impl Manager {
             .collect();
         let other = TextField::new(FieldId::HelperOther, "Other feeds (optional)")
             .hint("Feeds no page has yet, separated by spaces, such as garden-weather.")
+            .error(self.wrong_with(FieldId::HelperOther))
             .mono()
             .draw(self, window, cx);
-        out.child(text::muted(
+        out.child(text::muted_code(
             "Choose the feeds the helper may send to, then make a helper string for it here. Helpers on the hub's Pi \
-             are set up there, with display-hub-helper, and need no string.",
+             are set up there, with `display-hub-helper`, and need no string.",
         ))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .child(heading("Usage limits, sent by usage-helper", None).mb(px(4.0)))
+                .child(heading("Usage limits", None).mb(px(4.0)))
                 .child(
-                    text::small(
-                        "It runs on a computer where Claude Code or Codex is signed in, and passes on the plan limits \
+                    text::small_code(
+                        "Sent by `usage-helper`. It runs on a computer where Claude Code or Codex is signed in, and passes on the plan limits \
                          they report there. It reads nothing else: no browser data, passwords or other apps' tokens.",
                     )
                     .pb(px(6.0)),
@@ -314,7 +317,8 @@ impl Manager {
             div()
                 .flex()
                 .flex_col()
-                .child(heading("Your own helper, sending with hub-send", None).mb(px(4.0)))
+                .child(heading("Your own helper", None).mb(px(4.0)))
+                .child(text::small_code("It sends with `hub-send`.").pb(px(6.0)))
                 .when(none, |d| {
                     d.child(
                         text::small(
@@ -344,18 +348,26 @@ impl Manager {
         let (usage, own) = self.model.invite_programs();
         let mut how = column();
         if usage {
-            how = how.child(text::muted(format!(
-                "For the usage limits, run {USAGE_LOGIN} on the helper's computer and paste it. Then add usage-helper \
-                 claude-statusline as Claude Code's status line, or schedule usage-helper-sync for Codex: \
-                 docs/providers.md has the steps."
-            )));
+            how = how
+                .child(text::muted(
+                    "For the usage limits, run this on the helper's computer and paste the string:",
+                ))
+                .child(self.command("usage-login", USAGE_LOGIN, window, cx))
+                .child(text::muted_code(
+                    "Then add `usage-helper claude-statusline` as Claude Code's status line, or schedule \
+                     `usage-helper-sync` for Codex: docs/providers.md has the steps.",
+                ));
         }
         if own {
-            how = how.child(text::muted(format!(
-                "For your own helper (feeds: {}), run {OWN_LOGIN} on its computer and paste it. Your helper then \
-                 sends with hub-send page: docs/helpers.md has the steps.",
-                self.model.invited_own_feeds().join(", ")
-            )));
+            how = how
+                .child(text::muted(format!(
+                    "For your own helper (feeds: {}), run this on its computer and paste the string:",
+                    self.model.invited_own_feeds().join(", ")
+                )))
+                .child(self.command("own-login", OWN_LOGIN, window, cx))
+                .child(text::muted_code(
+                    "Your helper then sends with `hub-send page`: docs/helpers.md has the steps.",
+                ));
         }
         if usage && own {
             how = how.child(text::muted(

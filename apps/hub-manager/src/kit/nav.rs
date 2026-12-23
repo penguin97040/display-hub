@@ -64,17 +64,39 @@ impl TopBar {
             .border_b_1()
             .border_color(c(LINE_RULE))
             .child(mark());
+        let none = self.tabs.is_empty();
+        // A status, not one more section: small and faint, with a dot before it and a line after it.
         let working = self.working.map(|words| {
-            text::small(words.clone())
+            div()
                 .id("working")
                 .role(Role::Status)
-                .aria_label(words)
+                .aria_label(words.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.0))
                 .min_w_0()
-                .truncate()
-                .px(px(8.0))
+                .child(dot(Tone::Quiet))
+                .child(text::meta(format!("{words}…")).min_w_0().truncate())
+                .when(!none, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .mx(px(8.0))
+                            .w(px(1.0))
+                            .h(px(16.0))
+                            .bg(c(LINE_EDGE)),
+                    )
+                })
         });
-        let none = self.tabs.is_empty();
-        let mut end = Some(div().flex().flex_1().min_w_0().justify_end().children(working));
+        let mut end = Some(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_end()
+                .children(working),
+        );
         for (i, tab) in self.tabs.into_iter().enumerate() {
             if i == last && i > 0 {
                 row = row.children(end.take());

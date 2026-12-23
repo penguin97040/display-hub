@@ -74,10 +74,7 @@ pub fn copied(_: &mut Window, cx: &mut App) -> AnyView {
         SettingsTab::General,
         |_, _| {},
         |m| {
-            m.notice = Some(Guidance::done(
-                "Copied diagnostics",
-                "They hold no credentials, secrets or Wi-Fi details.",
-            ));
+            m.notice = Some(Guidance::done("Copied diagnostics", crate::app::NOTHING_SECRET));
         },
         cx,
     )

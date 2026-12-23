@@ -560,7 +560,7 @@ pub fn add(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol(Instant::now());
+            m.open_enrol();
         },
         cx,
     )
@@ -571,7 +571,7 @@ pub fn add_problem(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol(Instant::now());
+            m.open_enrol();
             m.enrol.name.clear();
             m.create_setup();
         },
@@ -590,7 +590,7 @@ pub fn add_ports(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol(Instant::now());
+            m.open_enrol();
             m.enrol.stage = EnrolStage::Ready;
             m.enrol.scanned = true;
             m.enrol.ports = ports();
@@ -624,7 +624,7 @@ pub fn add_waiting(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol(Instant::now());
+            m.open_enrol();
             m.enrol.stage = EnrolStage::Waiting {
                 how: "Sent the setup details to COM5".into(),
             };
@@ -702,47 +702,88 @@ pub(super) fn bundled() -> Bundled {
     }
 }
 
-/// A package chosen for an install, and the display's details to fill in.
-pub fn install_ready(_: &mut Window, cx: &mut App) -> AnyView {
+/// The same with a password that is too short, which the port's button finds.
+pub fn install_problem(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_install();
-            m.fw.install.loaded = Some(made_up());
-            m.fw.install.stage = InstallStage::Ready;
-            m.fw.install.scanned = true;
-            m.enrol.ports = ports();
+            choose_package(m);
+            m.fw.install.ssid.set("Home");
+            m.fw.install.password.set("short");
+            m.ask_install("COM5");
         },
         cx,
     )
 }
 
-/// Add a display carrying on after an install whose setup details weren't sent.
-pub fn add_unfinished(_: &mut Window, cx: &mut App) -> AnyView {
-    after(|_, _| {}, unfinished, cx)
+/// A package chosen for an install, and the display's details to fill in.
+pub fn install_ready(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, choose_package, cx)
 }
 
-/// The same once it has been closed.
-pub fn unfinished_closed(_: &mut Window, cx: &mut App) -> AnyView {
+fn choose_package(m: &mut Model) {
+    m.open_install();
+    m.fw.install.loaded = Some(made_up());
+    m.fw.install.stage = InstallStage::Ready;
+    m.fw.install.scanned = true;
+    m.enrol.ports = ports();
+}
+
+/// Add a display after an install whose setup details weren't sent.
+pub fn not_sent(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, installed_only, cx)
+}
+
+/// The same once those have run out, and new ones are asked for without a network.
+pub fn not_sent_again(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            unfinished(m);
+            installed_only(m);
+            let bundle = m.enrol.bundle.as_mut().expect("setup details");
+            bundle.enrolment.expires_at = now().plus_seconds(-MINUTE);
+            m.expire_setup(Instant::now());
+            m.create_setup();
+        },
+        cx,
+    )
+}
+
+/// Asking before it is closed.
+pub fn not_sent_closing(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            installed_only(m);
             m.escape();
         },
         cx,
     )
 }
 
-fn unfinished(m: &mut Model) {
+/// What closing it leaves.
+pub fn not_sent_closed(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            installed_only(m);
+            m.escape();
+            m.confirm_yes();
+        },
+        cx,
+    )
+}
+
+fn installed_only(m: &mut Model) {
     let loaded = made_up();
-    m.open_enrol(Instant::now());
+    m.open_enrol();
     m.enrol.name.set("Hall");
     m.enrol.stage = EnrolStage::Ready;
     m.enrol.scanned = true;
     m.enrol.ports = ports();
     m.enrol.bundle = Some(bundle());
     m.pending_firmware = Some(PendingKeys {
+        name: "Hall".into(),
         firmware: bundle_firmware(&loaded.checked),
         port: "COM5".into(),
         keys: loaded.trusted_keys(&[]),
@@ -821,7 +862,7 @@ pub fn add_working(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol(Instant::now());
+            m.open_enrol();
             m.create_setup();
         },
         cx,
