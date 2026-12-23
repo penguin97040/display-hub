@@ -1,5 +1,6 @@
 //! A scrolling area whose bar is always drawn when the content is taller than the view. The wheel
-//! moves it; the bar can't be dragged yet.
+//! moves it, and so does Tab when it reaches a control that is out of view; the bar can't be dragged
+//! yet.
 
 use gpui::{canvas, div, fill, point, prelude::*, px, size, Bounds, Div, ElementId, SharedString};
 
@@ -18,17 +19,42 @@ fn thumb(view: f32, content: f32, scrolled: f32) -> Option<(f32, f32)> {
     Some((share * (view - length), length))
 }
 
+/// The space kept between a control scrolled into view and the area's edge, with room for its ring.
+const MARGIN: f32 = 12.0;
+
+/// How far down to scroll, from the present position, to bring what lies between `top` and `bottom`
+/// into a view between `from` and `to`. The top wins when it can't all be shown.
+fn nudge(from: f32, to: f32, top: f32, bottom: f32) -> f32 {
+    let (above, below) = (top - MARGIN - from, bottom + MARGIN - to);
+    if above < 0.0 {
+        above
+    } else if below > 0.0 {
+        below.min(above)
+    } else {
+        0.0
+    }
+}
+
 /// `content` in an area that scrolls down when it doesn't fit. Size it as a flex child (`flex_1`
 /// to fill, or nothing to be only as tall as its content). The bar is drawn over the right-hand
 /// 12 px, so the content's own padding must leave that much there.
 pub fn scroll_area<V: View>(view: &mut V, id: impl Into<SharedString>, content: impl IntoElement) -> Div {
     let id: SharedString = id.into();
     let handle = view.kit().scrolls.entry(id.clone()).or_default().clone();
+    // Elements are laid out in order, so what a control inside `content` leaves here (see
+    // `mark_reached`) is found by the bar, and nothing outside this area can be.
+    let (before, after) = (view.kit().reached.clone(), view.kit().reached.clone());
+    let area = handle.clone();
     div()
         .relative()
         .flex()
         .flex_col()
         .min_h_0()
+        .child(
+            canvas(move |_, _, _| before.set(None), |_, _, _, _| {})
+                .absolute()
+                .size_0(),
+        )
         .child(
             div()
                 .id(ElementId::Name(id))
@@ -40,7 +66,23 @@ pub fn scroll_area<V: View>(view: &mut V, id: impl Into<SharedString>, content: 
         .child(
             // Painted after the content is laid out, so the sizes read here are this frame's.
             canvas(
-                |_, _, _| {},
+                move |_, window, cx| {
+                    let Some(at) = after.take() else { return };
+                    let view = area.bounds();
+                    let by = nudge(
+                        f32::from(view.top()),
+                        f32::from(view.bottom()),
+                        f32::from(at.top()),
+                        f32::from(at.bottom()),
+                    );
+                    if by != 0.0 {
+                        let now = area.offset();
+                        let y = (now.y - px(by)).clamp(-area.max_offset().y, px(0.0));
+                        area.set_offset(point(now.x, y));
+                        // This frame is already laid out where it was.
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                },
                 move |strip: Bounds<gpui::Pixels>, _, window, _| {
                     let view = f32::from(strip.size.height);
                     let hidden = f32::from(handle.max_offset().y);
@@ -67,6 +109,15 @@ pub fn scroll_area<V: View>(view: &mut V, id: impl Into<SharedString>, content: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_out_of_view_is_scrolled_to_and_one_in_view_is_left() {
+        assert_eq!(nudge(100.0, 500.0, 200.0, 232.0), 0.0);
+        assert_eq!(nudge(100.0, 500.0, 600.0, 632.0), 144.0, "below");
+        assert_eq!(nudge(100.0, 500.0, 50.0, 82.0), -62.0, "above");
+        assert_eq!(nudge(100.0, 500.0, 480.0, 512.0), 24.0, "half in view");
+        assert_eq!(nudge(100.0, 200.0, 150.0, 400.0), 38.0, "too tall: its top");
+    }
 
     #[test]
     fn no_thumb_when_everything_fits() {

@@ -4,10 +4,15 @@
 //! corners don't clip children in GPUI, so nothing inside may paint a fill into the card's corners
 //! unless it carries [`RADIUS_CARD`](super::tokens::RADIUS_CARD) there itself.
 
-use gpui::{div, prelude::*, px, AnyElement, Div, SharedString};
+use std::rc::Rc;
 
+use gpui::accesskit::Role;
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Stateful, Window};
+
+use super::icon::Icon;
 use super::text;
 use super::tokens::*;
+use super::{Action, Control, View};
 
 pub fn card() -> Div {
     div()
@@ -62,4 +67,58 @@ pub fn heading(title: impl Into<SharedString>, aside: Option<AnyElement>) -> Div
         .mb(px(8.0))
         .child(text::section(title).flex_none())
         .children(aside)
+}
+
+/// A card-sized space with a dashed edge that adds the thing the cards beside it are. The whole of
+/// it is one button. Stretch it to match a card beside it with `self_stretch`.
+pub struct AddTile<V: View> {
+    id: SharedString,
+    title: SharedString,
+    hint: SharedString,
+    on_click: Option<Action<V>>,
+}
+
+impl<V: View> AddTile<V> {
+    pub fn new(
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        hint: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            hint: hint.into(),
+            on_click: None,
+        }
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+
+    pub fn draw(self, view: &mut V, window: &Window, cx: &mut Context<V>) -> Stateful<Div> {
+        let ctl = Control::new(view, &self.id, true, window, cx);
+        let lit = ctl.hot || ctl.down;
+        let ink = if lit { TEXT_BODY } else { TEXT_MUTED };
+        ctl.element(RADIUS_CARD, 1.0, self.on_click, cx)
+            .role(Role::Button)
+            .aria_label(self.title.clone())
+            .aria_description(self.hint.clone())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .min_w_0()
+            .min_h(px(200.0))
+            .border_1()
+            .border_dashed()
+            .border_color(c(if ctl.down { TEXT_MUTED } else { LINE_EDGE }))
+            .when(lit, |d| d.bg(c(SURFACE_CARD)))
+            .child(Icon::Plus.draw(c(ink)))
+            .child(text::section(self.title).text_color(c(ink)))
+            // Padding on the tile itself would make it wider than the card it shares a row with.
+            .child(text::small(self.hint).px(px(SPACE_CARD)).text_center())
+    }
 }

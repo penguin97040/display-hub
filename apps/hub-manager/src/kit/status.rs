@@ -106,7 +106,7 @@ impl Notice {
             .gap(px(10.0))
             .px(px(12.0))
             .py(px(9.0))
-            .rounded(px(RADIUS_BOX))
+            .rounded(px(RADIUS_CARD))
             .bg(c(bg))
             .border_1()
             .border_color(c(edge))
@@ -142,6 +142,57 @@ pub fn progress(id: impl Into<SharedString>, label: impl Into<SharedString>, don
                     .bg(c(MAIN_FILL)),
             )
         })
+}
+
+/// The numbered steps down the side of first-time setup, one of them current, counted from 0. The
+/// ones before it are done.
+pub fn step_rail(id: impl Into<SharedString>, steps: &[&str], now: usize) -> Stateful<Div> {
+    const CIRCLE: f32 = 20.0;
+    let id: SharedString = id.into();
+    let rows = steps.iter().enumerate().map(|(i, name)| {
+        let (words, edge, state) = if i < now {
+            (TEXT_MUTED, GOOD_SOLID, "done")
+        } else if i == now {
+            (TEXT_BODY, TEXT_BODY, "current step")
+        } else {
+            (TEXT_FAINT, LINE_EDGE, "to do")
+        };
+        let circle = sized(div(), META)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(CIRCLE))
+            .rounded(px(CIRCLE / 2.0))
+            .border(px(1.5))
+            .border_color(c(edge))
+            .map(|d| {
+                if i < now {
+                    d.bg(c(GOOD_SOLID))
+                        .child(Icon::Tick.sized(12.0, c(GOOD_ON_SOLID)))
+                } else {
+                    d.child((i + 1).to_string())
+                }
+            });
+        sized(div(), BODY)
+            .id(gpui::ElementId::Name(format!("{id}-{i}").into()))
+            .role(Role::ListItem)
+            .aria_label(format!("Step {}, {name}, {state}", i + 1))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(36.0))
+            .text_color(c(words))
+            .child(circle)
+            .child(name.to_string())
+    });
+    div()
+        .id(gpui::ElementId::Name(id.clone()))
+        .role(Role::List)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .children(rows)
 }
 
 /// The strip of `steps` parts above or below an update's current step, counted from 0. The words

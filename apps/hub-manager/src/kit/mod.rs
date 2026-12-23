@@ -33,25 +33,27 @@ mod status;
 pub mod text;
 pub mod tokens;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::rc::Rc;
 
 use gpui::{
-    div, point, prelude::*, px, AnyElement, BoxShadow, Context, Div, ElementId, FocusHandle, KeyDownEvent,
-    Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, ScrollHandle, SharedString, Stateful, Window,
+    canvas, div, point, prelude::*, px, AnyElement, Bounds, BoxShadow, Context, Div, ElementId, FocusHandle,
+    KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, SharedString,
+    Stateful, Window,
 };
 
 pub use button::Button;
-pub use card::{band, card, card_body, card_head, heading};
+pub use card::{band, card, card_body, card_head, heading, AddTile};
 pub use choice::{Segmented, Tick};
 pub use dialog::{Dialog, Width};
 pub use field::{field_key, TextField};
 pub use menu::{open as open_menu, Menu};
 pub use nav::{screen_head, Tab, TopBar};
 pub use scroll::scroll_area;
-pub use status::{dot, pill, progress, step_strip, Notice, Tone};
+pub use status::{dot, pill, progress, step_rail, step_strip, Notice, Tone};
 
 use crate::field::Field;
 use tokens::*;
@@ -84,6 +86,9 @@ pub trait View: Render + Sized {
     fn key_down(&mut self, _e: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
+/// Where the control that Tab moved to is, in the window.
+type Reached = Rc<Cell<Option<Bounds<Pixels>>>>;
+
 /// What the parts remember between frames. One per window, held by its view.
 pub struct Kit<V: View> {
     /// Focus handles by control, and whether this frame drew them.
@@ -97,6 +102,10 @@ pub struct Kit<V: View> {
     /// The field a pressed mouse button is selecting in, until the button is released.
     dragging: Option<V::Field>,
     scrolls: HashMap<SharedString, ScrollHandle>,
+    /// Focus has just moved by keyboard, so whatever has it may need scrolling into view.
+    tabbed: bool,
+    /// Where that control turned out to be, for the scroll area round it.
+    reached: Reached,
     dialog: Option<dialog::Open<V>>,
     /// True while the open dialog's own content is being drawn.
     in_dialog: bool,
@@ -126,6 +135,8 @@ impl<V: View> Kit<V> {
             field_bounds: Rc::default(),
             dragging: None,
             scrolls: HashMap::new(),
+            tabbed: false,
+            reached: Rc::default(),
             dialog: None,
             in_dialog: false,
             menu: None,
@@ -166,6 +177,12 @@ impl<V: View> Kit<V> {
         e.0.clone()
     }
 
+    /// Where a control with this handle says where it is, if Tab has just moved to it. See
+    /// [`mark_reached`].
+    fn tabbed_to(&self, handle: &FocusHandle, window: &Window) -> Option<Reached> {
+        (self.tabbed && handle.is_focused(window)).then(|| self.reached.clone())
+    }
+
     /// Drops handles this frame didn't draw. If one had focus, the dialog or the window takes it.
     fn prune_focus(&mut self, window: &mut Window, cx: &mut Context<V>) {
         let mut lost = false;
@@ -192,6 +209,8 @@ struct Control {
     hot: bool,
     down: bool,
     ring: bool,
+    /// See [`mark_reached`].
+    reached: Option<Reached>,
 }
 
 impl Control {
@@ -211,6 +230,7 @@ impl Control {
             hot: enabled && kit.hovered.as_ref() == Some(id),
             down: enabled && kit.pressed.as_ref() == Some(id),
             ring: enabled && handle.is_focused(window) && window.last_input_was_keyboard(),
+            reached: kit.tabbed_to(&handle, window),
             handle,
         };
         #[cfg(feature = "dev-gallery")]
@@ -270,7 +290,18 @@ impl Control {
                 }))
             })
             .when(self.ring, |d| d.child(ring(radius, border)))
+            .children(self.reached.clone().map(mark_reached))
     }
+}
+
+/// Notes where the control it is in is drawn, for the scroll area round that. The control must be
+/// `relative`.
+fn mark_reached(reached: Reached) -> impl IntoElement {
+    canvas(move |at, _, _| reached.set(Some(at)), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
 }
 
 /// The focus ring, just outside an element with this radius and border width.
@@ -347,6 +378,7 @@ pub fn screen<V: View>(
         .children(over);
     dialog::settle(view, moved, window, cx);
     view.kit().prune_focus(window, cx);
+    view.kit().tabbed = false;
     root
 }
 
@@ -417,6 +449,7 @@ fn route(key: &str, m: &Modifiers, menu: bool, dialog: bool) -> Route {
 
 fn key_down<V: View>(view: &mut V, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<V>) {
     let kit = view.kit();
+    kit.tabbed = e.keystroke.key == "tab" && kit.menu.is_none();
     let (menu, dialog) = (kit.menu.is_some(), kit.dialog.is_some());
     let key = e.keystroke.key.as_str();
     match route(key, &e.keystroke.modifiers, menu, dialog) {

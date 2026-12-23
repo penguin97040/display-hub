@@ -103,6 +103,7 @@ impl<V: View> TextField<V> {
             focused |= view.kit().is_pinned(&key, super::Pin::Focused);
         }
         let bounds = view.kit().field_bounds.clone();
+        let reached = view.kit().tabbed_to(&handle, window);
         let reveal = f.secret.then(|| self.reveal(f.revealed, view, window, cx));
         let about = self.error.clone().unwrap_or(self.hint.clone());
         let click = handle.clone();
@@ -146,6 +147,7 @@ impl<V: View> TextField<V> {
             // A text field shows its ring however it was reached: it's where typing goes.
             .when(focused, |d| d.child(super::ring(RADIUS_CONTROL, 1.0)))
             .child(line(f, face, focused, id, bounds))
+            .children(reached.map(super::mark_reached))
             .children(reveal)
     }
 

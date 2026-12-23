@@ -122,26 +122,13 @@ colours! {
     BAD_OUTLINE = 0xff5a4f66, "bad.outline";
     /// The edge of an outlined button that removes something.
     BAD_BUTTON_OUTLINE = 0xff5a4f8c, "bad.buttonOutline";
-    /// A display's own screen in a preview: the darkest thing in the window.
+    /// A display's own screen in a preview: the darkest thing in the window. What is on it is in the
+    /// display's own colours, in `kit/preview.rs`.
     DISPLAY_SCREEN = 0x000000ff, "display.screen";
     /// The rim round the screen.
     DISPLAY_BEZEL = 0x030304ff, "display.bezel";
     /// The thin line round the rim.
     DISPLAY_BEZEL_EDGE = 0x3a3c42ff, "display.bezelEdge";
-    /// Main text on the screen.
-    DISPLAY_TEXT = 0xffffffff, "display.text";
-    /// Small text on the screen.
-    DISPLAY_MUTED = 0xa0a0a0ff, "display.muted";
-    /// The empty part of a bar.
-    DISPLAY_TRACK = 0x262626ff, "display.track";
-    /// A box in a custom layout.
-    DISPLAY_BOX = 0x161616ff, "display.box";
-    /// A page dot that isn't the current page.
-    DISPLAY_DOT = 0x404040ff, "display.dot";
-    /// A bar at 90% or more, and warnings.
-    DISPLAY_AMBER = 0xffb000ff, "display.amber";
-    /// Good news.
-    DISPLAY_GREEN = 0x40d060ff, "display.green";
 }
 
 sizes! {
@@ -149,9 +136,7 @@ sizes! {
     RADIUS_TICK = 4.0, "radius.tick";
     /// Buttons, fields, tabs and menu items.
     RADIUS_CONTROL = 6.0, "radius.control";
-    /// Message boxes and option switches.
-    RADIUS_BOX = 8.0, "radius.box";
-    /// Cards and menus.
+    /// Cards, menus, message boxes and option switches.
     RADIUS_CARD = 10.0, "radius.card";
     RADIUS_DIALOG = 12.0, "radius.dialog";
     /// Buttons, fields and rows.

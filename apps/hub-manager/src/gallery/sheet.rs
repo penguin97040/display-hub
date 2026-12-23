@@ -1,15 +1,18 @@
-//! The component sheet: every part of the kit in every state, and the display preview at each size.
+//! The component sheet, with every part of the kit in every state, and the preview sheets, with
+//! every kind of page in every state and size.
 
-use gpui::{div, prelude::*, px, AnyElement, AnyView, App, Context, Div, Window};
+use gpui::{div, prelude::*, px, AnyView, App, Context, Div, Window};
 
-use super::sample::{pages, top_bar};
+use hub_protocol::{DataQuality, List, ListItem, Page, PageContent, Timestamp};
+
+use super::sample::{meter, now, number, page, pages, top_bar, words, DAY, HOUR, MINUTE};
 use crate::field::Field;
 use crate::kit::icon::Icon;
-use crate::kit::preview::{preview, Place, Screen};
+use crate::kit::preview::{preview, size_at, Place, Planned, Screen, Showing, Status};
 use crate::kit::tokens::*;
 use crate::kit::{
-    self, card, card_body, dot, heading, pill, progress, scroll_area, step_strip, text, window_padding,
-    Button, Kit, Menu, Notice, Pin, Segmented, TextField, Tick, Tone, View,
+    self, card, card_body, dot, heading, pill, progress, scroll_area, step_rail, step_strip, text,
+    window_padding, Button, Kit, Menu, Notice, Pin, Segmented, TextField, Tick, Tone, View,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,15 +32,26 @@ struct Sheet {
     two: usize,
     three: usize,
     ticked: bool,
-    previews: bool,
+    shown: Shown,
 }
 
-pub fn components(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| Sheet::new(false, cx)).into()
+/// Which sheet it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Components,
+    /// Each kind of page as a display draws it.
+    Kinds,
+    /// Pages at their limits.
+    Full,
+    /// What a page can say about itself, and the screens that aren't pages.
+    States,
+    Sizes,
+    /// Drawings that no firmware makes yet.
+    Planned,
 }
 
-pub fn previews(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| Sheet::new(true, cx)).into()
+pub fn view(shown: Shown, cx: &mut App) -> AnyView {
+    cx.new(|cx| Sheet::new(shown, cx)).into()
 }
 
 impl View for Sheet {
@@ -78,22 +92,30 @@ const BUTTONS: &[(&str, Make)] = &[
 impl Render for Sheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         kit::screen(self, None, window, cx, |this, window, cx| {
-            let bar = top_bar(1, true).draw(this, window, cx);
-            let head = if this.previews {
-                kit::screen_head("Previews", "The display's screen at each size", window)
-            } else {
-                kit::screen_head("Components", "Every part in every state", window)
+            let bar = top_bar(1, true, true).draw(this, window, cx);
+            let (title, note) = match this.shown {
+                Shown::Components => ("Components", "Every part in every state"),
+                Shown::Kinds => ("Previews", "Each kind of page, as firmware 0.1.1 draws it"),
+                Shown::Full => ("Previews, full pages", "Pages at their limits"),
+                Shown::States => ("Previews, states", "What a display says about a page"),
+                Shown::Sizes => ("Previews, sizes", "The same pages at every size"),
+                Shown::Planned => ("Previews, planned", "Planned, not in firmware 0.1.1"),
             };
-            let cards = if this.previews {
-                this.preview_cards()
-            } else {
-                vec![
+            let head = kit::screen_head(title, note, window);
+            let cards = match this.shown {
+                Shown::Components => vec![
                     this.buttons(window, cx),
                     this.text_fields(window, cx),
                     this.choices(window, cx),
                     this.states(),
                     this.words(),
-                ]
+                    rail(),
+                ],
+                Shown::Kinds => vec![at_card_size(kinds(), window)],
+                Shown::Full => vec![at_card_size(full_pages(), window)],
+                Shown::States => vec![at_card_size(states(), window)],
+                Shown::Sizes => sizes(window),
+                Shown::Planned => vec![at_card_size(planned(), window)],
             };
             let content = div()
                 .flex()
@@ -124,7 +146,7 @@ fn row() -> Div {
 }
 
 impl Sheet {
-    fn new(previews: bool, cx: &mut Context<Self>) -> Self {
+    fn new(shown: Shown, cx: &mut Context<Self>) -> Self {
         let mut kit = Kit::new(cx);
         for (state, pin) in STATES {
             if let Some(pin) = pin {
@@ -166,7 +188,7 @@ impl Sheet {
             two: 0,
             three: 0,
             ticked: true,
-            previews,
+            shown,
         }
     }
 
@@ -311,36 +333,337 @@ impl Sheet {
                 .child(text::meta("Hints and times, 12")),
         )
     }
+}
 
-    fn preview_cards(&mut self) -> Vec<Div> {
-        let mut screens: Vec<Screen> = pages()
-            .into_iter()
-            .enumerate()
-            .map(|(page, p)| Screen::Page(p, Some(Place { page, of: 5 })))
-            .collect();
-        screens.push(Screen::Updating {
-            version: "0.1.1".into(),
-            done: 0.58,
-        });
-        let sizes: [(&'static str, f32); 5] = [
-            ("On a card, 0.62", 0.62),
-            ("In a small window, 0.5", 0.5),
-            ("In the page gallery, 0.4", 0.4),
-            ("In the New page list, 0.16", 0.16),
-            ("Its real size, 1.0", 1.0),
-        ];
-        sizes
-            .into_iter()
-            .map(|(name, scale)| {
-                let drawn: Vec<AnyElement> = screens
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| preview(format!("{name}-{i}"), s, scale).into_any_element())
-                    .collect();
-                card().max_w_full().child(
-                    titled(name).child(div().flex().flex_wrap().gap(px(20.0)).p(px(6.0)).children(drawn)),
-                )
-            })
-            .collect()
+fn rail() -> Div {
+    const STEPS: [&str; 4] = [
+        "What you need",
+        "Install the hub",
+        "Connect this app",
+        "Add a display",
+    ];
+    card()
+        .flex_none()
+        .w(px(320.0))
+        .child(titled("Setup steps").child(step_rail("rail", &STEPS, 1)))
+}
+
+/// A screen with what it shows.
+type Example = (&'static str, Screen);
+
+fn showing(page: Page) -> Showing {
+    Showing {
+        page,
+        now: Some(now()),
+        place: Some(Place { page: 1, of: 4 }),
+        status: None,
     }
+}
+
+fn plain(page: Page) -> Screen {
+    Screen::Page(showing(page))
+}
+
+/// The same page with something changed.
+fn with(page: Page, change: impl FnOnce(&mut Showing)) -> Screen {
+    let mut s = showing(page);
+    change(&mut s);
+    Screen::Page(s)
+}
+
+fn list(lines: &[(&str, &str)]) -> List {
+    List {
+        items: lines
+            .iter()
+            .map(|(text, detail)| ListItem {
+                text: text.to_string(),
+                detail: (!detail.is_empty()).then(|| detail.to_string()),
+            })
+            .collect(),
+    }
+}
+
+fn bins() -> Page {
+    page(
+        "This week",
+        DataQuality::Manual,
+        2 * HOUR,
+        list(&[
+            ("Rubbish", "Tue"),
+            ("Recycling", "Thu"),
+            ("Swimming", "Fri 4 pm"),
+            ("Call the plumber", ""),
+        ]),
+    )
+}
+
+fn kinds() -> Vec<Example> {
+    let mut five = pages();
+    let weather = five.remove(4);
+    let mut five = five.into_iter().map(plain);
+    let mut next = || five.next().expect("four pages");
+    vec![
+        ("Meter", next()),
+        ("Big number, with a unit", next()),
+        ("Big number", next()),
+        ("Short text", next()),
+        ("List", plain(bins())),
+        ("A custom kind", plain(weather)),
+        (
+            "Meter, with a note",
+            with(
+                page(
+                    "Water tank",
+                    DataQuality::Estimated,
+                    5 * MINUTE,
+                    meter(&[("Rain water", Some(62.5), None)]),
+                ),
+                |s| s.page.note = Some("Worked out from the last fill.".into()),
+            ),
+        ),
+        (
+            "During an update",
+            with(pages().remove(0), |s| s.status = Some(Status::updating())),
+        ),
+    ]
+}
+
+fn full_pages() -> Vec<Example> {
+    use DataQuality::{Demo, Manual, ProviderReported};
+    let six = |resets: bool| {
+        let at = |s: i64| resets.then_some(s);
+        meter(&[
+            ("Kitchen", Some(12.0), at(20 * MINUTE)),
+            ("Lounge", Some(34.5), at(3 * HOUR)),
+            ("Hot water", Some(90.0), at(5 * HOUR + 30 * MINUTE)),
+            ("Heat pump", Some(100.0), at(30)),
+            ("Garage", None, at(-5)),
+            ("Workshop", Some(1.0), at(2 * DAY + 4 * HOUR)),
+        ])
+    };
+    let middling = "The monthly allowance resets on the first, so plan big jobs for after that. The build \
+                    machine is off at weekends.";
+    // Close to the 280 characters a page may have.
+    let long = "The monthly allowance resets on the first, so plan big jobs for after that. If it runs out \
+                before then, use the small model for searches and tidy-ups, and keep the large one for \
+                reviews. The build machine is off at weekends. Ask before you start anything that takes \
+                an hour.";
+    let eight = [
+        ("Milk", "2 L"),
+        ("Bread", ""),
+        ("Eggs", "12"),
+        ("Coffee beans", "500 g"),
+        ("Apples", "6"),
+        ("Washing powder", ""),
+        ("Cat food", "3 tins"),
+        ("Batteries", "AA"),
+    ];
+    let wordy = [
+        (
+            "Take the car to the garage for its warrant",
+            "before the end of the month",
+        ),
+        ("Book the ferry", "with the trailer"),
+        ("Ring the school about the camp forms", "by Friday"),
+        (
+            "Order firewood before the price goes up again",
+            "two cubic metres",
+        ),
+        ("Return the library books to the desk", "a week overdue"),
+    ];
+    vec![
+        ("Six bars", plain(page("Power", Demo, MINUTE, six(false)))),
+        (
+            "Six bars with resets",
+            plain(page("Power", Demo, MINUTE, six(true))),
+        ),
+        (
+            "Six bars, a note and a status line: cut off",
+            with(page("Power", Demo, MINUTE, six(true)), |s| {
+                s.page.note = Some("Sample figures.".into());
+                s.status = Some(Status::updating());
+            }),
+        ),
+        (
+            "Text of more than 100 characters",
+            plain(page("Allowance", Manual, DAY, words(middling))),
+        ),
+        (
+            "About the longest text",
+            plain(page("Allowance", Manual, DAY, words(long))),
+        ),
+        ("Eight lines", plain(page("Shopping", Manual, HOUR, list(&eight)))),
+        (
+            "Lines and details that wrap: cut off",
+            plain(page("To do", Manual, HOUR, list(&wordy))),
+        ),
+        (
+            "A number that needs a smaller size",
+            plain(page(
+                "Tokens today",
+                ProviderReported,
+                MINUTE,
+                number(Some(1_234_567.8), 1, "tokens", "Since midnight"),
+            )),
+        ),
+        (
+            "A number too long for any size",
+            plain(page(
+                "Energy used",
+                Manual,
+                MINUTE,
+                number(Some(999_999_999.123), 3, "kilowatt", ""),
+            )),
+        ),
+        (
+            "A long title",
+            plain(page(
+                "Ngā mihi o te wā – the family calendar for July",
+                Manual,
+                MINUTE,
+                number(Some(4.0), 0, "", "birthdays this month"),
+            )),
+        ),
+    ]
+}
+
+fn states() -> Vec<Example> {
+    use DataQuality::{Manual, ProviderReported};
+    let usage = || pages().remove(0);
+    let problem = |words: &str, tone| {
+        Some(Status {
+            words: words.to_string().into(),
+            tone,
+        })
+    };
+    let custom = PageContent::custom("nearby-flights/1", serde_json::json!({}));
+    vec![
+        ("Stale", with(usage(), |s| s.page.stale_after_seconds = 60)),
+        (
+            "Unknown share",
+            plain(page(
+                "Allowance",
+                ProviderReported,
+                MINUTE,
+                meter(&[("Five-hour", None, None), ("Weekly", Some(0.0), Some(3 * DAY))]),
+            )),
+        ),
+        (
+            "Unknown number",
+            plain(page(
+                "Cost today",
+                ProviderReported,
+                MINUTE,
+                number(None, 0, "NZ$", "Not reported yet"),
+            )),
+        ),
+        (
+            "Unavailable",
+            plain(Page::unavailable(
+                "u",
+                "Claude usage",
+                "meter",
+                1800,
+                Some("There is no supported source for this yet.".into()),
+            )),
+        ),
+        ("After a restart", with(usage(), |s| s.now = None)),
+        (
+            "Nothing listed",
+            plain(page("This week", Manual, HOUR, list(&[]))),
+        ),
+        (
+            "Unknown kind",
+            plain(page("Flights", ProviderReported, MINUTE, custom)),
+        ),
+        (
+            "Content it can't read",
+            with(usage(), |s| s.page.data = Some(serde_json::json!({ "items": 3 }))),
+        ),
+        ("No pages", Screen::NoPages(None)),
+        (
+            "Hub not reachable",
+            with(usage(), |s| {
+                s.now = s.now.map(|t: Timestamp| t.plus_seconds(40 * MINUTE));
+                s.status = problem("Can't reach the hub", Tone::Warn);
+            }),
+        ),
+        (
+            "Wrong hub",
+            with(usage(), |s| {
+                s.status = problem("Something else is answering as the hub", Tone::Bad);
+            }),
+        ),
+    ]
+}
+
+fn planned() -> Vec<Example> {
+    vec![
+        (
+            "Weather, a custom layout",
+            Screen::Planned(Planned::Weather {
+                now: "14°".into(),
+                sky: "Showers".into(),
+                feels: "Feels like 11°".into(),
+                days: [("Thu", "16°"), ("Fri", "18°"), ("Sat", "12°")]
+                    .map(|(d, t)| (d.into(), t.into()))
+                    .to_vec(),
+                rain_percent: 70.0,
+                updated: "Updated 6 min ago".into(),
+            }),
+        ),
+        (
+            "A screen for updates",
+            Screen::Planned(Planned::Updating {
+                version: "0.1.1".into(),
+                done: 0.58,
+            }),
+        ),
+    ]
+}
+
+fn draw_all(name: &str, examples: &[Example], scale: f32, window: &Window) -> Div {
+    let wide = size_at(scale).0;
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(px(20.0))
+        .p(px(6.0))
+        .children(examples.iter().enumerate().map(|(i, (words, screen))| {
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(10.0))
+                .w(px(wide))
+                .child(preview(format!("{name}-{i}"), screen, scale, window))
+                // There is no room for words under the smallest.
+                .when(wide > 100.0, |d| d.child(text::meta(*words)))
+        }))
+}
+
+fn at_card_size(examples: Vec<Example>, window: &Window) -> Div {
+    card()
+        .max_w_full()
+        .child(card_body().child(draw_all("card", &examples, 0.62, window)))
+}
+
+fn sizes(window: &Window) -> Vec<Div> {
+    let mut all = kinds();
+    all.truncate(6);
+    [
+        ("In the page gallery, 0.4", 0.4),
+        ("In the New page list, 0.16", 0.16),
+        ("In a small window, 0.5", 0.5),
+        ("On a card, 0.62", 0.62),
+        ("Its real size, 1.0", 1.0),
+    ]
+    .into_iter()
+    .map(|(name, scale)| {
+        card()
+            .max_w_full()
+            .child(titled(name).child(draw_all(name, &all, scale, window)))
+    })
+    .collect()
 }

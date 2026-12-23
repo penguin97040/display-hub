@@ -27,9 +27,22 @@ use crate::assets;
 type Scene = fn(&mut Window, &mut App) -> AnyView;
 
 const SCENES: &[(&str, Scene)] = &[
-    ("components", sheet::components),
-    ("previews", sheet::previews),
+    ("components", |_, cx| sheet::view(sheet::Shown::Components, cx)),
+    ("previews", |_, cx| sheet::view(sheet::Shown::Kinds, cx)),
+    ("previews-full", |_, cx| sheet::view(sheet::Shown::Full, cx)),
+    ("previews-states", |_, cx| sheet::view(sheet::Shown::States, cx)),
+    ("previews-sizes", |_, cx| sheet::view(sheet::Shown::Sizes, cx)),
+    ("previews-planned", |_, cx| sheet::view(sheet::Shown::Planned, cx)),
     ("displays", |_, cx| sample::view(sample::State::default(), cx)),
+    ("displays-one", |_, cx| {
+        sample::view(
+            sample::State {
+                one: true,
+                ..Default::default()
+            },
+            cx,
+        )
+    }),
     ("displays-offline", |_, cx| {
         sample::view(
             sample::State {

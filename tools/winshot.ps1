@@ -6,8 +6,8 @@
 #   winshot.ps1 shot   <hwnd> <out.png>
 #   winshot.ps1 click  <hwnd> <x> <y>       (client pixels, as in the picture)
 #   winshot.ps1 wheel  <hwnd> <x> <y> <notches>   (negative scrolls down)
-#   winshot.ps1 type   <hwnd> <text>
-#   winshot.ps1 key    <hwnd> <virtual-key number>
+#   winshot.ps1 type   <hwnd> <text>        (never reaches this app's text fields: use key)
+#   winshot.ps1 key    <hwnd> <virtual-key number>        (88 types an x, 8 is Backspace)
 #   winshot.ps1 size   <hwnd> <width> <height>    (client pixels)
 #   winshot.ps1 close  <hwnd>
 #

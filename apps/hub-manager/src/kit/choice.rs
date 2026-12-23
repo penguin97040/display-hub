@@ -141,7 +141,7 @@ impl<V: View> Segmented<V> {
             // As wide as its options, also in a column that stretches its children.
             .self_start()
             .p(px(2.0))
-            .rounded(px(RADIUS_BOX))
+            .rounded(px(RADIUS_CARD))
             .bg(c(SURFACE_WELL))
             .border_1()
             .border_color(c(LINE_RULE));

@@ -1,15 +1,18 @@
 //! Screens put together from the kit with the mock-up's made-up hub, to prove the kit against the
-//! drawing. The real screens replace these.
+//! drawing. The real screens replace these. Its pages are the protocol's own, as the hub would send
+//! them.
 
 use gpui::{div, prelude::*, px, AnyElement, AnyView, App, Context, Div, SharedString, Window};
+use hub_protocol::{BigNumber, DataQuality, Meter, MeterItem, Page, PageContent, TextBlock, Timestamp};
 
 use crate::field::Field;
 use crate::kit::icon::Icon;
-use crate::kit::preview::{preview, size_at, Bar, Body, Page, Place, Screen};
+use crate::kit::preview::{preview, size_at, Place, Screen, Showing, Status};
 use crate::kit::tokens::*;
 use crate::kit::{
     self, band, card, card_head, dot, field_key, heading, narrow, pill, scroll_area, step_strip, text,
-    window_padding, Button, Dialog, Kit, Menu, Notice, Tab, TextField, Tick, Tone, TopBar, View, Width,
+    window_padding, AddTile, Button, Dialog, Kit, Menu, Notice, Tab, TextField, Tick, Tone, TopBar, View,
+    Width,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,8 @@ pub struct State {
     pub offline: bool,
     pub updating: bool,
     pub menu: bool,
+    /// Only one display.
+    pub one: bool,
     pub asking: Option<Ask>,
 }
 
@@ -58,72 +63,95 @@ pub fn view(state: State, cx: &mut App) -> AnyView {
     cx.new(|cx| Sample::new(state, cx)).into()
 }
 
-pub fn bar(label: &'static str, percent: f32, detail: &'static str) -> Bar {
-    Bar {
-        label: label.into(),
-        percent,
-        detail: detail.into(),
+/// The hub's clock in every sample.
+pub fn now() -> Timestamp {
+    Timestamp::parse("2026-12-22T20:00:00Z").expect("a valid time")
+}
+
+pub const MINUTE: i64 = 60;
+pub const HOUR: i64 = 60 * MINUTE;
+pub const DAY: i64 = 24 * HOUR;
+
+/// A page last updated `age` seconds ago, which stays fresh for a week.
+pub fn page(title: &str, quality: DataQuality, age: i64, content: impl Into<PageContent>) -> Page {
+    let id = title.to_lowercase().replace(' ', "-");
+    let updated = now().plus_seconds(-age);
+    Page::with_content(id, title, quality, Some(updated), 604_800, None, content)
+}
+
+/// Bars, each with a label, a share and the seconds until it resets.
+pub fn meter(bars: &[(&str, Option<f64>, Option<i64>)]) -> Meter {
+    Meter {
+        items: bars
+            .iter()
+            .enumerate()
+            .map(|(i, (label, percent, resets))| {
+                let resets = resets.map(|s| now().plus_seconds(s));
+                MeterItem::new(format!("bar-{i}"), *label, *percent, resets)
+            })
+            .collect(),
     }
 }
 
-/// The mock-up's five pages.
+pub fn number(value: Option<f64>, decimals: u8, unit: &str, caption: &str) -> BigNumber {
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    BigNumber {
+        value,
+        decimals: Some(decimals),
+        unit: some(unit),
+        caption: some(caption),
+    }
+}
+
+pub fn words(text: &str) -> TextBlock {
+    TextBlock { text: text.into() }
+}
+
+/// The mock-up's five pages. Weather is a custom kind, which no display can draw yet.
 pub fn pages() -> Vec<Page> {
-    let page = |title: &'static str, updated: &'static str, body: Body| Page {
-        title: title.into(),
-        body,
-        updated: updated.into(),
-    };
-    let number = |value: &'static str, unit: &'static str, caption: &'static str| Body::BigNumber {
-        value: value.into(),
-        unit: unit.into(),
-        caption: caption.into(),
-    };
+    use DataQuality::{Manual, ProviderReported};
     vec![
         page(
             "Claude usage",
-            "Updated 2 min ago",
-            Body::Meter(vec![
-                bar("Five-hour", 42.0, "Resets in 2 h 10 min"),
-                bar("Weekly", 91.0, "Resets in 3 d 4 h"),
+            ProviderReported,
+            2 * MINUTE,
+            meter(&[
+                ("Five-hour", Some(42.0), Some(2 * HOUR + 10 * MINUTE)),
+                ("Weekly", Some(91.0), Some(3 * DAY + 4 * HOUR)),
             ]),
         ),
         page(
             "Pi status",
-            "Updated 4 min ago",
-            number("40.8", "°C", "CPU temperature"),
+            ProviderReported,
+            4 * MINUTE,
+            number(Some(40.8), 1, "°C", "CPU temperature"),
         ),
         page(
             "Queenstown trip",
-            "Updated 3 d ago",
-            number("12", "", "days to go"),
+            Manual,
+            3 * DAY,
+            number(Some(12.0), 0, "", "days to go"),
         ),
-        page(
-            "Note",
-            "Updated 1 d ago",
-            Body::Note("Bins go out on Thursday night.".into()),
-        ),
+        page("Note", Manual, DAY, words("Bins go out on Thursday night.")),
         page(
             "Weather",
-            "Updated 6 min ago",
-            Body::Weather {
-                now: "14°".into(),
-                sky: "Showers".into(),
-                feels: "Feels like 11°".into(),
-                days: [("Thu", "16°"), ("Fri", "18°"), ("Sat", "12°")]
-                    .map(|(d, t)| (d.into(), t.into()))
-                    .to_vec(),
-                rain: bar("Rain today", 70.0, ""),
-            },
+            ProviderReported,
+            6 * MINUTE,
+            PageContent::custom("weather/1", serde_json::json!({ "now": 14 })),
         ),
     ]
 }
 
 /// The top bar with the mock-up's status dots.
-pub fn top_bar(current: usize, hub_online: bool) -> TopBar {
+pub fn top_bar(current: usize, hub_online: bool, update: bool) -> TopBar {
     let hub = Tab::new("Hub");
     TopBar {
         tabs: vec![
-            Tab::new("Displays").state(Tone::Warn, "An update is available"),
+            if update {
+                Tab::new("Displays").state(Tone::Warn, "An update is available")
+            } else {
+                Tab::new("Displays")
+            },
             Tab::new("Pages"),
             if hub_online {
                 hub.state(Tone::Good, "Hub online")
@@ -163,14 +191,15 @@ impl View for Sample {
 impl Render for Sample {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.state.menu) {
-            kit::open_menu(self, "more-kitchen".into(), window, cx);
+            // The first card, which is in view at any window size.
+            kit::open_menu(self, "more-desk".into(), window, cx);
         }
         let dialog = self.state.asking.map(|ask| match ask {
             Ask::Update => update_dialog(),
             Ask::Add => add_dialog(),
         });
         kit::screen(self, dialog, window, cx, |this, window, cx| {
-            let bar = top_bar(this.section, !this.state.offline).draw(this, window, cx);
+            let bar = top_bar(this.section, !this.state.offline, !this.state.one).draw(this, window, cx);
             div()
                 .flex()
                 .flex_col()
@@ -190,28 +219,32 @@ impl Sample {
             f.set(text);
             f
         };
+        let mut displays = vec![
+            Display {
+                id: "desk",
+                name: "Desk",
+                seen: "1 min ago",
+                current: true,
+                ticked: vec![true, true, true, false, true],
+                showing: 0,
+            },
+            Display {
+                id: "kitchen",
+                name: "Kitchen",
+                seen: "3 min ago",
+                current: false,
+                ticked: vec![true, true, false, true, false],
+                showing: 0,
+            },
+        ];
+        if state.one {
+            displays.truncate(1);
+        }
         Self {
             kit: Kit::new(cx),
             state,
             section: 0,
-            displays: vec![
-                Display {
-                    id: "desk",
-                    name: "Desk",
-                    seen: "1 min ago",
-                    current: true,
-                    ticked: vec![true, true, true, false, true],
-                    showing: 0,
-                },
-                Display {
-                    id: "kitchen",
-                    name: "Kitchen",
-                    seen: "3 min ago",
-                    current: false,
-                    ticked: vec![true, true, false, true, false],
-                    showing: 0,
-                },
-            ],
+            displays,
             name: filled(Field::new(64), "Bedroom"),
             network: filled(Field::new(32), "Home-2G"),
             password: filled(Field::secret(63), "notarealpassword"),
@@ -248,12 +281,12 @@ impl Sample {
             .icon(Icon::Plus)
             .on_click(|this: &mut Self, _, _| this.state.asking = Some(Ask::Add))
             .draw(self, window, cx);
-        let note = if self.state.offline {
-            "Status unknown while the hub can't be reached"
-        } else {
-            "1 firmware update available"
+        let (count, note) = match (self.state.offline, self.state.one) {
+            (true, _) => ("2 displays", "Status unknown while the hub can't be reached"),
+            (_, true) => ("1 display", "All up to date"),
+            _ => ("2 displays", "1 firmware update available"),
         };
-        kit::screen_head("2 displays", note, window).child(add)
+        kit::screen_head(count, note, window).child(add)
     }
 
     fn cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -262,6 +295,17 @@ impl Sample {
         let cards: Vec<Div> = (0..self.displays.len())
             .map(|i| self.display_card(i, window, cx))
             .collect();
+        let another = self.state.one.then(|| {
+            AddTile::new(
+                "add-another",
+                "Add another display",
+                "Plug it into this computer with a USB cable.",
+            )
+            .on_click(|this: &mut Self, _, _| this.state.asking = Some(Ask::Add))
+            .draw(self, window, cx)
+            .self_stretch()
+            .map(|d| if stacked { d.flex_none() } else { d.flex_1() })
+        });
         let grid = div()
             .flex()
             .when(stacked, |d| d.flex_col())
@@ -273,7 +317,8 @@ impl Sample {
                 cards
                     .into_iter()
                     .map(|c| if stacked { c.flex_none() } else { c.flex_1() }),
-            );
+            )
+            .children(another);
         scroll_area(self, "displays", grid).flex_1()
     }
 
@@ -341,46 +386,39 @@ impl Sample {
             of: shown.len(),
         };
         let id = d.id;
-        let screen = if updating {
-            Screen::Updating {
-                version: "0.1.1".into(),
-                done: 0.58,
-            }
-        } else {
-            match shown.into_iter().nth(place.page) {
-                Some(page) => Screen::Page(page, Some(place)),
-                None => return div(),
+        let Some(page) = shown.into_iter().nth(place.page) else {
+            return div();
+        };
+        let screen = Screen::Page(Showing {
+            page,
+            now: Some(now()),
+            place: Some(place),
+            status: updating.then(Status::updating),
+        });
+        let turn = move |by: usize| {
+            move |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                this.displays[i].showing = (place.page + by) % place.of;
             }
         };
-        let under = if updating {
-            text::small("On its screen while it updates").into_any_element()
-        } else {
-            let turn = move |by: usize| {
-                move |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
-                    this.displays[i].showing = (place.page + by) % place.of;
-                }
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    Button::pager(format!("previous-{id}"), Icon::Previous, "Previous page")
-                        .on_click(turn(place.of - 1))
-                        .draw(self, window, cx),
-                )
-                .child(text::small(format!(
-                    "Preview, page {} of {}",
-                    place.page + 1,
-                    place.of
-                )))
-                .child(
-                    Button::pager(format!("next-{id}"), Icon::Next, "Next page")
-                        .on_click(turn(1))
-                        .draw(self, window, cx),
-                )
-                .into_any_element()
-        };
+        let under = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                Button::pager(format!("previous-{id}"), Icon::Previous, "Previous page")
+                    .on_click(turn(place.of - 1))
+                    .draw(self, window, cx),
+            )
+            .child(text::small(format!(
+                "Preview, page {} of {}",
+                place.page + 1,
+                place.of
+            )))
+            .child(
+                Button::pager(format!("next-{id}"), Icon::Next, "Next page")
+                    .on_click(turn(1))
+                    .draw(self, window, cx),
+            );
         div()
             .flex()
             .flex_none()
@@ -388,7 +426,7 @@ impl Sample {
             .items_center()
             .gap(px(10.0))
             .w(px(size_at(scale).0))
-            .child(preview(format!("preview-{id}"), &screen, scale))
+            .child(preview(format!("preview-{id}"), &screen, scale, window))
             .child(under)
     }
 
