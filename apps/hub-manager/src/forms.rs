@@ -543,6 +543,14 @@ impl MeterRow {
     }
 }
 
+/// A reset time as it went to the hub: the bar's id, how its box read, and the moment that was then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentReset {
+    id: String,
+    text: String,
+    at: Timestamp,
+}
+
 /// One list line being edited.
 #[derive(Clone, Debug)]
 pub struct ListRow {
@@ -555,6 +563,26 @@ impl ListRow {
         Self {
             text: Field::new(MAX_LIST_TEXT_LEN * 4),
             detail: Field::new(MAX_LIST_TEXT_LEN * 4),
+        }
+    }
+
+    fn is_blank(&self) -> bool {
+        self.text.trimmed().is_empty() && self.detail.trimmed().is_empty()
+    }
+}
+
+/// Puts the blank rows of `old` into `new`: each where it was if the rest are still the same number, and
+/// otherwise at the end.
+fn keep_blank_rows<T: Clone>(old: &[T], new: &mut Vec<T>, most: usize, blank: fn(&T) -> bool) {
+    if !old.iter().any(blank) {
+        return;
+    }
+    new.retain(|r| !blank(r));
+    let in_place = old.iter().filter(|r| !blank(r)).count() == new.len();
+    for (i, row) in old.iter().enumerate().filter(|(_, r)| blank(r)) {
+        if new.len() < most {
+            let at = if in_place { i.min(new.len()) } else { new.len() };
+            new.insert(at, row.clone());
         }
     }
 }
@@ -746,8 +774,56 @@ impl ContentEdit {
             .collect()
     }
 
-    /// Becomes `new`. A box that already says the same keeps its caret, so typing in it isn't disturbed.
+    /// Notes the reset times in content that is about to be sent, as "2 h" is a new moment each time it
+    /// is read. A new bar gets the id it is sent with, so it is the same bar from then on.
+    pub fn sent_resets(&mut self, sent: &PageContentInput) -> Vec<SentReset> {
+        let items = sent
+            .data
+            .as_ref()
+            .and_then(|d| serde_json::from_value::<Meter>(d.clone()).ok())
+            .map(|m| m.items)
+            .unwrap_or_default();
+        if let Shape::Meter { rows } = &mut self.shape {
+            for (row, item) in rows.iter_mut().filter(|r| !r.is_blank()).zip(&items) {
+                row.id.clone_from(&item.id);
+            }
+        }
+        let rows = self.meter_rows_mut().map_or(&[][..], |r| r);
+        rows.iter()
+            .filter_map(|row| {
+                let item = items.iter().find(|it| it.id == row.id)?;
+                Some(SentReset {
+                    id: row.id.clone(),
+                    text: row.resets_in.trimmed().to_string(),
+                    at: item.resets_at?,
+                })
+            })
+            .collect()
+    }
+
+    /// The hub has these: a box that still reads as it did then means the same moment.
+    pub fn keep_resets(&mut self, sent: &[SentReset]) {
+        for row in self.meter_rows_mut().into_iter().flatten() {
+            let same = |s: &&SentReset| s.id == row.id && s.text == row.resets_in.trimmed();
+            if let Some(s) = sent.iter().rev().find(same) {
+                row.kept_reset = Some((s.text.clone(), s.at));
+            }
+        }
+    }
+
+    /// Becomes `new`. A box that already says the same keeps its caret, so typing in it isn't disturbed,
+    /// and rows added here with nothing in them yet stay.
     pub fn take(&mut self, mut new: ContentEdit) {
+        match (&self.shape, &mut new.shape) {
+            // The one empty bar an empty meter starts with wasn't added by anyone.
+            (Shape::Meter { rows: old }, Shape::Meter { rows }) if old.len() > 1 => {
+                keep_blank_rows(old, rows, MAX_METER_ITEMS, MeterRow::is_blank);
+            }
+            (Shape::List { rows: old }, Shape::List { rows }) => {
+                keep_blank_rows(old, rows, MAX_LIST_ITEMS, ListRow::is_blank);
+            }
+            _ => {}
+        }
         let old = self.boxes_mut();
         let mut boxes = new.boxes_mut();
         if old.len() == boxes.len() {
@@ -772,9 +848,7 @@ impl ContentEdit {
                 [value, unit, caption].iter().all(|f| f.trimmed().is_empty())
             }
             Shape::Text { text } => text.trimmed().is_empty(),
-            Shape::List { rows } => rows
-                .iter()
-                .all(|r| r.text.trimmed().is_empty() && r.detail.trimmed().is_empty()),
+            Shape::List { rows } => rows.iter().all(ListRow::is_blank),
         }
     }
 
@@ -1161,6 +1235,11 @@ mod tests {
         l.list_rows_mut().unwrap()[0].text.set("Bins ");
         assert_eq!(l.texts(), before);
         l.remove_row(1);
+        // The empty bar an empty meter starts with makes way for the hub's.
+        let mut m = ContentEdit::for_page(&page("meter", None, None), None).unwrap();
+        let bars = json!({"items":[{"id":"a","label":"A"},{"id":"b","label":"B"}]});
+        m.take(ContentEdit::for_page(&page("meter", None, Some(bars)), None).unwrap());
+        assert_eq!(m.meter_rows_mut().unwrap().len(), 2);
         l.list_rows_mut().unwrap()[0].text.caret = 2;
         l.take(ContentEdit::for_page(&page("list", None, Some(stored)), None).unwrap());
         let first = &l.list_rows_mut().unwrap()[0];

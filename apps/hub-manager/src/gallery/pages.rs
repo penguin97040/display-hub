@@ -113,31 +113,29 @@ pub fn usage(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// Makes the usage page a typed-in one.
+fn typed_usage(hub: &mut Hub) {
+    let p = find(hub, "claude-usage");
+    p.feed = Some("claude-max".into());
+    p.source = Source::Manual;
+    // The bars its service has, which have ids of their own.
+    let mut bars = meter(&[
+        ("Five-hour", Some(42.0), Some(2 * HOUR + 10 * MINUTE)),
+        ("Weekly", Some(91.0), Some(3 * DAY + 4 * HOUR)),
+    ]);
+    bars.items[0].id = "five-hour".into();
+    bars.items[1].id = "weekly".into();
+    let typed = stored(page("Claude usage", DataQuality::Manual, 2 * MINUTE, bars));
+    p.content = typed.content;
+    let answers = serde_json::json!({
+        "service": "claude-max", "source": "manual", "title": "Claude usage"
+    });
+    *p = from_template(p.clone(), "usage-limits/1", answers);
+}
+
 /// The same typed in: the longest editor there is.
 pub fn usage_typed_in(_: &mut Window, cx: &mut App) -> AnyView {
-    on(
-        "claude-usage",
-        |hub, _| {
-            let p = find(hub, "claude-usage");
-            p.feed = Some("claude-max".into());
-            p.source = Source::Manual;
-            // The bars its service has, which have ids of their own.
-            let mut bars = meter(&[
-                ("Five-hour", Some(42.0), Some(2 * HOUR + 10 * MINUTE)),
-                ("Weekly", Some(91.0), Some(3 * DAY + 4 * HOUR)),
-            ]);
-            bars.items[0].id = "five-hour".into();
-            bars.items[1].id = "weekly".into();
-            let typed = stored(page("Claude usage", DataQuality::Manual, 2 * MINUTE, bars));
-            p.content = typed.content;
-            let answers = serde_json::json!({
-                "service": "claude-max", "source": "manual", "title": "Claude usage"
-            });
-            *p = from_template(p.clone(), "usage-limits/1", answers);
-        },
-        |_| {},
-        cx,
-    )
+    on("claude-usage", |hub, _| typed_usage(hub), |_| {}, cx)
 }
 
 pub fn jobs(_: &mut Window, cx: &mut App) -> AnyView {
@@ -424,6 +422,117 @@ pub fn aside(_: &mut Window, cx: &mut App) -> AnyView {
             }
             let error = ClientError::Unreachable("made up".into());
             m.finish(Err(Failure::Client(error)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// The answer to a save was lost, and another page is selected.
+pub fn discard_unsure(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            save_lost(m);
+            m.select_page("note", Instant::now());
+        },
+        cx,
+    )
+}
+
+/// Another page is selected while a save is under way, with more typed since.
+pub fn discard_saving(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            type_number(m, "11");
+            m.save_edit(Instant::now());
+            type_number(m, "10");
+            m.select_page("note", Instant::now());
+        },
+        cx,
+    )
+}
+
+/// The changes were discarded after the answer to their save was lost.
+pub fn discarded(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            save_lost(m);
+            m.discard_edit(Instant::now());
+        },
+        cx,
+    )
+}
+
+fn save_lost(m: &mut Model) {
+    type_number(m, "11");
+    m.save_edit(Instant::now());
+    m.finish(Err(Failure::Client(ClientError::Timeout)), Instant::now());
+}
+
+/// Figures were saved just after another computer switched the page to sample data.
+pub fn not_shown(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "claude-usage",
+        |hub, _| typed_usage(hub),
+        |m| {
+            let content = m.edit.as_mut().and_then(|e| e.content.as_mut());
+            if let Some(row) = content.and_then(|c| c.meter_rows_mut()?.first_mut()) {
+                row.percent.set("55");
+            }
+            m.save_edit(Instant::now());
+            let mut news = m.last.clone();
+            if let Some(r) = &mut news {
+                let p = r
+                    .pages
+                    .iter_mut()
+                    .find(|p| p.id == "claude-usage")
+                    .expect("typed in");
+                p.source = Source::Demo;
+                p.settings = p.settings.take().map(|mut s| {
+                    s.insert("source".into(), "demo".into());
+                    s
+                });
+                if let Some(c) = &mut p.content {
+                    c.quality = DataQuality::Demo;
+                }
+            }
+            m.finish(Ok(Outcome::Refreshed(news)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// A switch to sample data got its source to the hub, and not the figures.
+pub fn half_saved(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "claude-usage",
+        |hub, _| {
+            let p = find(hub, "claude-usage");
+            p.feed = Some("claude-max".into());
+            p.source = Source::None;
+            p.content = None;
+        },
+        |m| {
+            if let Some(e) = m.edit.as_mut() {
+                e.source = Source::Demo;
+            }
+            m.save_edit(Instant::now());
+            m.finish(Err(Failure::Client(ClientError::Timeout)), Instant::now());
+            let mut news = m.last.clone();
+            if let Some(r) = &mut news {
+                let p = r
+                    .pages
+                    .iter_mut()
+                    .find(|p| p.id == "claude-usage")
+                    .expect("there");
+                p.source = Source::Demo;
+            }
+            m.finish(Ok(Outcome::Refreshed(news)), Instant::now());
         },
         cx,
     )

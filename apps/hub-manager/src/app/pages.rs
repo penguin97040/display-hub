@@ -287,6 +287,8 @@ impl Manager {
         let at = rows.iter().position(|r| r.id == e.id)?;
         let row = &rows[at];
         let (id, changed, holds) = (e.id.clone(), e.is_changed(), e.holds_changes());
+        // After Discard changes, until the hub says.
+        let in_doubt = e.in_doubt() && !e.not_saved();
         let not_saved = e.not_saved();
         // Beside Save, so it is in view however far down the fields are scrolled.
         let warning = match (e.changed_elsewhere(), e.deletes_typing()) {
@@ -369,6 +371,7 @@ impl Manager {
                         .border_color(c(LINE_RULE))
                         .children(error)
                         .children(warning.map(|words| remark("edit-warning", words)))
+                        .children((in_doubt && !saving).then(|| remark("edit-in-doubt", IN_DOUBT)))
                         .child(
                             // The buttons keep to the right, and go below the words where both don't fit.
                             div()
@@ -1241,6 +1244,7 @@ fn editor_room(window: &Window) -> f32 {
 }
 
 const NOT_SAVED: &str = "Not saved";
+const IN_DOUBT: &str = "The hub may already have the last save. The next refresh will show it if so.";
 
 /// The dot beside a page's state, for one that needs a look and one that is live.
 fn status_dot(row: &PageRow) -> Option<Tone> {

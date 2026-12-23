@@ -372,12 +372,24 @@ impl Busy {
     }
 }
 
+/// What is known about the last save of a page being left, for the question about its other changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastSave {
+    /// The hub has what the editor started from.
+    Known,
+    /// It is under way.
+    Going,
+    /// It failed, and may have got there.
+    Unsure,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Confirm {
     /// Changes to a page, by its title, would be lost by opening another: `then`, by its id.
     DiscardEdit {
         title: String,
         then: String,
+        last_save: LastSave,
     },
     RemovePage {
         id: String,
@@ -486,9 +498,19 @@ impl Confirm {
                 not_set_up(name, *unsure),
                 "Stop setting up",
             ),
-            Confirm::DiscardEdit { title, .. } => (
+            Confirm::DiscardEdit { title, last_save, .. } => (
                 format!("Discard changes to {title}?"),
-                "They haven't been saved. The page stays as it is on the hub.".into(),
+                match last_save {
+                    LastSave::Known => "They haven't been saved. The page stays as it is on the hub.",
+                    LastSave::Going => {
+                        "What is being saved still goes to the hub. Your other changes are lost."
+                    }
+                    LastSave::Unsure => {
+                        "The last save failed, but the hub may already have some or all of it. If so, the page \
+                         keeps that."
+                    }
+                }
+                .into(),
                 "Discard changes",
             ),
             Confirm::RemovePage { title, .. } => (
@@ -2787,6 +2809,12 @@ impl Model {
                 }
                 unreadable = self.take_refresh_opt(r, now);
                 let done = match busy {
+                    // Not where that refresh says otherwise about the page.
+                    Some(Busy::SavingPage { saving, .. })
+                        if self.edit_notices.iter().any(|n| n.page == saving.id) =>
+                    {
+                        None
+                    }
                     Some(
                         Busy::SavingPage { done, .. }
                         | Busy::RemovingPage { done, .. }

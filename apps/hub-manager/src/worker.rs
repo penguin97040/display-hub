@@ -340,6 +340,9 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                     .await
                     .map_err(c)?;
             }
+            // Later: send the source this content is for, so that the hub refuses it on a page another
+            // computer has switched to sample data, instead of taking it as that. The hub's PUT of a
+            // page's content needs to check an expected source first. Until then the refresh tells.
             if let Some(content) = content {
                 s.client
                     .set_page_content(&s.token, &id, &content)
@@ -960,6 +963,101 @@ mod tests {
         assert!(store.load(&saved.token_account()).unwrap().is_none());
         assert_eq!(settings::load(&ctx.settings_dir).unwrap(), None);
         let _ = Outcome::Forgotten;
+        let _ = tx.send(());
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_half_done_or_overtaken_is_put_right_by_saving_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hubd::open_hub(
+            hubd::config::Config {
+                data_dir: dir.path().join("hub"),
+                ..Default::default()
+            },
+            Arc::new(FakeClock::parse("2026-11-10T20:00:00Z")),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(hubd::serve_https(hub.clone(), listener, async {
+            let _ = rx.await;
+        }));
+        let pairing = PairingString {
+            host: "127.0.0.1".into(),
+            port,
+            spki_sha256: hub.identity.spki_sha256,
+            secret: hub.new_admin_pairing("test").unwrap(),
+        };
+        let ctx = Ctx::new(Arc::new(MemoryStore::default()), dir.path().join("pc"));
+        let mut m = Model::new(None, "Desk PC");
+        m.pairing.set(&pairing.encode());
+        let op = m.submit_pairing();
+        run(&mut m, &ctx, op).await;
+        let id = "claude-max";
+        add_from(
+            &mut m,
+            &ctx,
+            "usage-limits/1",
+            &[("service", id), ("source", "manual")],
+        )
+        .await;
+        m.begin_edit(id, Instant::now());
+        // What another computer does to the page's source, or the first request of a switch to sample
+        // data: the figures would go in a second one.
+        let s = ctx.session().unwrap();
+        let demo = hub_core::api::PageChange {
+            source: Some(hub_core::Source::Demo),
+            ..Default::default()
+        };
+
+        let form = m.edit.as_mut().unwrap().form.as_mut().unwrap();
+        let source = form
+            .template
+            .settings
+            .iter()
+            .position(|s| s.key == "source")
+            .unwrap();
+        form.pick(source, "demo");
+        let Some(Op::SaveEdit { change, .. }) = m.save_edit(Instant::now()) else {
+            panic!("saves")
+        };
+        s.client.change_page(&s.token, id, &change).await.unwrap();
+        m.finish(
+            Err(Failure::Client(hub_client::ClientError::Timeout)),
+            Instant::now(),
+        );
+        let op = m.refresh();
+        run(&mut m, &ctx, op).await;
+        assert_eq!(m.page_rows(Instant::now())[0].shown, Shown::Empty);
+        assert!(m.edit.as_ref().unwrap().not_saved());
+        let op = m.save_edit(Instant::now());
+        run(&mut m, &ctx, op).await;
+        assert!(matches!(m.page_rows(Instant::now())[0].shown, Shown::Meter(_)));
+        assert!(!m.edit.as_ref().unwrap().is_changed());
+
+        // Typed in again, and switched to sample data elsewhere just before its figures are saved.
+        m.edit
+            .as_mut()
+            .unwrap()
+            .form
+            .as_mut()
+            .unwrap()
+            .pick(source, "manual");
+        let op = m.save_edit(Instant::now());
+        run(&mut m, &ctx, op).await;
+        s.client.change_page(&s.token, id, &demo).await.unwrap();
+        for tag in ["Sample data", "Typed in"] {
+            let edit = m.edit.as_mut().unwrap();
+            let rows = edit.content.as_mut().unwrap().meter_rows_mut().unwrap();
+            rows[0].percent.set("37.5");
+            let op = m.save_edit(Instant::now());
+            run(&mut m, &ctx, op).await;
+            assert_eq!(m.page_rows(Instant::now())[0].tag, tag);
+            assert_eq!(m.edit.as_ref().unwrap().is_changed(), tag == "Sample data");
+            assert_eq!(m.notice.is_some(), tag == "Typed in", "{:?}", m.notice);
+        }
         let _ = tx.send(());
         server.await.unwrap().unwrap();
     }

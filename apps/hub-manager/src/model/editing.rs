@@ -14,9 +14,9 @@ use hub_protocol::limits::MAX_TITLE_LEN;
 use hub_protocol::{DataQuality, Timestamp};
 use hub_templates::Template;
 
-use super::{Busy, Confirm, Model, Op, Refresh, Section};
+use super::{Busy, Confirm, LastSave, Model, Op, Refresh, Section};
 use crate::field::{refill, Field, FieldId};
-use crate::forms::{ContentEdit, FormError, TemplateForm};
+use crate::forms::{ContentEdit, FormError, SentReset, TemplateForm};
 use crate::guidance::{Guidance, Next, Tone};
 
 /// How the editor's boxes read, to tell what was changed. Spaces round the words don't count.
@@ -60,6 +60,15 @@ impl Units {
             source: f(self.source, other.source),
             answers: f(self.answers, other.answers),
             content: f(self.content, other.content),
+        }
+    }
+
+    /// The units that sending these sets on the hub. A new source also decides the content, as the hub
+    /// drops what came from the old one.
+    fn sets(self) -> Units {
+        Units {
+            content: self.content || self.source,
+            ..self
         }
     }
 }
@@ -106,16 +115,19 @@ pub struct Saving {
     units: Units,
     /// The page as the hub has it once this works.
     page: PageView,
+    /// The reset times that went, so that "2 h" goes on meaning the moment it was saved as.
+    resets: Vec<SentReset>,
 }
 
 impl Saving {
-    /// The units it sets on the hub. A new source also decides the content, as the hub drops what came
-    /// from the old one.
-    fn sets(&self) -> Units {
-        Units {
-            content: self.units.content || self.units.source,
-            ..self.units
-        }
+    /// Whether the hub has only the first half of this. A change to sample data is two requests, the
+    /// source and then the figures, and a page left without its figures gets them by saving again.
+    fn half_done(&self, hub: &PageView) -> bool {
+        self.units.source
+            && self.page.source == Source::Demo
+            && hub.source == Source::Demo
+            && hub.content.is_none()
+            && usage::usage_service(hub).is_some()
     }
 
     /// The units that read differently now from when it was sent. Content that its new source took away
@@ -129,16 +141,21 @@ impl Saving {
 
 /// A page being edited.
 ///
+/// What Save would do now is worked out in one place, [`EditPage::would_save`]: what it sends, the
+/// units that sets on the hub, and whether that deletes typed-in content. The buttons, the remarks by
+/// them, the question on leaving the page and the save itself all go by that answer.
+///
 /// Three things are kept about the hub, each the only record of what it says. `base` is the page as
 /// the hub last had it. `shown` is how the boxes read when they were filled from that, as what is
 /// typed can't always be compared with what is stored (a reset time reads as "2 h" and then "1 h
 /// 59 min"). `failed` is every save since then whose outcome isn't known: a lost answer looks just
 /// like a lost request, so the hub may have what any of them sent, or none of it.
 ///
-/// A unit is changed when its boxes differ from `shown`, or when a failed save sent it: it is then
-/// **unsettled**, as there is nothing sure to compare it with. Saving sends every changed unit, and an
-/// unsettled one whatever it says, even what `base` has: sending the hub what it already has does no
-/// harm, and leaving it out could leave the failed save's words there.
+/// A unit is touched when its boxes differ from `shown`, or when a failed save sent it: it is then
+/// **unsettled**, as there is nothing sure to compare it with. Saving sends every touched unit that
+/// says something other than `base` does, and an unsettled one whatever it says: sending the hub what
+/// it already has does no harm, and leaving it out could leave the failed save's words there. What
+/// differs only in how it is written ("+42" over "42") isn't sent, and isn't a change.
 ///
 /// The next refresh settles everything, unit by unit. With One as the base, Four sent by a save that
 /// failed, and *typed* what is in the box now:
@@ -160,13 +177,21 @@ impl Saving {
 /// - **A source** takes the content with it: the hub drops what came from the old source. So once a
 ///   source is unsettled the content may be gone, and it is sent too if it is to be typed in; and the
 ///   hub having no content after a source sent from here is no other computer's doing.
+/// - **Sample data** is the source and then its figures, so on a page that takes those the source has
+///   only got there once the hub has some. Until then it stays unsettled, and saving sends both again.
+/// - **Typed-in content** whose boxes a source chosen since has hidden is kept, and counts as held,
+///   until a save sends that source: that deletes it, here and on the hub, and is said beforehand.
 /// - **A template's answers** decide the source and often the title, so one change to them can send
 ///   three units. All three are unsettled if it fails, and saving the old answers again sends the old
 ///   title and source with them. Neither has a box of its own then, so once settled they follow the hub.
 ///
 /// A good save is the first row of the table without the wait: `base` becomes the page it made, and
-/// only what was typed since is a change. A unit that isn't changed follows the hub, and one that is
-/// changed and moves on the hub, to something no save from here sent, was changed elsewhere.
+/// only what was typed since is a change. Content saved without its source is the exception: another
+/// computer may just have switched the page to sample data, and the hub then takes the words as that.
+/// So if the first refresh after it has another source, the words are kept, as a change.
+///
+/// A unit that isn't touched follows the hub, and one that saving sets and that moved on the hub, to
+/// something no save from here sent, was changed elsewhere.
 #[derive(Clone, Debug)]
 pub struct EditPage {
     base: PageView,
@@ -176,6 +201,12 @@ pub struct EditPage {
     elsewhere: Units,
     /// The last save failed, and there are still changes to save.
     not_saved: bool,
+    /// Content went to the hub without a source, and no refresh has shown the page since.
+    unseen: bool,
+    /// What was typed since the save under way was sent is to go once that is done.
+    let_go: bool,
+    /// The hub's clock when this last heard from it.
+    clock: Option<Timestamp>,
     pub id: String,
     /// The settings form of the template the page was made from, when the app has that.
     pub form: Option<TemplateForm>,
@@ -213,6 +244,9 @@ impl EditPage {
             failed: Vec::new(),
             elsewhere: Units::default(),
             not_saved: false,
+            unseen: false,
+            let_go: false,
+            clock: hub_now,
             content: ContentEdit::for_page(p, hub_now),
             error: None,
             id: p.id.clone(),
@@ -278,8 +312,8 @@ impl EditPage {
         differs.or(self.unsettled())
     }
 
-    /// The units that saving is for.
-    fn changed(&self) -> Units {
+    /// The units that saving is for, before it is known whether they say anything new.
+    fn to_send(&self) -> Units {
         let touched = self.touched();
         Units {
             // Its boxes don't show, and it isn't sent, while the content comes from elsewhere.
@@ -288,39 +322,71 @@ impl EditPage {
         }
     }
 
-    /// Whether saving moves the page off typed-in content: the hub then deletes what it has of that.
-    fn drops_content(&self) -> bool {
-        let changed = self.changed();
-        (changed.source || changed.answers)
-            && self.base.source == Source::Manual
-            && self.effective_source() != Source::Manual
+    /// What Save would do now. This is the only place that says.
+    fn would_save(&self, hub_now: Option<Timestamp>) -> WouldSave {
+        let plan = self.plan(hub_now);
+        // The source that goes, if one does.
+        let (units, source) = match &plan {
+            Ok(p) => (p.units(), p.change.source),
+            // As far as can be told until what is wrong is put right.
+            Err(_) => {
+                let mut units = self.to_send();
+                let source = (units.source || units.answers)
+                    .then_some(self.effective_source())
+                    .filter(|s| units.source || *s != self.base.source);
+                units.source |= source.is_some();
+                (units, source)
+            }
+        };
+        let sets = units.sets();
+        let typed_here = self.content.as_ref().is_some_and(|c| !c.is_blank());
+        let typed_there = || {
+            let mut pages = self.failed.iter().map(|s| &s.page).chain([&self.base]);
+            pages.any(|p| typed_in(p).is_some())
+        };
+        WouldSave {
+            deletes: source.is_some_and(|s| s != Source::Manual) && (typed_here || typed_there()),
+            leaves: self.touched().content
+                && typed_here
+                && !sets.content
+                && self.effective_source() != Source::Manual,
+            sets,
+            plan,
+        }
     }
 
     /// Whether anything here differs from what the hub has, or may.
     pub fn is_changed(&self) -> bool {
-        self.changed().any()
+        self.would_save(self.clock).sets.any()
     }
 
     /// Whether closing the editor would lose something: a change, or words typed into boxes that a
     /// choice since has hidden.
     pub fn holds_changes(&self) -> bool {
-        self.touched().any()
+        let would = self.would_save(self.clock);
+        would.sets.any() || would.leaves
     }
 
     /// Whether saving would replace something another computer changed meanwhile.
     pub fn changed_elsewhere(&self) -> bool {
-        self.elsewhere.both(self.changed()).any() || (self.elsewhere.content && self.drops_content())
+        self.elsewhere.both(self.would_save(self.clock).sets).any()
     }
 
     /// Whether saving deletes content that was typed in, here or on the hub, by its new source.
     pub fn deletes_typing(&self) -> bool {
-        self.drops_content()
-            && (typed_in(&self.base).is_some() || self.content.as_ref().is_some_and(|c| !c.is_blank()))
+        self.would_save(self.clock).deletes
     }
 
     /// Whether a save failed, and what it was to send is still here.
     pub fn not_saved(&self) -> bool {
         self.not_saved && self.is_changed()
+    }
+
+    /// Whether the hub may have something from a failed save that `base` hasn't.
+    pub fn in_doubt(&self) -> bool {
+        self.failed
+            .iter()
+            .any(|s| page_differs(&s.page, &self.base).any())
     }
 
     /// Where the content will come from once saved: the template's answers decide, when it has a form.
@@ -357,44 +423,106 @@ impl EditPage {
     }
 
     /// Takes the page as the hub has it now. What wasn't changed here follows it, and what was stays,
-    /// to be compared with it from now on.
-    fn follow(&mut self, hub: &PageView, hub_now: Option<Timestamp>) {
+    /// to be compared with it from now on. True if text that was just saved isn't what the page shows,
+    /// as another computer had switched its source: it is still here, to save again.
+    fn follow(&mut self, hub: &PageView, hub_now: Option<Timestamp>) -> bool {
         let mine = self.state();
+        let would = self.would_save(hub_now);
+        let displaced = std::mem::take(&mut self.unseen)
+            && hub.source != Source::Manual
+            // Nor is it from here, by a save whose answer was lost.
+            && !self.failed.iter().any(|s| s.page.source == hub.source)
+            && self.effective_source() == Source::Manual
+            && self.content.as_ref().is_some_and(|c| !c.is_blank());
         let mut landed = Units::default();
+        let mut resets = Vec::new();
+        let mut half = None;
+        let moved = page_differs(&self.base, hub);
         // What the hub has that no save from here sent.
-        let mut theirs = page_differs(&self.base, hub);
+        let mut theirs = moved;
         for s in &self.failed {
             let same = ALL.but_not(page_differs(&s.page, hub));
-            let got = same.both(s.sets());
+            let mut got = same.both(s.units.sets());
+            if s.half_done(hub) {
+                got.source = false;
+                half = Some(Saving {
+                    units: Units {
+                        source: true,
+                        ..Units::default()
+                    },
+                    page: hub.clone(),
+                    ..s.clone()
+                });
+            }
+            if got.content {
+                resets.extend(s.resets.iter().cloned());
+            }
             landed = landed.or(got.but_not(s.typed_since(&mine)));
             theirs = theirs.but_not(same);
             // Whatever another computer had done to these, that save replaced.
             self.elsewhere = self.elsewhere.but_not(got);
         }
-        let kept = self.touched().but_not(landed);
+        // What says the same as the hub did, written another way, is no reason to miss its news.
+        let mut held = would.sets;
+        held.content |= would.leaves;
+        let mut kept = self.touched().both(held.or(ALL.but_not(moved))).but_not(landed);
+        kept.content |= displaced;
         self.rebase(hub, kept, hub_now);
-        if theirs.content && self.drops_content() {
+        self.failed.extend(half);
+        if let Some(content) = self.content.as_mut().filter(|_| kept.content) {
+            content.keep_resets(&resets);
+        }
+        let (touched, would) = (self.touched(), self.would_save(hub_now));
+        if theirs.content && would.sets.source {
             // What the new source here would delete isn't what it was when that was chosen.
             theirs.source |= self.form.is_none();
             theirs.answers |= self.form.is_some();
+            theirs.content = touched.content;
         }
-        self.elsewhere = self.elsewhere.or(theirs).both(self.touched());
-        self.not_saved &= self.is_changed();
+        // The answers may come to decide the title and the source, whatever they say just now.
+        let answers = touched.answers && self.form.is_some();
+        let mut at_stake = touched.or(would.sets);
+        at_stake.title |= answers;
+        at_stake.source |= answers;
+        self.elsewhere = self.elsewhere.or(theirs).both(at_stake);
+        self.not_saved &= would.sets.any();
+        displaced
     }
 
     /// The hub has taken what was sent. Anything typed since then is a change to that.
     fn saved(&mut self, done: &Saving, hub_now: Option<Timestamp>) {
-        let (touched, sets) = (self.touched(), done.sets());
+        let sets = done.units.sets();
         let since = done.typed_since(&self.state());
-        let hidden = touched.content && !sets.content && self.effective_source() != Source::Manual;
-        let kept = Units {
-            // Words in boxes that don't show weren't sent, and are still here.
-            content: since.content || hidden,
-            ..since
+        let hidden = self.touched().content && !sets.content && self.effective_source() != Source::Manual;
+        let kept = if std::mem::take(&mut self.let_go) {
+            Units::default()
+        } else {
+            Units {
+                // Words in boxes that don't show weren't sent, and are still here.
+                content: since.content || hidden,
+                ..since
+            }
         };
         self.rebase(&done.page, kept, hub_now);
+        if let Some(content) = self.content.as_mut().filter(|_| kept.content) {
+            content.keep_resets(&done.resets);
+        }
+        self.unseen = !done.units.source && (done.units.content || self.unseen);
         self.elsewhere = self.elsewhere.but_not(sets);
         self.not_saved = false;
+    }
+
+    /// Whether leaving the page would lose something. What is being saved isn't lost: that is kept
+    /// until the hub has it.
+    fn would_lose(&self, going: Option<&Saving>, hub_now: Option<Timestamp>) -> bool {
+        match going {
+            Some(saving) => {
+                let mut after = self.clone();
+                after.saved(saving, hub_now);
+                after.holds_changes()
+            }
+            None => self.holds_changes(),
+        }
     }
 
     /// Makes this the hub's page, which settles whatever was in doubt. The units in `kept` stay as they
@@ -410,6 +538,7 @@ impl EditPage {
         // Only when there is something new: reset times read differently as time passes.
         let renew = page_differs(&self.base, hub).content || (self.touched().content && !kept.content);
         self.base = fresh.base;
+        self.clock = fresh.clock;
         self.failed.clear();
         self.shown.title = fresh.shown.title;
         self.shown.source = fresh.shown.source;
@@ -441,30 +570,32 @@ impl EditPage {
     fn save_failed(&mut self, tried: &Saving) {
         self.failed.push(tried.clone());
         self.not_saved = true;
+        self.let_go = false;
     }
 
     /// Back to what the hub last had. If a failed save got there after all, the next refresh brings
     /// that, and it is still known for this editor's own doing.
     fn discard(&mut self, hub_now: Option<Timestamp>) {
         let template = self.form.as_ref().map(|f| f.template.clone());
-        let mut failed = std::mem::take(&mut self.failed);
+        let (mut failed, unseen) = (std::mem::take(&mut self.failed), self.unseen);
         for s in &mut failed {
             s.units = Units::default();
         }
         *self = Self::open(&self.base, template, hub_now);
-        self.failed = failed;
+        (self.failed, self.unseen) = (failed, unseen);
     }
 
-    /// Works out what saving sends, or what is wrong with it: the changed units and nothing else, so
-    /// that a page renamed on another computer keeps its new name when only its text is changed here.
-    /// An unsettled unit goes even where it is the same as `base`.
+    /// Works out what saving sends, or what is wrong with it, for [`EditPage::would_save`]: the changed
+    /// units and nothing else, so that a page renamed on another computer keeps its new name when only
+    /// its text is changed here. An unsettled unit goes even where it is the same as `base`.
     fn plan(&self, hub_now: Option<Timestamp>) -> Result<Plan, FormError> {
-        let (page, changed, unsettled) = (&self.base, self.changed(), self.unsettled());
+        let (page, changed, unsettled) = (&self.base, self.to_send(), self.unsettled());
         let mut change = PageChange::default();
         if changed.title {
             let typed = self.title.trimmed();
             let title = clean_title(typed).filter(|_| typed.chars().count() <= MAX_TITLE_LEN);
-            change.title = Some(title.ok_or_else(bad_title)?);
+            let title = title.ok_or_else(bad_title)?;
+            change.title = Some(title).filter(|t| unsettled.title || *t != page.title);
         }
         let mut source = page.source;
         match self.form.as_ref().filter(|_| changed.answers) {
@@ -532,6 +663,18 @@ impl EditPage {
     }
 }
 
+/// What Save would do now: see [`EditPage::would_save`].
+struct WouldSave {
+    /// What it sends, or what is wrong with what was entered.
+    plan: Result<Plan, FormError>,
+    /// The units it sets on the hub.
+    sets: Units,
+    /// It deletes content that was typed in, here or on the hub, by its new source.
+    deletes: bool,
+    /// Words are left here that it neither sends nor deletes, as their boxes are hidden.
+    leaves: bool,
+}
+
 /// What saving an edit sends.
 struct Plan {
     change: PageChange,
@@ -539,10 +682,6 @@ struct Plan {
 }
 
 impl Plan {
-    fn is_empty(&self) -> bool {
-        !self.units().any()
-    }
-
     fn units(&self) -> Units {
         Units {
             title: self.change.title.is_some(),
@@ -622,6 +761,15 @@ pub struct EditNotice {
     pub words: Guidance,
 }
 
+/// Where changes that aren't on the hub are.
+fn kept_words(aside: bool) -> &'static str {
+    if aside {
+        "Your changes are kept: select the page to see them."
+    } else {
+        "Your changes are still in the editor."
+    }
+}
+
 impl Model {
     fn being_saved(&self, id: &str) -> Option<&Saving> {
         match &self.busy {
@@ -645,12 +793,12 @@ impl Model {
             .find(|e| e.id == id)
     }
 
-    /// Whether a page holds changes that a save failed to send.
+    /// Whether a page holds changes that a save failed to send, or that aren't in view and aren't
+    /// being saved.
     pub(super) fn has_unsaved(&self, id: &str) -> bool {
-        self.edit
-            .iter()
-            .chain(&self.unsaved)
-            .any(|e| e.id == id && e.not_saved())
+        let aside = || self.unsaved.iter().find(|e| e.id == id);
+        self.edit.iter().any(|e| e.id == id && e.not_saved())
+            || aside().is_some_and(|e| e.not_saved() || (e.holds_changes() && self.being_saved(id).is_none()))
     }
 
     pub(super) fn drop_edit_notice(&mut self, id: &str) {
@@ -708,20 +856,42 @@ impl Model {
         if e.id == id {
             return;
         }
-        // What is being saved isn't lost: `begin_edit` keeps it until the hub has it.
-        let sent = self.being_saved(&e.id).is_some_and(|s| s.sent == e.state());
-        if e.holds_changes() && !sent {
+        if e.would_lose(self.being_saved(&e.id), self.hub_now(now)) {
             self.confirm = Some(Confirm::DiscardEdit {
                 title: e.base.title.clone(),
                 then: id.to_string(),
+                last_save: self.last_save(e),
             });
             return;
         }
         self.begin_edit(id, now);
     }
 
+    fn last_save(&self, e: &EditPage) -> LastSave {
+        if self.being_saved(&e.id).is_some() {
+            LastSave::Going
+        } else if e.in_doubt() {
+            LastSave::Unsure
+        } else {
+            LastSave::Known
+        }
+    }
+
+    /// Keeps the question on leaving a page true when a save ends, or the hub answers, while it is open.
+    fn reword_leaving(&mut self) {
+        let Some(now) = self.edit.as_ref().map(|e| self.last_save(e)) else {
+            return;
+        };
+        if let Some(Confirm::DiscardEdit { last_save, .. }) = &mut self.confirm {
+            *last_save = now;
+        }
+    }
+
     /// The answer to that question: `then` is opened when Pages is next drawn.
     pub(super) fn discard_and_select(&mut self, then: String) {
+        if let Some(e) = self.edit.as_mut() {
+            e.let_go = true;
+        }
         self.leave_editor();
         self.selected = Some((then, 0));
     }
@@ -745,7 +915,9 @@ impl Model {
         self.leave_editor();
         self.selected = Some((id.to_string(), at));
         if let Some(kept) = self.unsaved.iter().position(|e| e.id == id) {
-            self.edit = Some(self.unsaved.remove(kept));
+            let mut e = self.unsaved.remove(kept);
+            e.let_go = false;
+            self.edit = Some(e);
             return;
         }
         let p = &self.pages()[at];
@@ -764,18 +936,23 @@ impl Model {
         }
         let hub_now = self.hub_now(now);
         let e = self.edit.as_mut()?;
-        let plan = match e.plan(hub_now) {
+        let would = e.would_save(hub_now);
+        let plan = match would.plan {
             Ok(p) => p,
             Err(wrong) => {
                 e.error = Some(wrong);
                 return None;
             }
         };
-        if plan.is_empty() {
-            // Such as "42.0" typed over "42".
-            e.discard(hub_now);
+        if !would.sets.any() {
+            // Enter was pressed. What is here stays as it is.
+            e.error = None;
             return None;
         }
+        let resets = match (&mut e.content, &plan.content) {
+            (Some(editor), Some(sent)) => editor.sent_resets(sent),
+            _ => Vec::new(),
+        };
         let page = plan.applied(&e.base, hub_now);
         let saving = Saving {
             id: e.id.clone(),
@@ -783,6 +960,7 @@ impl Model {
             sent: e.state(),
             units: plan.units(),
             page,
+            resets,
         };
         let id = saving.id.clone();
         let done = format!("Saved {}. {}", saving.page.title, self.next_poll_text());
@@ -808,9 +986,12 @@ impl Model {
         if let Some(e) = self.editor(&done.id) {
             e.saved(done, hub_now);
         }
-        // One kept aside has done its work.
-        self.unsaved.retain(|e| e.id != done.id);
+        // One kept aside has done its work, unless it holds more than was sent, or what it sent may yet
+        // turn out not to be shown.
+        self.unsaved
+            .retain(|e| e.id != done.id || e.unseen || e.holds_changes());
         self.drop_edit_notice(&done.id);
+        self.reword_leaving();
         if let Some(r) = self.last.as_mut() {
             if let Some(p) = r.pages.iter_mut().find(|p| p.id == done.id) {
                 *p = done.page.clone();
@@ -824,17 +1005,14 @@ impl Model {
         if let Some(e) = self.editor(&tried.id) {
             e.save_failed(tried);
         }
+        self.reword_leaving();
         let aside = self.unsaved.iter().any(|e| e.id == tried.id);
         let reason = if why.next == Next::PairAgain {
             "The hub didn't accept this computer.".to_string()
         } else {
             format!("{}. {}", why.title, why.detail)
         };
-        let kept = if aside {
-            "Your changes are kept: select the page to see them."
-        } else {
-            "Your changes are still in the editor."
-        };
+        let kept = kept_words(aside);
         self.add_edit_notice(
             &tried.id,
             Guidance {
@@ -902,17 +1080,33 @@ impl Model {
                 continue;
             };
             let failed = e.not_saved;
-            e.follow(page, hub_now);
+            let displaced = e.follow(page, hub_now);
             if failed && !e.not_saved {
                 // The hub has it after all.
                 self.drop_edit_notice(&e.id);
             }
-            if i == 0 && was_showing {
+            let in_view = i == 0 && was_showing;
+            if displaced {
+                self.add_edit_notice(
+                    &e.id,
+                    Guidance {
+                        tone: Tone::Problem,
+                        title: format!("{} was changed on another computer", e.base.title),
+                        detail: format!(
+                            "Its content comes from somewhere else now, so what you typed may not be shown. {}",
+                            kept_words(!in_view)
+                        ),
+                        next: Next::None,
+                    },
+                );
+            }
+            if in_view {
                 self.edit = Some(e);
             } else if e.holds_changes() {
                 self.unsaved.push(e);
             }
         }
+        self.reword_leaving();
     }
 
     /// The hub is back. The editor says by its Save button that its changes aren't saved, so that needs
@@ -1141,10 +1335,17 @@ mod tests {
         let mut c = content(&mut m);
         c.big_number_mut().unwrap().0.set("+42");
         m.edit.as_mut().unwrap().content = Some(c);
-        assert!(m.edit.as_ref().unwrap().is_changed());
+        assert!(
+            !open(&m).is_changed() && !open(&m).holds_changes(),
+            "so Save is off"
+        );
         assert!(m.save_edit(now).is_none() && m.busy.is_none());
-        assert!(!m.edit.as_ref().unwrap().is_changed());
-        assert_eq!(content(&mut m).big_number_mut().unwrap().0.text, "42");
+        assert_eq!(content(&mut m).big_number_mut().unwrap().0.text, "+42");
+        // Nor is it held against a new number from another computer.
+        let mut p = m.pages()[0].clone();
+        p.content.as_mut().unwrap().data = Some(json!({ "value": 43.0, "decimals": 0 }));
+        hub_has(&mut m, vec![p], now);
+        assert_eq!(content(&mut m).big_number_mut().unwrap().0.text, "43");
     }
 
     fn two() -> Vec<PageView> {
@@ -1580,6 +1781,22 @@ mod tests {
         hub_has(&mut m, vec![note("Bins", "Four")], now);
         assert_eq!(words(&m), "Five");
         assert!(open(&m).is_changed() && !open(&m).changed_elsewhere());
+
+        // The second got there, or an older text is typed again before that is known.
+        for (typed, left) in [("Five", false), ("Four", true), ("One", true)] {
+            let (mut m, now) = save_lost("Four");
+            type_text(&mut m, "Five");
+            m.save_edit(now).unwrap();
+            lost(&mut m, now);
+            type_text(&mut m, typed);
+            assert!(open(&m).is_changed(), "{typed}");
+            hub_has(&mut m, vec![note("Bins", "Five")], now);
+            assert_eq!((words(&m).as_str(), open(&m).is_changed()), (typed, left));
+            assert!(!open(&m).changed_elsewhere());
+            if left {
+                assert_eq!(sent(m.save_edit(now)).1, Some(json!({ "text": typed })));
+            }
+        }
     }
 
     #[test]
@@ -1599,6 +1816,18 @@ mod tests {
             panic!("saves")
         };
         assert_eq!(c, PageContentInput::default());
+        // The hub keeps that as content with nothing in it.
+        let mut emptied = empty();
+        emptied.content = Some(StoredContent {
+            quality: DataQuality::Manual,
+            updated_at: None,
+            data: None,
+            note: None,
+        });
+        hub_has(&mut m, vec![emptied], now);
+        assert!(words(&m).is_empty() && !open(&m).holds_changes());
+        assert!(!open(&m).not_saved() && !open(&m).changed_elsewhere() && !open(&m).deletes_typing());
+        assert!(m.save_edit(now).is_none());
     }
 
     #[test]
@@ -1792,6 +2021,29 @@ mod tests {
         m.edit.as_mut().unwrap().source = Source::Manual;
         assert!(open(&m).is_changed() && open(&m).changed_elsewhere());
         assert_eq!(sent(m.save_edit(now)).1, Some(json!({ "text": "Mine" })));
+
+        // Hidden by the source the page has: Enter, leaving, and saving something else all keep it.
+        let (mut m, now) = connected(vec![bins(Source::None), page("other", Source::Manual)]);
+        m.keep_selected(now);
+        choose(&mut m, Source::Manual);
+        type_text(&mut m, "Mine");
+        choose(&mut m, Source::None);
+        assert!(m.save_edit(now).is_none());
+        assert_eq!(words(&m), "Mine", "Enter");
+        m.select_page("other", now);
+        assert!(m.confirm.is_some(), "leaving asks");
+        m.confirm_no();
+        m.edit.as_mut().unwrap().title.set("Rubbish");
+        assert!(!open(&m).deletes_typing());
+        m.save_edit(now).unwrap();
+        m.finish(Ok(Outcome::Refreshed(None)), now);
+        assert_eq!(words(&m), "Mine", "saving the title");
+        // Saving another source takes it, and says so first.
+        choose(&mut m, Source::Helper);
+        assert!(open(&m).deletes_typing());
+        m.save_edit(now).unwrap();
+        m.finish(Ok(Outcome::Refreshed(None)), now);
+        assert!(words(&m).is_empty() && !open(&m).holds_changes());
     }
 
     #[test]
@@ -1822,6 +2074,7 @@ mod tests {
         m.finish(Ok(Outcome::Refreshed(None)), now);
         assert_eq!((words(&m).as_str(), open(&m).is_changed()), ("Mine", false));
         m.edit.as_mut().unwrap().source = Source::None;
+        assert!(open(&m).deletes_typing());
         m.save_edit(now).unwrap();
         m.finish(Ok(Outcome::Refreshed(None)), now);
         assert!(words(&m).is_empty() && !open(&m).holds_changes());
@@ -1836,6 +2089,442 @@ mod tests {
         let (change, content) = sent_whole(m.save_edit(now));
         assert_eq!(change.source, Some(Source::Manual));
         assert_eq!(content, Some(json!({ "text": "One" })));
+    }
+
+    // ---- what Save would do ----------------------------------------------------------------------
+
+    fn bins(source: Source) -> PageView {
+        let mut p = page("bins", source);
+        p.title = "Bins".into();
+        p.feed = Some("bins".into());
+        p
+    }
+
+    fn choose(m: &mut Model, source: Source) {
+        m.edit.as_mut().unwrap().source = source;
+    }
+
+    #[test]
+    fn a_half_finished_switch_to_sample_data_is_finished_by_saving_again() {
+        let samples = |p: PageView| {
+            let figures = json!({ "items": [{ "id": "five-hour", "label": "5 hours", "percent": 17.0 }] });
+            with_content(p, DataQuality::Demo, "2026-11-10T19:00:00Z", figures)
+        };
+        for form in [true, false] {
+            let hub = |source: &str| {
+                let mut p = claude(source, "Claude");
+                if !form {
+                    (p.template, p.settings) = (None, None);
+                }
+                p
+            };
+            let (mut m, now) = connected(vec![hub("none")]);
+            m.keep_selected(now);
+            if form {
+                answer_source(&mut m, "demo");
+            } else {
+                choose(&mut m, Source::Demo);
+            }
+            m.save_edit(now).unwrap();
+            lost(&mut m, now);
+            // The source got there, and the sample figures that go after it didn't.
+            for _ in 0..2 {
+                hub_has(&mut m, vec![hub("demo")], now);
+                assert!(open(&m).is_changed() && open(&m).not_saved(), "form: {form}");
+                assert!(!open(&m).changed_elsewhere() && !open(&m).deletes_typing());
+                let (change, _) = sent_whole(m.save_edit(now));
+                assert_eq!(change.source, Some(Source::Demo), "which sends them again");
+                lost(&mut m, now);
+            }
+            hub_has(&mut m, vec![samples(hub("demo"))], now);
+            assert!(!open(&m).is_changed() && !open(&m).not_saved());
+        }
+        // A page that has no sample figures to wait for.
+        let (mut m, now) = connected(vec![bins(Source::None)]);
+        m.keep_selected(now);
+        choose(&mut m, Source::Demo);
+        m.save_edit(now).unwrap();
+        lost(&mut m, now);
+        hub_has(&mut m, vec![bins(Source::Demo)], now);
+        assert!(!open(&m).is_changed());
+    }
+
+    #[test]
+    fn saving_says_it_deletes_typing_whatever_the_hub_last_had() {
+        // Typed here only, and then another source is chosen.
+        for (other, warns) in [(Source::Helper, true), (Source::None, false)] {
+            let (mut m, now) = connected(vec![bins(Source::None)]);
+            m.keep_selected(now);
+            choose(&mut m, Source::Manual);
+            type_text(&mut m, "Mine");
+            choose(&mut m, other);
+            assert_eq!(open(&m).deletes_typing(), warns, "{other:?}");
+            assert_eq!(open(&m).is_changed(), warns, "nothing yet is what it was");
+            assert_eq!(words(&m), "Mine");
+        }
+        // Something else being wrong doesn't hide it.
+        let (mut m, now) = connected(vec![note("Bins", "One")]);
+        m.section = Section::Pages;
+        m.keep_selected(now);
+        m.edit.as_mut().unwrap().title.set("");
+        assert!(open(&m).is_changed() && !open(&m).deletes_typing());
+        choose(&mut m, Source::None);
+        assert!(open(&m).is_changed() && open(&m).deletes_typing());
+        assert!(m.save_edit(now).is_none() && open(&m).error.is_some());
+        // A save whose answer was lost may have put it on the hub.
+        let (mut m, now) = connected(vec![bins(Source::None)]);
+        m.keep_selected(now);
+        choose(&mut m, Source::Manual);
+        type_text(&mut m, "Four");
+        m.save_edit(now).unwrap();
+        lost(&mut m, now);
+        type_text(&mut m, "");
+        choose(&mut m, Source::None);
+        assert!(open(&m).is_changed() && open(&m).deletes_typing());
+        assert_eq!(sent_whole(m.save_edit(now)).0.source, Some(Source::None));
+    }
+
+    #[test]
+    fn enter_with_nothing_to_save_does_nothing() {
+        let (mut m, now) = connected(vec![bins(Source::None)]);
+        m.keep_selected(now);
+        choose(&mut m, Source::Manual);
+        type_text(&mut m, "Mine");
+        choose(&mut m, Source::None);
+        assert!(!open(&m).is_changed());
+        assert!(m.save_edit(now).is_none() && m.busy.is_none());
+        assert_eq!(words(&m), "Mine", "still there for when typed in is chosen");
+        assert!(open(&m).holds_changes());
+    }
+
+    #[test]
+    fn leaving_a_page_being_saved_asks_about_what_wasnt_sent() {
+        let hub = |title: &str| {
+            let mut p = bins(Source::None);
+            p.title = title.into();
+            vec![p, page("other", Source::Manual)]
+        };
+        let begin = || {
+            let (mut m, now) = connected(hub("Bins"));
+            m.keep_selected(now);
+            choose(&mut m, Source::Manual);
+            type_text(&mut m, "Mine");
+            choose(&mut m, Source::None);
+            m.edit.as_mut().unwrap().title.set("Rubbish");
+            assert_eq!(sent(m.save_edit(now)), (Some("Rubbish".into()), None));
+            (m, now)
+        };
+        let (mut m, now) = begin();
+        m.select_page("other", now);
+        assert!(m.confirm.is_some(), "Mine wasn't sent");
+        // Yes: Mine goes, and what was sent still does.
+        assert!(m.confirm_yes().is_none());
+        m.keep_selected(now);
+        hub_has(&mut m, hub("Rubbish"), now);
+        m.select_page("bins", now);
+        assert_eq!(
+            (words(&m).as_str(), open(&m).title.text.as_str()),
+            ("", "Rubbish")
+        );
+
+        // Kept aside without asking, it is still kept once the save is done.
+        let (mut m, now) = begin();
+        m.begin_edit("other", now);
+        hub_has(&mut m, hub("Rubbish"), now);
+        assert_eq!(open(&m).id, "other");
+        m.select_page("bins", now);
+        assert_eq!(
+            (words(&m).as_str(), open(&m).title.text.as_str()),
+            ("Mine", "Rubbish")
+        );
+        assert!(!open(&m).is_changed() && open(&m).holds_changes());
+    }
+
+    #[test]
+    fn text_saved_on_a_page_switched_to_sample_data_elsewhere_isnt_called_saved() {
+        let demo = || {
+            let p = bins(Source::Demo);
+            // The hub took it as the page's sample figures.
+            with_content(
+                p,
+                DataQuality::Demo,
+                "2026-11-10T19:00:00Z",
+                json!({ "text": "Four" }),
+            )
+        };
+        // The refresh comes with the answer, or later on its own.
+        for at_once in [true, false] {
+            let mut start = note("Bins", "One");
+            start.feed = Some("bins".into());
+            let (mut m, now) = connected(vec![start]);
+            m.keep_selected(now);
+            type_text(&mut m, "Four");
+            assert_eq!(sent_whole(m.save_edit(now)).0, PageChange::default());
+            if !at_once {
+                m.finish(Ok(Outcome::Refreshed(None)), now);
+                m.keep_selected(now);
+            }
+            hub_has(&mut m, vec![demo()], now);
+            if at_once {
+                assert!(m.notice.is_none(), "{:?}", m.notice);
+            }
+            assert_eq!(m.edit_notices.len(), 1);
+            let said = &m.edit_notices[0].words;
+            assert!(
+                said.title.contains("Bins was changed on another computer"),
+                "{said:?}"
+            );
+            assert!(said.detail.contains("may not be shown"), "{said:?}");
+            assert_eq!(words(&m), "Four");
+            assert!(open(&m).is_changed() && open(&m).changed_elsewhere());
+            let (change, content) = sent_whole(m.save_edit(now));
+            assert_eq!(change.source, Some(Source::Manual), "which puts it right");
+            assert_eq!(content, Some(json!({ "text": "Four" })));
+        }
+        // Nor on a page that was left meanwhile.
+        for at_once in [true, false] {
+            let mut start = note("Bins", "One");
+            start.feed = Some("bins".into());
+            let (mut m, now) = connected(vec![start, page("other", Source::Manual)]);
+            m.keep_selected(now);
+            type_text(&mut m, "Four");
+            m.save_edit(now).unwrap();
+            m.select_page("other", now);
+            assert!(m.confirm.is_none());
+            if !at_once {
+                m.finish(Ok(Outcome::Refreshed(None)), now);
+                assert!(!m.page_rows(now)[0].unsaved);
+            }
+            hub_has(&mut m, vec![demo(), page("other", Source::Manual)], now);
+            assert!(m.edit_notices[0].words.detail.contains("select the page"));
+            assert!(m.page_rows(now)[0].unsaved);
+            m.select_page("bins", now);
+            assert_eq!(words(&m), "Four");
+        }
+        // The source was changed here, by a save whose answer was lost.
+        let mut start = note("Bins", "One");
+        start.feed = Some("bins".into());
+        let (mut m, now) = connected(vec![start]);
+        m.keep_selected(now);
+        type_text(&mut m, "Four");
+        m.save_edit(now).unwrap();
+        m.finish(Ok(Outcome::Refreshed(None)), now);
+        choose(&mut m, Source::None);
+        m.save_edit(now).unwrap();
+        lost(&mut m, now);
+        choose(&mut m, Source::Manual);
+        hub_has(&mut m, vec![bins(Source::None)], now);
+        assert_eq!(m.edit_notices.len(), 1);
+        assert_eq!(m.edit_notices[0].words.title, "Bins wasn't saved");
+        assert!(open(&m).is_changed() && !open(&m).changed_elsewhere());
+        assert_eq!(words(&m), "Four");
+    }
+
+    #[test]
+    fn a_title_or_source_the_answers_would_replace_is_said() {
+        // Renamed on another computer by hand, so its settings are as they were.
+        let (mut m, now) = connected(vec![claude("demo", "Claude")]);
+        m.keep_selected(now);
+        answer_title(&mut m).set("Work Claude");
+        let mut renamed = claude("demo", "Claude");
+        renamed.title = "Home".into();
+        hub_has(&mut m, vec![renamed], now);
+        assert!(open(&m).changed_elsewhere());
+        assert_eq!(sent(m.save_edit(now)).0.as_deref(), Some("Work Claude"));
+
+        let (mut m, now) = connected(vec![claude("demo", "Claude")]);
+        m.keep_selected(now);
+        answer_source(&mut m, "none");
+        let mut switched = claude("demo", "Claude");
+        switched.source = Source::Helper;
+        hub_has(&mut m, vec![switched.clone()], now);
+        assert!(open(&m).changed_elsewhere());
+        assert_eq!(sent_whole(m.save_edit(now)).0.source, Some(Source::None));
+
+        // Not where the answers leave the title alone.
+        let (mut m, now) = connected(vec![claude("demo", "Claude")]);
+        m.keep_selected(now);
+        answer_source(&mut m, "none");
+        let mut renamed = claude("demo", "Claude");
+        renamed.title = "Home".into();
+        hub_has(&mut m, vec![renamed], now);
+        assert!(open(&m).is_changed() && !open(&m).changed_elsewhere());
+        assert_eq!(sent(m.save_edit(now)).0, None);
+    }
+
+    fn meter(resets_at: Option<&str>, note: Option<&str>) -> PageView {
+        let mut p = bins(Source::Manual);
+        p.kind = "meter".into();
+        let mut item = json!({ "id": "tank", "label": "Tank", "percent": 42.0 });
+        if let Some(at) = resets_at {
+            item["resets_at"] = json!(at);
+        }
+        let mut p = with_content(
+            p,
+            DataQuality::Manual,
+            "2026-11-10T19:00:00Z",
+            json!({ "items": [item] }),
+        );
+        p.content.as_mut().unwrap().note = note.map(Into::into);
+        p
+    }
+
+    #[test]
+    fn a_reset_time_that_was_saved_keeps_its_moment() {
+        for answer_lost in [false, true] {
+            let (mut m, now) = connected(vec![meter(None, None)]);
+            m.keep_selected(now);
+            fn content(m: &mut Model) -> &mut ContentEdit {
+                m.edit.as_mut().unwrap().content.as_mut().unwrap()
+            }
+            content(&mut m).meter_rows_mut().unwrap()[0].resets_in.set("2 h");
+            let at = |op| sent(op).1.unwrap()["items"][0]["resets_at"].clone();
+            let saved = at(m.save_edit(now));
+            assert!(saved.is_string());
+            // Another box is typed in before the answer.
+            content(&mut m).note.set("Topped up");
+            if answer_lost {
+                lost(&mut m, now);
+            }
+            hub_has(&mut m, vec![meter(saved.as_str(), None)], now);
+            let later = now + std::time::Duration::from_secs(20 * 60);
+            assert_eq!(at(m.save_edit(later)), saved, "lost: {answer_lost}");
+            // Typed again, it is from now.
+            lost(&mut m, later);
+            content(&mut m).meter_rows_mut().unwrap()[0].resets_in.set("3 h");
+            assert_ne!(at(m.save_edit(later)), saved);
+        }
+    }
+
+    #[test]
+    fn an_empty_row_added_during_a_save_stays() {
+        let hub = |items: serde_json::Value| {
+            let mut p = bins(Source::Manual);
+            p.kind = "list".into();
+            with_content(
+                p,
+                DataQuality::Manual,
+                "2026-11-10T19:00:00Z",
+                json!({ "items": items }),
+            )
+        };
+        let (mut m, now) = connected(vec![hub(json!([{ "text": "Bins" }]))]);
+        m.keep_selected(now);
+        let list = |m: &mut Model| -> Vec<String> {
+            let c = m.edit.as_mut().unwrap().content.as_mut().unwrap();
+            c.list_rows_mut()
+                .unwrap()
+                .iter()
+                .map(|r| r.text.text.clone())
+                .collect()
+        };
+        let content = |m: &mut Model| m.edit.as_mut().unwrap().content.clone().unwrap();
+        let mut c = content(&mut m);
+        c.list_rows_mut().unwrap()[0].text.set("Rubbish");
+        m.edit.as_mut().unwrap().content = Some(c);
+        m.save_edit(now).unwrap();
+        let mut c = content(&mut m);
+        c.add_row();
+        m.edit.as_mut().unwrap().content = Some(c);
+        hub_has(&mut m, vec![hub(json!([{ "text": "Rubbish" }]))], now);
+        assert_eq!(list(&mut m), ["Rubbish", ""]);
+        assert!(!open(&m).is_changed());
+        // Nor does another computer's new line take it.
+        hub_has(
+            &mut m,
+            vec![hub(json!([{ "text": "Rubbish" }, { "text": "Paper" }]))],
+            now,
+        );
+        assert_eq!(list(&mut m), ["Rubbish", "Paper", ""]);
+    }
+
+    #[test]
+    fn discarding_after_a_lost_answer_is_honest_about_the_hub() {
+        let (mut m, now) = save_lost("Four");
+        m.discard_edit(now);
+        assert_eq!(words(&m), "One");
+        assert!(!open(&m).is_changed() && !open(&m).not_saved());
+        assert!(open(&m).in_doubt(), "which is said until the hub answers");
+        hub_has(&mut m, vec![note("Bins", "Four")], now);
+        assert_eq!(words(&m), "Four", "it had landed");
+        assert!(!open(&m).in_doubt());
+        assert!(!open(&m).is_changed() && !open(&m).changed_elsewhere());
+
+        // The question says so too.
+        let asked = |m: &Model| m.confirm.as_ref().unwrap().question().1;
+        let stays = "stays as it is on the hub";
+        let (mut m, now) = connected(two());
+        m.keep_selected(now);
+        type_text(&mut m, "Four");
+        m.select_page("other", now);
+        assert!(asked(&m).contains(stays));
+        m.confirm_no();
+        m.save_edit(now).unwrap();
+        type_text(&mut m, "Five");
+        m.select_page("other", now);
+        assert!(!asked(&m).contains(stays), "Four is on its way");
+        m.confirm_no();
+        lost(&mut m, now);
+        m.select_page("other", now);
+        assert!(!asked(&m).contains(stays), "Four may be there");
+        // It keeps up while it is open.
+        hub_has(&mut m, two(), now);
+        assert!(asked(&m).contains(stays), "Four isn't");
+    }
+
+    #[test]
+    fn an_edit_kept_aside_follows_the_hub_too() {
+        let begin = || {
+            let (mut m, now) = connected(two());
+            m.keep_selected(now);
+            type_text(&mut m, "Four");
+            m.save_edit(now).unwrap();
+            m.select_page("other", now);
+            lost(&mut m, now);
+            (m, now)
+        };
+        let (mut m, now) = begin();
+        hub_has(
+            &mut m,
+            vec![note("Bins", "Two"), page("other", Source::Manual)],
+            now,
+        );
+        assert!(m.page_rows(now)[0].unsaved);
+        m.select_page("bins", now);
+        assert_eq!(words(&m), "Four");
+        assert!(open(&m).not_saved() && open(&m).changed_elsewhere());
+
+        let (mut m, now) = begin();
+        hub_has(&mut m, vec![page("other", Source::Manual)], now);
+        assert_eq!(m.edit_notices.len(), 1);
+        assert_eq!(m.edit_notices[0].words.title, "Bins is no longer on the hub");
+        // Nor do its words come back with a page that is made later.
+        hub_has(&mut m, two(), now);
+        m.select_page("bins", now);
+        assert_eq!(words(&m), "One");
+    }
+
+    #[test]
+    fn a_refresh_that_fails_settles_nothing() {
+        let (mut m, now) = save_lost("Four");
+        type_text(&mut m, "One");
+        m.refresh().unwrap();
+        lost(&mut m, now);
+        assert!(open(&m).is_changed() && open(&m).not_saved());
+        assert_eq!(sent(m.save_edit(now)).1, Some(json!({ "text": "One" })));
+    }
+
+    #[test]
+    fn a_title_that_failed_and_was_then_changed_elsewhere_is_kept_and_said() {
+        let (mut m, now) = connected(vec![note("Bins", "One")]);
+        m.keep_selected(now);
+        m.edit.as_mut().unwrap().title.set("Rubbish");
+        m.save_edit(now).unwrap();
+        lost(&mut m, now);
+        hub_has(&mut m, vec![note("Garbage", "One")], now);
+        assert_eq!(open(&m).title.text, "Rubbish");
+        assert!(open(&m).not_saved() && open(&m).changed_elsewhere());
+        assert_eq!(sent(m.save_edit(now)), (Some("Rubbish".into()), None));
     }
 
     // ---- another page, another hub ---------------------------------------------------------------

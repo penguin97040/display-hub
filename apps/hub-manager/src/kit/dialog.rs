@@ -50,6 +50,7 @@ pub struct Dialog<V: View> {
     width: Width,
     steps: Vec<SharedString>,
     step: usize,
+    over: bool,
     start_on: Option<SharedString>,
     working: Option<SharedString>,
     above_buttons: Option<Draw<V, Option<AnyElement>>>,
@@ -67,6 +68,7 @@ impl<V: View> Dialog<V> {
             width: Width::Normal,
             steps: Vec::new(),
             step: 0,
+            over: false,
             start_on: None,
             working: None,
             above_buttons: None,
@@ -87,6 +89,13 @@ impl<V: View> Dialog<V> {
     pub fn steps(mut self, names: &[&str], now: usize) -> Self {
         self.steps = names.iter().map(|n| n.to_string().into()).collect();
         self.step = now;
+        self
+    }
+
+    /// This is a question about the dialog that is open, if one is. Focus goes back to the control that
+    /// had it there once this closes and that dialog is drawn again.
+    pub fn over(mut self) -> Self {
+        self.over = true;
         self
     }
 
@@ -251,16 +260,48 @@ fn step_names(names: Vec<SharedString>, now: usize) -> Div {
 /// The open dialog, as the kit remembers it between frames.
 pub(super) struct Open<V: View> {
     id: SharedString,
+    over: bool,
+    under: Option<Under>,
     pub(super) panel: FocusHandle,
     pub(super) on_close: Option<Action<V>>,
     /// What had focus before.
     back: Option<FocusHandle>,
 }
 
+/// The dialog that a question was asked over, and the control that had focus there.
+#[derive(Clone, Debug, PartialEq)]
+struct Under {
+    dialog: SharedString,
+    control: Option<SharedString>,
+}
+
+/// What to remember as under a dialog that takes the place of `old`, and the control to give focus back
+/// to if it is one that a question was asked over. One question can follow another: what is under the
+/// first is under the second.
+fn replacing(
+    old: (SharedString, bool, Option<Under>),
+    focused: Option<SharedString>,
+    new: &SharedString,
+    over: bool,
+) -> (Option<Under>, Option<SharedString>) {
+    match (over, old) {
+        (true, (_, true, under)) => (under, None),
+        (true, (dialog, false, _)) => (
+            Some(Under {
+                dialog,
+                control: focused,
+            }),
+            None,
+        ),
+        (false, (_, _, under)) => (None, under.filter(|u| u.dialog == *new).and_then(|u| u.control)),
+    }
+}
+
 /// What this frame's dialog means for focus, to act on once everything is drawn.
 pub(super) enum Moved {
     No,
-    Opened(Option<SharedString>),
+    /// The controls to give focus to: the first that can have it.
+    Opened([Option<SharedString>; 2]),
     Closed(Option<FocusHandle>),
 }
 
@@ -282,18 +323,29 @@ pub(super) fn sync<V: View>(
         (Some(new), _) => {
             // A menu would be drawn over the dialog.
             let menu_back = kit.menu.take().map(|m| m.back);
+            let focused = kit
+                .focus
+                .iter()
+                .find(|(_, (h, _))| h.is_focused(window))
+                .map(|(id, _)| id.clone());
+            let (mut under, mut again) = (None, None);
             let back = match (kit.dialog.take(), menu_back) {
-                (Some(old), _) => old.back,
+                (Some(old), _) => {
+                    (under, again) = replacing((old.id, old.over, old.under), focused, &new.id, new.over);
+                    old.back
+                }
                 (None, Some(back)) => back,
                 (None, None) => window.focused(cx),
             };
             kit.dialog = Some(Open {
                 id: new.id.clone(),
+                over: new.over,
+                under,
                 panel: cx.focus_handle(),
                 on_close: new.on_close.clone(),
                 back,
             });
-            Moved::Opened(new.start_on.clone())
+            Moved::Opened([again, new.start_on.clone()])
         }
     }
 }
@@ -308,8 +360,10 @@ pub(super) fn settle<V: View>(view: &mut V, moved: Moved, window: &mut Window, c
     }
     let to = match moved {
         Moved::No => return,
-        Moved::Opened(start_on) => start_on
-            .and_then(|id| usable(&kit.focus, |i, _| *i == id))
+        Moved::Opened(on) => on
+            .into_iter()
+            .flatten()
+            .find_map(|id| usable(&kit.focus, |i, _| *i == id))
             .or_else(|| kit.dialog.as_ref().map(|d| d.panel.clone())),
         Moved::Closed(back) => back
             .and_then(|b| usable(&kit.focus, |_, h| *h == b))
@@ -322,5 +376,53 @@ pub(super) fn settle<V: View>(view: &mut V, moved: Moved, window: &mut Window, c
             window.focus(&to, cx);
             cx.notify();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_over_a_dialog_gives_focus_back_to_the_control_that_had_it() {
+        let id = |s: &'static str| SharedString::from(s);
+        let send = Some(id("send"));
+        let under = |control| {
+            Some(Under {
+                dialog: id("enrol"),
+                control,
+            })
+        };
+        // A question over the dialog, then another in its place, then the dialog again.
+        let first = replacing((id("enrol"), false, None), send.clone(), &id("confirm"), true);
+        assert_eq!(first, (under(send.clone()), None));
+        let second = replacing(
+            (id("confirm"), true, first.0),
+            Some(id("cancel")),
+            &id("confirm-again"),
+            true,
+        );
+        assert_eq!(second, (under(send.clone()), None));
+        let after = |new| {
+            replacing(
+                (id("confirm-again"), true, second.0.clone()),
+                None,
+                &id(new),
+                false,
+            )
+        };
+        assert_eq!(after("enrol"), (None, send));
+        // A different dialog starts where it says it does.
+        assert_eq!(after("install"), (None, None));
+        // So does the next step of one, and a question that had no dialog under it leaves nothing.
+        let step = replacing(
+            (id("helper"), false, None),
+            Some(id("make")),
+            &id("string"),
+            false,
+        );
+        assert_eq!(step, (None, None));
+        let alone = replacing((id("confirm"), true, None), None, &id("confirm-again"), true);
+        assert_eq!(alone, (None, None));
     }
 }

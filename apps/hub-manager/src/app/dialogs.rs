@@ -884,6 +884,8 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         _ => "confirm",
     };
     let update = matches!(confirm, Confirm::Update { .. } | Confirm::UpdateAgain { .. });
+    // The one answer that asks nothing of the hub, so it needn't wait for a save under way.
+    let local = matches!(confirm, Confirm::DiscardEdit { .. });
     // An update's question, in order: when it starts, who signed firmware that isn't official, the
     // warning, and what happens if it goes wrong.
     let (fallback, signed) = match &confirm {
@@ -898,6 +900,7 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         } else {
             Width::Normal
         })
+        .over()
         .start_on("cancel")
         .on_close(|this: &mut Manager, _, _| this.model.confirm_no())
         .body(move |this, window, cx| {
@@ -935,7 +938,7 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                     .on_click(|this: &mut Manager, _, _| this.model.confirm_no())
                     .draw(this, window, cx)
                     .into_any_element(),
-                yes.enabled(this.model.busy.is_none())
+                yes.enabled(local || this.model.busy.is_none())
                     .on_click(|this: &mut Manager, _, cx| {
                         let op = this.model.confirm_yes();
                         this.run(op, cx);
