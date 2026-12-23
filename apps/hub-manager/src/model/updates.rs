@@ -119,6 +119,8 @@ pub enum InstallStage {
 /// Install firmware over USB.
 pub struct InstallFlow {
     pub open: bool,
+    /// Tells this dialog from any opened before or after it, for `Picked::Package`.
+    pub opened: u32,
     /// The display whose "…" menu it was opened from, by id.
     pub display: Option<String>,
     pub stage: InstallStage,
@@ -144,6 +146,7 @@ impl Default for InstallFlow {
         name.set("Desk");
         Self {
             open: false,
+            opened: 0,
             display: None,
             stage: InstallStage::Choose,
             loaded: None,
@@ -795,6 +798,7 @@ impl Model {
         }
         self.fw.install = InstallFlow {
             open: true,
+            opened: self.next_number(),
             ..InstallFlow::default()
         };
         // As for `open_enrol`.
@@ -1150,6 +1154,7 @@ impl Model {
                 bundle.firmware = None;
                 self.enrol.name.set(&name);
                 self.enrol.bundle = Some(*bundle);
+                self.enrol.details = self.next_number();
                 self.enrol.stage = EnrolStage::Ready;
                 self.pending_firmware = pending;
                 self.fw.install = InstallFlow::default();
@@ -3669,7 +3674,7 @@ mod tests {
             let (title, detail, _) = m.confirm.as_ref().unwrap().question();
             assert!(title.contains("the old D"), "{title}");
             assert!(detail.contains("BOOT"), "{detail}");
-            assert!(matches!(m.confirm_yes(), Some(Op::RevokeDisplay { id }) if id == "d"));
+            assert!(matches!(m.confirm_yes(), Some(Op::RemoveOld { id, .. }) if id == "d"));
             let r = with_displays(&m, &[("new", "D")]);
             m.finish(Ok(Outcome::Refreshed(Some(r))), now);
             assert_eq!(m.old_card(), None);
@@ -3712,14 +3717,16 @@ mod tests {
         m.open_install();
         m.notice = Some(Guidance::done("Saved", ""));
         m.refresh().unwrap();
-        assert!(m.pick(Picked::Package(file())).is_none() && m.notice.is_some());
+        assert!(m.pick(Picked::Package(file(), m.fw.install.opened)).is_none() && m.notice.is_some());
         m.finish(Err(Failure::Client(ClientError::Timeout)), now);
         assert!(matches!(m.take_picked(), Some(Op::LoadPackage { .. })));
         assert!(m.take_picked().is_none(), "once");
 
         let (mut m, now) = keys_waiting();
         m.refresh().unwrap();
-        assert!(m.pick(Picked::SetupFile("setup.json".into())).is_none());
+        assert!(m
+            .pick(Picked::SetupFile("setup.json".into(), m.enrol.details))
+            .is_none());
         done(&mut m, now);
         assert!(matches!(m.take_picked(), Some(Op::SaveBundle { .. })));
 
@@ -3727,7 +3734,7 @@ mod tests {
         let (mut m, now) = with_firmware();
         m.open_install();
         m.refresh().unwrap();
-        m.pick(Picked::Package(file()));
+        m.pick(Picked::Package(file(), m.fw.install.opened));
         m.close_install();
         done(&mut m, now);
         assert!(m.take_picked().is_none());
@@ -4023,12 +4030,113 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_came_to_nothing_never_hides_why_the_computer_must_be_paired_again() {
+        use crate::model::Picked;
+        let (mut m, now) = keys_waiting();
+        m.refresh().unwrap();
+        m.pick(Picked::SetupFile("setup.json".into(), m.enrol.details));
+        let revoked = ClientError::Status {
+            status: 401,
+            body: Some(hub_protocol::ErrorBody::new(
+                hub_protocol::ErrorCode::TokenRevoked,
+                "revoked",
+            )),
+        };
+        m.finish(Err(Failure::Client(revoked)), now);
+        assert!(m.needs_pairing && m.take_picked().is_none());
+        let said = format!("{:?}", m.notice);
+        for part in [
+            "isn't paired any more",
+            "Desk's firmware is installed",
+            "wasn't saved",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        // One chosen only now is no reason to hide it either.
+        m.pick(Picked::Upload("x.dhfw".into()));
+        let said = format!("{:?}", m.notice);
+        assert!(
+            said.contains("isn't paired any more") && said.contains("wasn't added"),
+            "{said}"
+        );
+        // Nor one that a check that failed is said beside.
+        let (mut m, now) = with_firmware();
+        m.open_install();
+        m.refresh().unwrap();
+        m.pick(Picked::Package("x.dhfw".into(), m.fw.install.opened));
+        m.close_install();
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        assert!(m.take_picked().is_none());
+        let said = format!("{:?}", m.notice);
+        assert!(
+            said.contains("Can't reach the hub") && said.contains("wasn't loaded"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_place_chosen_for_one_displays_setup_file_is_never_used_for_anothers() {
+        use crate::model::Picked;
+        let details = |m: &mut Model, name: &str, now| {
+            m.open_enrol();
+            m.enrol.name.set(name);
+            m.create_setup().unwrap();
+            m.finish(
+                Ok(Outcome::Enrolment {
+                    grant: grant(),
+                    refresh: None,
+                }),
+                now,
+            );
+        };
+        let (mut m, now) = connected(vec![]);
+        details(&mut m, "Hall", now);
+        let hall = Picked::SetupFile("hall.json".into(), m.enrol.details);
+        m.close_enrol();
+        details(&mut m, "Kitchen", now);
+        assert!(m.pick(hall).is_none(), "Kitchen's details, in Hall's file");
+        assert!(m.notice.as_ref().unwrap().title.contains("wasn't saved"));
+
+        let (mut m, _) = with_firmware();
+        m.open_install();
+        let first = Picked::Package("x.dhfw".into(), m.fw.install.opened);
+        m.close_install();
+        m.open_reinstall("d");
+        assert!(m.pick(first.clone()).is_none());
+        assert!(m.notice.as_ref().unwrap().title.contains("wasn't loaded"));
+        // Nor by the first dialog after the hub was disconnected.
+        let bundled = m.fw.bundled.clone();
+        m.finish(Ok(Outcome::Forgotten), now);
+        m.hub = connected(vec![]).0.hub;
+        m.fw.bundled = bundled;
+        m.open_install();
+        assert!(m.fw.install.open && m.pick(first).is_none());
+    }
+
+    #[test]
+    fn closing_the_window_asks_while_setup_details_are_being_sent() {
+        let (mut m, now) = connected(vec![]);
+        m.open_enrol();
+        m.enrol.bundle = keys_waiting().0.enrol.bundle;
+        m.enrol.stage = EnrolStage::Ready;
+        assert!(m.may_close(), "nothing has been sent yet");
+        m.send_usb("COM5").unwrap();
+        assert!(!m.may_close());
+        assert!(asked(&m).contains("COM5"), "{}", asked(&m));
+        // Over by the time it is answered.
+        m.finish(Ok(Outcome::Sent(usb_display())), now);
+        assert!(m.confirm.is_none() && m.may_close());
+    }
+
+    #[test]
     fn a_file_chosen_for_a_dialog_that_has_moved_on_is_dropped_and_said_to_be() {
         use crate::model::Picked;
         // The details went over USB while the file's place was being chosen.
         let (mut m, now) = keys_waiting();
         m.send_usb("COM5").unwrap();
-        assert!(m.pick(Picked::SetupFile("setup.json".into())).is_none());
+        assert!(m
+            .pick(Picked::SetupFile("setup.json".into(), m.enrol.details))
+            .is_none());
         m.finish(Ok(Outcome::Sent(usb_display())), now);
         assert!(m.take_picked().is_none(), "a one-time secret that is used");
         let n = m.notice.as_ref().unwrap();
@@ -4036,7 +4144,7 @@ mod tests {
         // Or to another port: what that left undone is still said.
         let (mut m, now) = keys_waiting();
         m.send_usb("COM9").unwrap();
-        m.pick(Picked::SetupFile("setup.json".into()));
+        m.pick(Picked::SetupFile("setup.json".into(), m.enrol.details));
         m.finish(Ok(Outcome::Sent(usb_display())), now);
         assert!(m.take_picked().is_none());
         let said = format!("{:?}", m.notice);
@@ -4045,10 +4153,14 @@ mod tests {
         let (mut m, now) = keys_waiting();
         m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
         assert!(m.expire_setup(now));
-        assert!(m.pick(Picked::SetupFile("setup.json".into())).is_none());
+        assert!(m
+            .pick(Picked::SetupFile("setup.json".into(), m.enrol.details))
+            .is_none());
         assert!(format!("{:?}", m.notice).contains("wasn't saved"));
         let (mut m, _) = with_firmware();
-        assert!(m.pick(Picked::Package("x.dhfw".into())).is_none());
+        assert!(m
+            .pick(Picked::Package("x.dhfw".into(), m.fw.install.opened))
+            .is_none());
         assert!(m.notice.as_ref().unwrap().title.contains("wasn't loaded"));
     }
 }

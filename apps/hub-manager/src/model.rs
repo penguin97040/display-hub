@@ -152,6 +152,11 @@ pub enum Op {
     RevokeDisplay {
         id: String,
     },
+    /// Removes the card left from before a reinstall, unless it turns out to have checked in `since`.
+    RemoveOld {
+        id: String,
+        since: Option<Timestamp>,
+    },
     /// Sets the pages ticked on one display, all at once.
     SetDisplayPages {
         display: String,
@@ -225,6 +230,11 @@ pub enum Outcome {
     /// A refresh, or a change followed by one. After a change the refresh may be `None` (it failed
     /// but the change was made), and the next ordinary refresh brings the lists up to date.
     Refreshed(Option<Refresh>),
+    /// The card left from before a reinstall wasn't removed, as a display still uses it.
+    StillInUse {
+        name: String,
+        refresh: Refresh,
+    },
     /// Pages were added. `failed` is set when one of them wasn't, and the ones after it weren't tried.
     Added {
         /// `None` when the list couldn't be read again afterwards: the pages are on the hub, so the
@@ -278,6 +288,8 @@ pub struct AddFailure {
 pub enum Failure {
     Client(ClientError),
     Store(String),
+    /// The credential store works, but has nothing for the saved hub.
+    NoCredential,
     Settings(String),
     Usb(hub_client::usb::UsbError),
     File(String),
@@ -483,6 +495,8 @@ pub enum Unfinished {
     Installing { port: String },
     /// As for [`Confirm::StopSetup`].
     Setup { name: String, unsure: bool },
+    /// Setup details are being sent over USB on this port.
+    Sending { port: String },
 }
 
 /// What a package says about itself, shown apart from the app's own sentences and marked as the
@@ -559,9 +573,9 @@ impl Confirm {
                 format!("Remove the old {name}?"),
                 format!(
                     "This is the card you reinstalled firmware from, and it hasn't checked in since. The new {name} \
-                     stays. The pages ticked on the old one aren't copied to it. If a display does still use this \
-                     card, it loses access straight away. To use it again, hold its BOOT button for 10 seconds, then \
-                     add it over USB."
+                     stays. The pages ticked on the old one aren't copied to the new {name}. If a display does still \
+                     use this card, it loses access straight away. To use it again, hold its BOOT button for 10 \
+                     seconds, then add it over USB."
                 ),
                 "Remove old display",
             ),
@@ -612,6 +626,14 @@ impl Confirm {
                 Some(Unfinished::Setup { name, unsure }) => (
                     format!("Close and stop setting up {name}?"),
                     guidance::not_set_up(name, *unsure) + &changes_lost(changed),
+                    "Stop and close",
+                ),
+                Some(Unfinished::Sending { port }) => (
+                    "Close while the setup details are being sent?".into(),
+                    format!(
+                        "They work only once, so closing the app now may leave the display on {port} half set up.{}",
+                        changes_lost(changed)
+                    ),
                     "Stop and close",
                 ),
                 None => (
@@ -847,6 +869,8 @@ pub struct Enrol {
     pub(crate) replaces: Option<Replaced>,
     /// What this leaves undone, for the window to say once the dialog has closed.
     left: Option<Guidance>,
+    /// Tells these setup details from any others, for [`Picked::SetupFile`].
+    pub details: u32,
 }
 
 /// The display that a reinstall was started from.
@@ -877,6 +901,7 @@ impl Default for Enrol {
             called: None,
             replaces: None,
             left: None,
+            details: 0,
         }
     }
 }
@@ -1054,8 +1079,14 @@ pub struct Model {
     missed_refreshes: u8,
     pub notice: Option<Guidance>,
     pub busy: Option<Busy>,
+    /// The saved hub's credential couldn't be read. Only a person's refresh tries it again.
+    pub credential_unread: bool,
     /// A file chosen while something was running, to act on once that is done.
     picked: Option<Picked>,
+    /// One that every dialog closed on, to say so once the answer that closed them has had its say.
+    pick_lost: Option<Picked>,
+    /// The last number given to a dialog or its setup details, for `Picked`.
+    numbered: u32,
     pub confirm: Option<Confirm>,
     /// Whose key details are showing in Settings: a key's id, or `settings_view::HUB_KEY`.
     pub key_details: Option<String>,
@@ -1077,10 +1108,9 @@ pub struct Model {
     /// what the person changed, so a page added meanwhile follows the hub. A display's changes leave
     /// here when their save starts, and then they are in [`Busy::Ticking`].
     tick_changes: HashMap<String, HashMap<String, bool>>,
-    /// The displays whose last tick changes weren't saved, as far as this app knows, and the pages each
-    /// would have ticked if they had been. Kept until the person ticks something there again, a save for
-    /// that display works, or the hub turns out to have just those, since the notice doesn't last.
-    ticks_lost: HashMap<String, HashSet<String>>,
+    /// Tick changes that weren't saved, as far as this app knows, held like `tick_changes`. Each is kept
+    /// until the hub has it or the person takes it back, since the notice doesn't last.
+    ticks_lost: HashMap<String, HashMap<String, bool>>,
     /// What is wrong with a field of a form that isn't on Pages. That form is the only one in view.
     field_error: Option<FormError>,
     /// Whether what is wrong with the form in view has been said in the frame being drawn.
@@ -1149,13 +1179,13 @@ pub fn is_pairing_string(text: &str) -> bool {
 }
 
 /// A file or a place for one, chosen in the system's own window, and what it is for. That window stays
-/// open while the app goes on checking the hub.
+/// open while the app goes on checking the hub, so what it was opened for may be over by then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Picked {
-    /// Save the setup details here.
-    SetupFile(PathBuf),
-    /// Install this package over USB.
-    Package(PathBuf),
+    /// Save the setup details here: the ones with this number ([`Enrol::details`]).
+    SetupFile(PathBuf, u32),
+    /// Install this package over USB, in the dialog with this number ([`InstallFlow::opened`]).
+    Package(PathBuf, u32),
     /// Add this package to the hub.
     Upload(PathBuf),
 }
@@ -1202,7 +1232,10 @@ impl Model {
             missed_refreshes: 0,
             notice: None,
             busy: None,
+            credential_unread: false,
             picked: None,
+            pick_lost: None,
+            numbered: 0,
             confirm: None,
             key_details: None,
             closing: false,
@@ -1414,6 +1447,12 @@ impl Model {
         Some(op)
     }
 
+    /// A number no dialog, nor its setup details, has had before.
+    fn next_number(&mut self) -> u32 {
+        self.numbered += 1;
+        self.numbered
+    }
+
     fn problem(&mut self, g: Guidance) -> Option<Op> {
         self.clear_said();
         self.notice = Some(g);
@@ -1475,8 +1514,12 @@ impl Model {
         op
     }
 
-    /// A background refresh, when one is due and nothing else is running.
+    /// A background refresh, when one is due and nothing else is running. None while the credential can't be
+    /// read: each would try its store again, which may ask the person to unlock it.
     pub fn refresh_due(&mut self, now: Instant) -> Option<Op> {
+        if self.credential_unread {
+            return None;
+        }
         let every = if matches!(self.enrol.stage, EnrolStage::Waiting { .. }) {
             WATCH_EVERY
         } else if self.watching_offers(now) {
@@ -1589,7 +1632,7 @@ impl Model {
         self.fw.publisher_label.clear();
         self.fw.label_edit = None;
         self.key_details = None;
-        self.picked = None;
+        self.pick_lost = self.picked.take();
         self.fw.install = InstallFlow::default();
         self.enrol = Enrol::default();
         self.pending_firmware = None;
@@ -2087,7 +2130,11 @@ impl Model {
             saving: self.tick_changes.contains_key(display)
                 || matches!(&self.busy, Some(Busy::Ticking { display: d, .. }) if d == display),
             full: ticked >= MAX_PAGES,
-            lost: self.ticks_lost.contains_key(display),
+            // Not while the boxes show it again, on its way to the hub.
+            lost: self
+                .ticks_lost
+                .get(display)
+                .is_some_and(|l| l.iter().any(|(page, want)| on.contains(page) != *want)),
         })
     }
 
@@ -2105,7 +2152,6 @@ impl Model {
         if want && ticked >= MAX_PAGES {
             return;
         }
-        self.ticks_lost.remove(display);
         let saved = self
             .saved_ticks(display)
             .is_some_and(|t| t.iter().any(|x| x == page));
@@ -2118,6 +2164,11 @@ impl Model {
         }
         if changes.is_empty() {
             self.tick_changes.remove(display);
+        }
+        // What was lost there is wanted this way now. If the hub has it so, that is over.
+        if let Some(lost) = self.ticks_lost.get_mut(display).and_then(|l| l.get_mut(page)) {
+            *lost = want;
+            self.prune_ticks_lost();
         }
     }
 
@@ -2156,29 +2207,32 @@ impl Model {
     /// displays: each would only fail in its turn.
     fn ticks_failed(&mut self, display: &str, sent: &[String], unreachable: bool, why: Guidance) -> Guidance {
         let mut names = vec![self.display_name(display)];
-        let wanted = self.with_changes(display, sent);
-        self.ticks_lost.insert(display.to_string(), wanted);
+        // What was sent and isn't on the hub, then what was changed since.
+        let has = self.saved_ticks(display).unwrap_or_default();
+        let ticked = sent
+            .iter()
+            .filter(|p| !has.contains(p))
+            .map(|p| (p.clone(), true));
+        let unticked = has
+            .iter()
+            .filter(|p| !sent.contains(p))
+            .map(|p| (p.clone(), false));
+        let mut wanted: HashMap<String, bool> = ticked.chain(unticked).collect();
+        wanted.extend(self.tick_changes.remove(display).unwrap_or_default());
+        self.ticks_lost
+            .entry(display.to_string())
+            .or_default()
+            .extend(wanted);
         if unreachable {
-            let others: Vec<String> = self
-                .tick_changes
-                .keys()
-                .filter(|d| *d != display)
-                .cloned()
-                .collect();
-            for d in others {
-                if let Some(wanted) = self.effective_ticks(&d) {
-                    self.ticks_lost.insert(d, wanted);
-                }
-            }
             names.extend(
                 self.displays()
                     .iter()
-                    .filter(|d| d.id != display && self.tick_changes.contains_key(&d.id))
+                    .filter(|d| self.tick_changes.contains_key(&d.id))
                     .map(|d| d.name.clone()),
             );
-            self.tick_changes.clear();
-        } else {
-            self.tick_changes.remove(display);
+            for (other, wanted) in std::mem::take(&mut self.tick_changes) {
+                self.ticks_lost.entry(other).or_default().extend(wanted);
+            }
         }
         // What to check when nothing answers is for the notice about that, at the next check. A hub
         // that isn't the paired one has more to say, and says it here.
@@ -2257,13 +2311,8 @@ impl Model {
     pub fn old_card(&self) -> Option<(String, String)> {
         let Replaced { id, since } = self.enrol.replaces.as_ref()?;
         let old = self.displays().iter().find(|d| d.id == *id)?;
-        let in_use = match (since, old.last_seen_at) {
-            (_, None) => false,
-            (Some(since), Some(seen)) => since.seconds_until(seen) > 0,
-            (None, Some(_)) => true,
-        };
         let back = matches!(self.enrol.stage, EnrolStage::Joined { .. });
-        (back && !in_use).then(|| (id.clone(), old.name.clone()))
+        (back && !checked_in_since(old, *since)).then(|| (id.clone(), old.name.clone()))
     }
 
     /// Asks before removing that card.
@@ -2289,7 +2338,10 @@ impl Model {
         let leaves = match (&self.fw.install.stage, self.setup_unfinished()) {
             (InstallStage::Running { port }, _) => Some(Unfinished::Installing { port: port.clone() }),
             (_, Some((name, unsure))) => Some(Unfinished::Setup { name, unsure }),
-            _ => None,
+            _ => match &self.busy {
+                Some(Busy::Sending { port, .. }) => Some(Unfinished::Sending { port: port.clone() }),
+                _ => None,
+            },
         };
         let changed = self.changed_pages();
         (leaves.is_some() || !changed.is_empty()).then_some(Closing { leaves, changed })
@@ -2539,32 +2591,45 @@ impl Model {
             return None;
         }
         // Not if the dialog it was for has closed or moved on since: a setup file's one-time secret may be
-        // used by now.
+        // used by now, or another display's.
+        let (enrol, install) = (&self.enrol, &self.fw.install);
         match self.picked.take()? {
-            Picked::SetupFile(path) if self.enrol.open && self.enrol.stage == EnrolStage::Ready => {
+            Picked::SetupFile(path, details)
+                if enrol.open && enrol.stage == EnrolStage::Ready && enrol.details == details =>
+            {
                 self.save_bundle(path)
             }
-            Picked::SetupFile(_) => self.pick_dropped(
-                "The setup file wasn't saved",
-                "The setup details it was to hold have been used or have run out, or their dialog was closed.",
-            ),
-            Picked::Package(path)
-                if self.fw.install.open && self.fw.install.stage == InstallStage::Choose =>
+            Picked::Package(path, opened)
+                if install.open && install.stage == InstallStage::Choose && install.opened == opened =>
             {
                 self.load_package(PackageSource::File(path))
             }
-            Picked::Package(_) => self.pick_dropped(
-                "The firmware file wasn't loaded",
-                "The dialog it was chosen for has closed or moved on. To use it, choose it again there.",
-            ),
-            Picked::Upload(path) => self.upload_firmware(path),
+            Picked::Upload(path) if self.connected() => self.upload_firmware(path),
+            over => {
+                self.pick_dropped(&over);
+                None
+            }
         }
     }
 
     /// Says that a file someone chose came to nothing, after any problem that is still to be read.
-    fn pick_dropped(&mut self, title: &str, why: &str) -> Option<Op> {
+    fn pick_dropped(&mut self, picked: &Picked) {
+        let (title, why) = match picked {
+            Picked::SetupFile(..) => (
+                "The setup file wasn't saved",
+                "The setup details it was to hold have been used or have run out, or their dialog was closed.",
+            ),
+            Picked::Package(..) => (
+                "The firmware file wasn't loaded",
+                "The dialog it was chosen for has closed or moved on. To use it, choose it again there.",
+            ),
+            Picked::Upload(_) => (
+                "The firmware file wasn't added",
+                "This computer has to be paired with the hub first. Once it is, choose the file again.",
+            ),
+        };
         match &mut self.notice {
-            Some(n) if n.tone != Tone::Done && n.next == Next::None => {
+            Some(n) if n.tone != Tone::Done => {
                 n.detail = format!("{} {title}. {why}", n.detail);
             }
             notice => {
@@ -2576,7 +2641,6 @@ impl Model {
                 });
             }
         }
-        None
     }
 
     /// Cancels Add a display, or closes it once done: nothing about the display outlives the dialog. One
@@ -2855,7 +2919,14 @@ impl Model {
             }
             Confirm::RevokeDisplay { id, name, old } => {
                 let done = format!("Removed {}{name}.", if old { "the old " } else { "" });
-                self.start(Busy::Saving { done }, Op::RevokeDisplay { id })
+                let op = if old {
+                    // It may have checked in while the question was open, when nothing is checked.
+                    let since = self.enrol.replaces.as_ref().and_then(|r| r.since);
+                    Op::RemoveOld { id, since }
+                } else {
+                    Op::RevokeDisplay { id }
+                };
+                self.start(Busy::Saving { done }, op)
             }
             Confirm::RevokeHelper { id, label } => {
                 let done = format!("Removed the helper on {label}.");
@@ -2973,39 +3044,16 @@ impl Model {
     /// the hub already has what was asked for.
     fn prune_tick_changes(&mut self) {
         let Some(r) = self.last.as_ref() else { return };
-        self.tick_changes.retain(|display, changes| {
-            let Some(saved) = r.ticks.get(display) else {
-                return false;
-            };
-            changes.retain(|page, want| {
-                r.pages.iter().any(|p| &p.id == page) && saved.iter().any(|t| t == page) != *want
-            });
-            !changes.is_empty()
-        });
+        keep_unsaved(&mut self.tick_changes, r);
     }
 
-    /// Forgets that ticks weren't saved where the hub has just those after all: it took them, and only its
-    /// answer was lost.
+    /// Does the same for tick changes that weren't saved: the hub may have taken them, and only its answer
+    /// been lost, or they worked at a later try.
     fn prune_ticks_lost(&mut self) {
         let Some(r) = self.last.as_ref() else { return };
-        self.ticks_lost.retain(|display, wanted| {
-            let has: HashSet<&str> = r
-                .ticks
-                .get(display)
-                .into_iter()
-                .flatten()
-                .map(String::as_str)
-                .collect();
-            // A page removed since can't be ticked.
-            let wanted = wanted.iter().filter(|id| r.pages.iter().any(|p| p.id == **id));
-            has != wanted.map(String::as_str).collect()
-        });
+        keep_unsaved(&mut self.ticks_lost, r);
         let said = |n: &Guidance| n.title.ends_with(NOT_SAVED);
-        // Ticked again, a page isn't lost any more, but nor is it saved until the hub has it.
-        if self.ticks_lost.is_empty()
-            && self.tick_changes.is_empty()
-            && self.notice.as_ref().is_some_and(said)
-        {
+        if self.ticks_lost.is_empty() && self.notice.as_ref().is_some_and(said) {
             self.notice = None;
         }
     }
@@ -3013,6 +3061,9 @@ impl Model {
     pub fn finish(&mut self, result: Result<Outcome, Failure>, now: Instant) {
         if self.take_outcome(result, now) {
             self.tell_unreadable_lists();
+        }
+        if let Some(lost) = self.pick_lost.take() {
+            self.pick_dropped(&lost);
         }
         // What the question was about may be over by now, or have changed.
         match &self.confirm {
@@ -3055,6 +3106,10 @@ impl Model {
     #[must_use = "whether the firmware lists were unreadable, for tell_unreadable_lists"]
     fn take_outcome(&mut self, result: Result<Outcome, Failure>, now: Instant) -> bool {
         let busy = self.busy.take();
+        if busy == Some(Busy::Refreshing) {
+            // Settings that can't be read stop it before it gets to the store.
+            self.credential_unread = matches!(result, Err(Failure::Store(_) | Failure::ReadFile(_)));
+        }
         let mut unreadable = false;
         match result {
             Ok(Outcome::Paired { hub, refresh }) => {
@@ -3071,14 +3126,12 @@ impl Model {
                 ));
             }
             Ok(Outcome::Refreshed(r)) => {
-                if let Some(Busy::Ticking { display, .. }) = &busy {
-                    self.ticks_lost.remove(display);
-                }
                 // Saved, but the lists couldn't be read again afterwards.
                 if let (None, Some(Busy::Ticking { display, sent }), Some(last)) =
                     (&r, &busy, self.last.as_mut())
                 {
                     last.ticks.insert(display.clone(), sent.clone());
+                    self.prune_ticks_lost();
                 }
                 match &busy {
                     Some(Busy::SavingPage { saving, .. }) => self.edit_saved(saving, now),
@@ -3112,6 +3165,17 @@ impl Model {
                     // The hub is back.
                     self.notice = None;
                 }
+            }
+            Ok(Outcome::StillInUse { name, refresh }) => {
+                unreadable = self.take_refresh(refresh, now);
+                self.notice = Some(Guidance {
+                    tone: Tone::Problem,
+                    title: format!("The old {name} wasn't removed"),
+                    detail:
+                        "It has checked in with the hub since the install, so a display still uses that card."
+                            .into(),
+                    next: Next::None,
+                });
             }
             Ok(Outcome::Added { refresh, failed }) => {
                 let old: Vec<String> = self.pages().iter().map(|p| p.id.clone()).collect();
@@ -3173,6 +3237,7 @@ impl Model {
                         // Keys waiting from an install are added when the details are sent, to the
                         // port it was installed through.
                         self.enrol.bundle = Some(b);
+                        self.enrol.details = self.next_number();
                         self.enrol.stage = EnrolStage::Ready;
                         self.enrol.scanned = false;
                         self.enrol.known = self.displays().iter().map(|d| d.id.clone()).collect();
@@ -3267,7 +3332,10 @@ impl Model {
                 let name = self.pc_name.text.clone();
                 // It came with the app, not from the hub.
                 let bundled = self.fw.bundled.take();
+                // A file window opened before this may still be open.
+                let numbered = self.numbered;
                 *self = Model::new(None, &name).with_bundled(bundled);
+                self.numbered = numbered;
                 self.notice = Some(Guidance::done(
                     "Disconnected from the hub",
                     "Paste a new pairing string to connect again.",
@@ -3325,6 +3393,7 @@ impl Model {
                 guidance::from_client(e, doing, &address)
             }
             Failure::Store(d) => guidance::from_store(d),
+            Failure::NoCredential => guidance::credential_missing(),
             Failure::Settings(d) | Failure::File(d) => Guidance {
                 tone: Tone::Problem,
                 title: "Couldn't save on this PC".into(),
@@ -3352,7 +3421,8 @@ impl Model {
                 g.detail = format!("{} {words}", g.detail);
             }
         }
-        if busy == Some(Busy::Refreshing) {
+        // While the credential can't be read, trying that again is what puts any of them right.
+        if busy == Some(Busy::Refreshing) || (self.credential_unread && matches!(f, Failure::Store(_))) {
             g = g.stopped_a_check();
         }
         // Only the quiet miss above waits for a quick second try; after a refresh that failed any
@@ -3492,6 +3562,29 @@ fn same_port(a: &str, b: &str) -> bool {
 /// A reachability failure that may be a passing hiccup. A changed hub key is never one.
 fn is_blip(e: &ClientError) -> bool {
     e.is_connection() && !matches!(e, ClientError::IdentityMismatch)
+}
+
+/// Whether a display has checked in after `since`. If that isn't known, any check-in may have been.
+pub fn checked_in_since(d: &DisplayView, since: Option<Timestamp>) -> bool {
+    match (since, d.last_seen_at) {
+        (_, None) => false,
+        (Some(since), Some(seen)) => since.seconds_until(seen) > 0,
+        (None, Some(_)) => true,
+    }
+}
+
+/// Drops the tick changes, held like `Model::tick_changes`, that the hub has, or that are for a display or
+/// page it no longer has.
+fn keep_unsaved(changes: &mut HashMap<String, HashMap<String, bool>>, hub: &Refresh) {
+    changes.retain(|display, changes| {
+        let Some(saved) = hub.ticks.get(display) else {
+            return false;
+        };
+        changes.retain(|page, want| {
+            hub.pages.iter().any(|p| &p.id == page) && saved.iter().any(|t| t == page) != *want
+        });
+        !changes.is_empty()
+    });
 }
 
 /// How the notice about ticks that weren't saved ends.
@@ -5319,6 +5412,38 @@ mod tests {
         let r = answer(&m, &[("d1", &["p01", "p02"])]);
         m.finish(Ok(Outcome::Refreshed(Some(r))), now);
         assert_eq!(m.notice, None);
+    }
+
+    #[test]
+    fn ticks_that_werent_saved_are_said_to_be_until_the_last_is_settled() {
+        let lost = |m: &Model| {
+            let said = m.notice.as_ref().is_some_and(|n| n.title.ends_with(NOT_SAVED));
+            assert_eq!(m.tick_view("d1").unwrap().lost, said);
+            said
+        };
+        // Two ticks fail together, and one of them is ticked again and saved.
+        let half = || {
+            let (mut m, now) = with_ticks(3, &[("d1", "Kitchen", vec!["p01".into()])]);
+            m.toggle_tick("d1", "p02");
+            m.toggle_tick("d1", "p03");
+            m.save_due_ticks().unwrap();
+            m.finish(Err(Failure::Client(ClientError::TooLarge(1))), now);
+            m.toggle_tick("d1", "p02");
+            m.save_due_ticks().unwrap();
+            let r = answer(&m, &[("d1", &["p01", "p02"])]);
+            m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+            assert!(lost(&m), "p03 never was");
+            m.toggle_tick("d1", "p03");
+            (m, now)
+        };
+        let (mut m, now) = half();
+        m.save_due_ticks().unwrap();
+        m.finish(Ok(Outcome::Refreshed(None)), now);
+        assert!(!lost(&m), "the hub has them all");
+        // Or it is put back to what the hub has.
+        let (mut m, _) = half();
+        m.toggle_tick("d1", "p03");
+        assert!(!lost(&m) && m.save_due_ticks().is_none());
     }
 
     #[test]

@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 
 use crate::firmware::{self, Board, Loaded};
 use crate::model::{
-    AddFailure, AfterFlash, Failure, InstallJob, MakerName, Op, Outcome, PackageSource, PortInfo, Refresh,
-    Shelf,
+    checked_in_since, AddFailure, AfterFlash, Failure, InstallJob, MakerName, Op, Outcome, PackageSource,
+    PortInfo, Refresh, Shelf,
 };
 use crate::settings::{self, SavedHub};
 use os_secrets::TokenStore;
@@ -55,6 +55,8 @@ pub struct Ctx {
     pub store: Arc<dyn TokenStore>,
     pub settings_dir: PathBuf,
     session: Mutex<Option<Session>>,
+    /// Why the saved hub's credential couldn't be read, while that is why there is no session.
+    unread: Mutex<Option<String>>,
     boards: Boards,
 }
 
@@ -72,6 +74,7 @@ impl Ctx {
             store,
             settings_dir,
             session: Mutex::new(None),
+            unread: Mutex::new(None),
             boards,
         })
     }
@@ -79,7 +82,9 @@ impl Ctx {
     /// Picks up the saved hub's credential at start-up. `Ok(false)` means it is missing, so the
     /// owner must pair again.
     pub fn resume(&self, hub: &SavedHub) -> Result<bool, Failure> {
-        let Some(token) = self.store.load(&hub.token_account()).map_err(Failure::Store)? else {
+        let read = self.store.load(&hub.token_account());
+        *self.unread.lock().unwrap() = read.as_ref().err().cloned();
+        let Some(token) = read.map_err(Failure::Store)? else {
             return Ok(false);
         };
         let pin = hub
@@ -93,25 +98,32 @@ impl Ctx {
         Ok(true)
     }
 
-    /// Picks up the saved hub's credential if start-up couldn't, as when its store didn't work.
-    fn resume_if_needed(&self) -> Result<(), Failure> {
-        if self.session.lock().unwrap().is_none() {
+    /// Tries the credential store again if start-up couldn't read it. That may ask the person to unlock it,
+    /// so only a refresh does this, and until it works the model lets nothing but a person start one.
+    fn read_again(&self) -> Result<(), Failure> {
+        if self.unread.lock().unwrap().is_some() {
             if let Some(hub) = settings::load(&self.settings_dir).map_err(Failure::ReadFile)? {
-                self.resume(&hub)?;
+                if !self.resume(&hub)? {
+                    return Err(Failure::NoCredential);
+                }
             }
         }
         Ok(())
     }
 
     fn session(&self) -> Result<Session, Failure> {
-        self.session.lock().unwrap().clone().ok_or_else(|| {
-            Failure::Client(hub_client::ClientError::Status {
+        if let Some(s) = self.session.lock().unwrap().clone() {
+            return Ok(s);
+        }
+        Err(match self.unread.lock().unwrap().clone() {
+            Some(why) => Failure::Store(why),
+            None => Failure::Client(hub_client::ClientError::Status {
                 status: 401,
                 body: Some(hub_protocol::ErrorBody::new(
                     hub_protocol::ErrorCode::Unauthorised,
                     "not paired",
                 )),
-            })
+            }),
         })
     }
 }
@@ -314,8 +326,8 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
             })
         }
         Op::Refresh => {
-            let waiting = ctx.clone();
-            blocking(move || waiting.resume_if_needed()).await?;
+            let unread = ctx.clone();
+            blocking(move || unread.read_again()).await?;
             Ok(Outcome::Refreshed(Some(refresh(&ctx.session()?).await?)))
         }
         Op::AddPages { pages } => {
@@ -380,6 +392,20 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
             s.client.revoke_display(&s.token, &id).await.map_err(c)?;
             Ok(Outcome::Refreshed(refresh_after(&s).await))
         }
+        Op::RemoveOld { id, since } => {
+            let s = ctx.session()?;
+            let now = refresh(&s).await?;
+            match now.displays.iter().find(|d| d.id == id) {
+                Some(d) if checked_in_since(d, since) => Ok(Outcome::StillInUse {
+                    name: d.name.clone(),
+                    refresh: now,
+                }),
+                _ => {
+                    s.client.revoke_display(&s.token, &id).await.map_err(c)?;
+                    Ok(Outcome::Refreshed(refresh_after(&s).await))
+                }
+            }
+        }
         Op::SetDisplayPages { display, ids } => {
             let s = ctx.session()?;
             s.client
@@ -441,6 +467,7 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 .await
                 .map_err(Failure::Settings)?;
             *ctx.session.lock().unwrap() = None;
+            *ctx.unread.lock().unwrap() = None;
             Ok(Outcome::Forgotten)
         }
         Op::UploadFirmware { path } => {
@@ -660,6 +687,7 @@ mod tests {
     //! The manager's whole path against a real hub over pinned HTTPS: pairing through the model,
     //! page changes, and a simulated display picking them up on its next poll.
 
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Instant;
 
     use display_simulator::render::{count_pages, screen};
@@ -669,7 +697,8 @@ mod tests {
 
     use super::*;
     use crate::forms::{ContentEdit, Input, Shape};
-    use crate::model::{Model, Outcome};
+    use crate::guidance::Next;
+    use crate::model::{EnrolStage, Model, Outcome, Replaced};
     use crate::shown::Shown;
     use os_secrets::MemoryStore;
 
@@ -981,29 +1010,174 @@ mod tests {
         server.await.unwrap().unwrap();
     }
 
-    #[tokio::test]
-    async fn a_credential_that_couldnt_be_read_at_start_up_is_read_at_the_next_check() {
-        let dir = tempfile::tempdir().unwrap();
-        // Nothing listens there.
+    /// A credential store that doesn't work until it is mended, and counts how often it is read.
+    #[derive(Default)]
+    struct Unreliable {
+        inner: MemoryStore,
+        works: AtomicBool,
+        reads: AtomicUsize,
+    }
+
+    impl TokenStore for Unreliable {
+        fn check(&self) -> Result<(), String> {
+            match self.works.load(Ordering::Relaxed) {
+                true => Ok(()),
+                false => Err("the keyring isn't running".into()),
+            }
+        }
+        fn load(&self, account: &str) -> Result<Option<Zeroizing<String>>, String> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.check()?;
+            self.inner.load(account)
+        }
+        fn save(&self, account: &str, token: &str) -> Result<(), String> {
+            self.check()?;
+            self.inner.save(account, token)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.check()?;
+            self.inner.delete(account)
+        }
+    }
+
+    /// The app as it starts with a saved hub, where nothing listens, and a store that doesn't work.
+    fn started_without_a_store(dir: &Path, entry: bool) -> (Arc<Unreliable>, Arc<Ctx>, Model) {
         let saved = SavedHub::new("127.0.0.1", 9, &[7; 32], "Desk PC", SystemClock.now());
-        settings::save(dir.path(), Some(&saved)).unwrap();
-        let store = MemoryStore::default();
-        store.save(&saved.token_account(), "token").unwrap();
-        let broken = MemoryStore {
-            broken: true,
-            ..store.clone()
-        };
-        let ctx = Ctx::new(Arc::new(broken), dir.path().into());
+        settings::save(dir, Some(&saved)).unwrap();
+        let store = Arc::new(Unreliable::default());
+        if entry {
+            store.inner.save(&saved.token_account(), "token").unwrap();
+        }
+        let ctx = Ctx::new(store.clone(), dir.into());
         assert!(matches!(ctx.resume(&saved), Err(Failure::Store(_))));
-        // Not that this computer has to be paired again.
-        let again = execute(ctx, Op::Refresh).await;
-        assert!(matches!(again, Err(Failure::Store(_))), "{again:?}");
-        // Once the store works, the hub is asked.
-        let ctx = Ctx::new(Arc::new(store), dir.path().into());
-        let Err(Failure::Client(e)) = execute(ctx, Op::Refresh).await else {
-            panic!("asks the hub")
+        let mut m = Model::new(Some(saved), "Desk PC");
+        m.credential_unread = true;
+        (store, ctx, m)
+    }
+
+    fn said(m: &Model) -> (String, Next) {
+        let n = m.notice.as_ref().expect("a notice");
+        (n.title.clone(), n.next)
+    }
+
+    #[tokio::test]
+    async fn nothing_is_taken_for_a_lost_pairing_while_the_credential_cant_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ctx, mut m) = started_without_a_store(dir.path(), true);
+        m.open_helper();
+        let op = m.create_helper();
+        run(&mut m, &ctx, op).await;
+        assert!(m.connected(), "{:?}", m.notice);
+        assert_eq!(said(&m).0, "No safe place to keep the hub's credential");
+        assert_eq!(said(&m).1, Next::Retry);
+        assert_eq!(store.reads.load(Ordering::Relaxed), 1, "only at start-up");
+    }
+
+    #[tokio::test]
+    async fn a_credential_that_couldnt_be_read_is_read_again_only_when_someone_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ctx, mut m) = started_without_a_store(dir.path(), true);
+        let op = m.refresh();
+        run(&mut m, &ctx, op).await;
+        assert_eq!(said(&m).1, Next::Retry);
+        assert_eq!(store.reads.load(Ordering::Relaxed), 2);
+        m.notice = None;
+        let later = Instant::now() + Duration::from_secs(3600);
+        assert!(m.refresh_due(later).is_none(), "not by a timer");
+        // Once the store works, the hub is asked, and the checks go on by themselves.
+        store.works.store(true, Ordering::Relaxed);
+        let op = m.refresh();
+        run(&mut m, &ctx, op).await;
+        assert_eq!(said(&m).0, "Can't reach the hub");
+        assert!(m.refresh_due(later).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_store_that_failed_for_a_hub_since_forgotten_is_forgotten_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ctx, _) = started_without_a_store(dir.path(), true);
+        store.works.store(true, Ordering::Relaxed);
+        execute(ctx.clone(), Op::Forget).await.unwrap();
+        let after = execute(ctx, Op::Refresh).await;
+        assert!(matches!(after, Err(Failure::Client(_))));
+    }
+
+    #[tokio::test]
+    async fn a_credential_that_turns_out_to_be_missing_is_said_to_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ctx, mut m) = started_without_a_store(dir.path(), false);
+        store.works.store(true, Ordering::Relaxed);
+        let op = m.refresh();
+        run(&mut m, &ctx, op).await;
+        assert!(m.needs_pairing);
+        assert_eq!(said(&m).0, "This PC's credential is missing");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_card_that_checks_in_while_the_question_is_open_isnt_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::parse("2026-11-10T20:00:00Z");
+        let hub = hubd::open_hub(
+            hubd::config::Config {
+                data_dir: dir.path().join("hub"),
+                ..Default::default()
+            },
+            Arc::new(clock.clone()),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(hubd::serve_https(hub.clone(), listener, async {
+            let _ = rx.await;
+        }));
+        let pairing = PairingString {
+            host: "127.0.0.1".into(),
+            port,
+            spki_sha256: hub.identity.spki_sha256,
+            secret: hub.new_admin_pairing("test").unwrap(),
         };
-        assert!(e.is_connection(), "{e:?}");
+        let ctx = Ctx::new(Arc::new(MemoryStore::default()), dir.path().join("pc"));
+        let mut m = Model::new(None, "Desk PC");
+        m.pairing.set(&pairing.encode());
+        let op = m.submit_pairing();
+        run(&mut m, &ctx, op).await;
+        m.open_enrol();
+        let op = m.create_setup();
+        run(&mut m, &ctx, op).await;
+        let mut bundle = m.enrol.bundle.clone().expect("a bundle");
+        bundle.hub.hosts.retain(|h| h == "127.0.0.1");
+        let state = paired::enrol(&bundle, &dir.path().join("display")).await.unwrap();
+
+        for in_use in [true, false] {
+            // Firmware was installed again since it last checked in, and that came back as a new display.
+            clock.advance(60);
+            let op = m.refresh();
+            run(&mut m, &ctx, op).await;
+            m.enrol.replaces = Some(Replaced {
+                id: state.device_id.clone(),
+                since: m.hub_now(Instant::now()),
+            });
+            m.enrol.stage = EnrolStage::Joined { name: "Desk".into() };
+            m.ask_remove_old();
+            clock.advance(60);
+            if in_use {
+                paired::snapshot(&state).await.unwrap();
+            }
+            let op = m.confirm_yes();
+            run(&mut m, &ctx, op).await;
+            assert_eq!(m.displays().len(), usize::from(in_use), "{:?}", m.notice);
+            assert_eq!(
+                said(&m).0,
+                if in_use {
+                    "The old Desk wasn't removed"
+                } else {
+                    "Removed the old Desk."
+                }
+            );
+        }
+        let _ = tx.send(());
+        server.await.unwrap().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

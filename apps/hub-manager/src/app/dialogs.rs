@@ -528,12 +528,6 @@ impl Manager {
         .child(name)
         .child(side_by_side(ssid, password))
         .children(keys)
-        .when(!installed, |d| {
-            d.child(
-                text::small("If the display has no firmware yet, choose Install firmware first.")
-                    .text_color(c(TEXT_FAINT)),
-            )
-        })
     }
 
     fn enrol_ready(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -812,7 +806,8 @@ impl Manager {
         }
         .enabled(idle)
         .on_click(|this: &mut Self, _, cx| {
-            this.prompt_open(cx, Picked::Package);
+            let opened = this.model.fw.install.opened;
+            this.prompt_open(cx, move |path| Picked::Package(path, opened));
         })
         .draw(self, window, cx);
         out = out.child(div().flex().child(file));
@@ -957,6 +952,7 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         Confirm::CloseWindow(Closing { leaves, .. }) => match leaves {
             Some(Unfinished::Installing { .. }) => "Keep installing",
             Some(Unfinished::Setup { .. }) => "Keep setting up",
+            Some(Unfinished::Sending { .. }) => "Keep sending",
             None => "Keep the app open",
         },
         _ => "Cancel",

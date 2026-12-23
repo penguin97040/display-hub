@@ -470,10 +470,11 @@ impl Manager {
         }
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let answer = cx.prompt_for_new_path(&dir, Some("display-setup.dhbundle.json"));
+        let details = self.model.enrol.details;
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = answer.await {
                 let _ = this.update(cx, |this, cx| {
-                    let op = this.model.pick(Picked::SetupFile(path));
+                    let op = this.model.pick(Picked::SetupFile(path, details));
                     this.run(op, cx);
                 });
             }

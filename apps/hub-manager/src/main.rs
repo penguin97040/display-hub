@@ -137,16 +137,13 @@ fn main() {
             Ok(true) => start = Some(Op::Refresh),
             Ok(false) => {
                 model.pair_again();
-                problem = Some(Guidance {
-                    tone: Tone::Problem,
-                    title: "This PC's credential is missing".into(),
-                    detail: "It isn't in the system's credential store any more. Pair again with a new pairing string."
-                        .into(),
-                    next: Next::None,
-                });
+                problem = Some(guidance::credential_missing());
             }
             // The first check of the hub is what it stopped.
-            Err(model::Failure::Store(e)) => problem = Some(guidance::from_store(&e).stopped_a_check()),
+            Err(model::Failure::Store(e)) => {
+                model.credential_unread = true;
+                problem = Some(guidance::from_store(&e).stopped_a_check());
+            }
             Err(_) => model.pair_again(),
         }
     }

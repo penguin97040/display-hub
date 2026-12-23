@@ -3,7 +3,7 @@
 //! available, callers say so and refuse to pair, rather than falling back to one.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use zeroize::Zeroizing;
 
@@ -21,9 +21,11 @@ pub struct OsStore {
     pub service: &'static str,
 }
 
-fn init() -> &'static Result<(), String> {
-    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
-    INIT.get_or_init(|| {
+/// Opens the store the first time it works. One that didn't open is tried again at the next call: it may
+/// have been started since.
+fn init() -> Result<(), String> {
+    static OPENED: Mutex<bool> = Mutex::new(false);
+    open_once(&OPENED, || {
         #[cfg(windows)]
         let store = windows_native_keyring_store::Store::new();
         // The user's login keychain, not the iCloud or "protected data" stores (those need a
@@ -43,8 +45,19 @@ fn init() -> &'static Result<(), String> {
     })
 }
 
+/// Runs `open` until it has worked once. Callers wait for one another, so it never runs twice at a time.
+fn open_once(opened: &Mutex<bool>, open: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    // If opening panicked, it hasn't been opened.
+    let mut opened = opened.lock().unwrap_or_else(|e| e.into_inner());
+    if !*opened {
+        open()?;
+        *opened = true;
+    }
+    Ok(())
+}
+
 fn entry(service: &str, account: &str) -> Result<keyring_core::Entry, String> {
-    init().clone()?;
+    init()?;
     keyring_core::Entry::new(service, account).map_err(|e| e.to_string())
 }
 
@@ -120,5 +133,25 @@ impl TokenStore for MemoryStore {
         self.check()?;
         self.items.lock().unwrap().remove(account);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_that_didnt_open_is_tried_again_and_one_that_did_is_kept() {
+        let opened = Mutex::new(false);
+        let mut tries = 0;
+        for works in [false, false, true, false] {
+            let result = open_once(&opened, || {
+                tries += 1;
+                works.then_some(()).ok_or_else(|| "not running".into())
+            });
+            // The last is never asked.
+            assert_eq!(result.is_ok(), tries == 3);
+        }
+        assert_eq!(tries, 3);
     }
 }

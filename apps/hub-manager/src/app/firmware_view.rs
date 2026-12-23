@@ -19,7 +19,11 @@ use crate::model::{KeyRow, PackageRow, Picked};
 
 impl Manager {
     /// Opens the system's file picker, then hands the chosen file to the model.
-    pub(super) fn prompt_open(&mut self, cx: &mut Context<Self>, what: fn(PathBuf) -> Picked) {
+    pub(super) fn prompt_open(
+        &mut self,
+        cx: &mut Context<Self>,
+        what: impl FnOnce(PathBuf) -> Picked + 'static,
+    ) {
         if self.ctx.is_none() {
             return;
         }

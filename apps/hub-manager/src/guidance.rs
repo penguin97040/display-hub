@@ -327,6 +327,15 @@ pub fn from_store(detail: &str) -> Guidance {
     )
 }
 
+/// The credential store works, but the saved hub's credential isn't in it.
+pub fn credential_missing() -> Guidance {
+    Guidance::problem(
+        "This PC's credential is missing",
+        "It isn't in the system's credential store any more. Pair again with a new pairing string.",
+        Next::PairAgain,
+    )
+}
+
 /// Why setup details didn't get to a display over USB. The heading says what happened, and the rest adds
 /// the reason or what to do, never the same again.
 pub fn from_usb(e: &UsbError) -> Guidance {
@@ -408,7 +417,7 @@ pub fn not_set_up(name: &str, unsure: bool) -> String {
 }
 
 /// Setup details went to `to`, though it was on `from` that firmware was just installed for `name`. The
-/// display there may be the same one, back on another port, or not: a line for each.
+/// display there may be the same one, back on another port, or not: a paragraph for each.
 pub fn sent_elsewhere(name: &str, from: &str, to: &str, unsure: bool) -> Guidance {
     let other = if unsure {
         format!("{name}, on {from}, may not be set up. If it doesn't appear under Displays in a few minutes, install")
@@ -418,9 +427,9 @@ pub fn sent_elsewhere(name: &str, from: &str, to: &str, unsure: bool) -> Guidanc
     Guidance::problem(
         &format!("The setup details went to {to} instead of {from}, without the firmware's keys"),
         format!(
-            "\nIf the display on {to} is {name}, plugged in again, it is set up but accepts no updates. To give it its keys, \
-             choose Reinstall firmware over USB in its … menu.\nIf it is a different display, {other} {name}'s firmware \
-             over USB again."
+            "\n\nIf the display on {to} is {name}, plugged in again, it is set up but accepts no updates. To give it its \
+             keys, choose Reinstall firmware over USB in its menu (the three dots on its card).\n\nIf it is a different \
+             display, {other} {name}'s firmware over USB again."
         ),
         Next::None,
     )
