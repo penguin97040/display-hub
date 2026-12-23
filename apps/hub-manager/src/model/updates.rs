@@ -197,7 +197,7 @@ impl Default for FirmwareUi {
     }
 }
 
-/// One package, as the Firmware screen lists it.
+/// One package, as Settings lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageRow {
     pub id: String,
@@ -218,7 +218,7 @@ pub struct PackageRow {
 }
 
 impl PackageRow {
-    /// Whether the Firmware screen offers it for an install over USB.
+    /// Whether the app offers it for an install over USB.
     pub fn for_usb_install(&self) -> bool {
         self.usb_install && !self.damaged
     }
@@ -351,6 +351,37 @@ impl Model {
         ))
     }
 
+    /// How many displays have an update waiting for someone to start it.
+    pub fn updates_waiting(&self, now: Instant) -> usize {
+        self.displays()
+            .iter()
+            .filter_map(|d| self.display_firmware(&d.id, now))
+            .filter(|fw| fw.available.is_some() && !fw.updating())
+            .count()
+    }
+
+    /// Whether a display is known to run the newest firmware there is for it. With nothing to
+    /// compare its version with, that isn't known, so the app doesn't say it.
+    pub fn up_to_date(&self, id: &str, now: Instant) -> bool {
+        let Some((d, fw)) = self
+            .displays()
+            .iter()
+            .find(|d| d.id == id)
+            .zip(self.display_firmware(id, now))
+        else {
+            return false;
+        };
+        let (Some(info), Some(running)) = (&d.device, &fw.version) else {
+            return false;
+        };
+        // The firmware that came with the app may be newer than anything the hub has.
+        let newer_here = self.bundled().is_some_and(|b| {
+            b.loaded.checked.manifest.device_type == info.device_type
+                && firmware::compare_versions(b.version(), running) == Some(std::cmp::Ordering::Greater)
+        });
+        fw.signed_by.is_some() && fw.available.is_none() && !fw.updating() && !newer_here
+    }
+
     /// Whether the app should check the hub more often: an update is on offer.
     pub(super) fn watching_offers(&self, now: Instant) -> bool {
         firmware::any_open_offer(self.displays(), self.hub_now(now))
@@ -462,7 +493,7 @@ impl Model {
             )
         } else {
             format!(
-                "{name} installs it at its next check, within about {}.",
+                "{name} installs it at its next check-in, within about {}.",
                 self.poll_text()
             )
         };
@@ -508,7 +539,7 @@ impl Model {
         } else if choice.unsure {
             format!("Install {} on {name}?", choice.version)
         } else {
-            format!("Update {name} to {}?", choice.version)
+            format!("Update {name} to firmware {}?", choice.version)
         };
         self.confirm = Some(Confirm::Update {
             display: display.to_string(),
@@ -563,7 +594,7 @@ impl Model {
             .find(|p| p.package_id == package)
             .map_or_else(String::new, |p| format!(" {}", p.firmware_version));
         let done = format!(
-            "Offered{version} to {name}. It installs it at its next check, within about {}. Its card shows how it \
+            "Offered{version} to {name}. It installs it at its next check-in, within about {}. Its card shows how it \
              goes.",
             self.poll_text()
         );
@@ -670,7 +701,9 @@ impl Model {
             open: true,
             ..InstallFlow::default()
         };
-        self.section = super::Section::Firmware;
+        // As for `open_enrol`.
+        self.notice = None;
+        self.section = super::Section::Displays;
     }
 
     pub fn close_install(&mut self) {
@@ -715,7 +748,7 @@ impl Model {
         i.open = true;
         i.loaded = Some(loaded);
         i.stage = InstallStage::Ready;
-        self.section = super::Section::Firmware;
+        self.section = super::Section::Displays;
     }
 
     /// Looks for ports once, as soon as a package is ready to install.
@@ -956,7 +989,7 @@ impl Model {
                 };
                 let mut detail = format!(
                     "{} {} on {port} accepted its setup details and its maker's keys, as {name}. It joins Wi-Fi and \
-                     checks in with the hub; the Displays screen updates when it does.",
+                     checks in with the hub; its card appears under Displays when it does.",
                     shown.device.device_type, shown.device.firmware_version
                 );
                 detail.push_str(&unsaved);
@@ -1015,7 +1048,7 @@ impl Model {
     /// The sentence for a notice when the owner's name for the maker's key wasn't saved, with a
     /// space before it; empty if it was, or there was none.
     fn maker_not_saved(&self, maker: &str, label: MakerName) -> String {
-        let later = "You can name the key on the Firmware screen, under Makers' keys";
+        let later = "You can name the key under Settings, in Makers' keys";
         match label {
             MakerName::Done => String::new(),
             MakerName::Failed(e) => {
@@ -1216,9 +1249,7 @@ mod tests {
     }
 
     #[test]
-    fn the_firmware_screen_has_its_own_section_and_lists_packages_newest_first() {
-        assert_eq!(Section::ALL[3], Section::Firmware);
-        assert_eq!(Section::Firmware.label(), "Firmware");
+    fn packages_are_listed_newest_first() {
         let (m, _) = with_firmware();
         let rows = m.package_rows();
         let versions: Vec<&str> = rows.iter().map(|r| r.version.as_str()).collect();
@@ -1230,6 +1261,73 @@ mod tests {
             (keys[0].packages, keys[0].trusted_by.as_slice()),
             (3, ["D".to_string()].as_slice())
         );
+    }
+
+    /// The offer a display's hub holds, as it says it.
+    fn offered(version: &str, state: &str) -> FirmwareOfferView {
+        FirmwareOfferView {
+            offer_id: "o".into(),
+            package_id: "b".repeat(64),
+            firmware_version: version.into(),
+            state: state.into(),
+            reason: None,
+            reported_version: None,
+            made_at: ts("2026-11-10T19:50:00Z"),
+            expires_at: ts("2026-11-11T19:50:00Z"),
+            updated_at: ts("2026-11-10T19:55:00Z"),
+            ended_at: (state == "installed").then(|| ts("2026-11-10T19:58:00Z")),
+        }
+    }
+
+    fn give_offer(m: &mut Model, offer: FirmwareOfferView) {
+        let d = &mut m.last.as_mut().unwrap().displays[0];
+        d.firmware.as_mut().unwrap().offer = Some(offer);
+    }
+
+    #[test]
+    fn an_update_waits_for_someone_until_it_is_started() {
+        let (mut m, now) = with_firmware();
+        assert_eq!(m.updates_waiting(now), 1);
+        assert!(!m.up_to_date("d", now));
+        for state in ["offered", "downloading"] {
+            give_offer(&mut m, offered("1.3.0-beta.1", state));
+            assert_eq!(m.updates_waiting(now), 0, "{state}");
+            assert!(!m.up_to_date("d", now), "{state}");
+        }
+        give_offer(&mut m, offered("1.3.0-beta.1", "failed"));
+        assert_eq!(m.updates_waiting(now), 1, "it can be started again");
+    }
+
+    #[test]
+    fn up_to_date_is_said_only_when_the_hub_has_the_version_to_compare() {
+        let (mut m, now) = with_firmware();
+        let packages = |m: &mut Model, keep: &[&str]| {
+            let shelf = m.last.as_mut().unwrap().firmware.as_mut().unwrap();
+            shelf
+                .packages
+                .retain(|p| keep.contains(&p.firmware_version.as_str()));
+        };
+        packages(&mut m, &["1.1.0", "1.2.0"]);
+        assert!(m.up_to_date("d", now));
+        assert_eq!(m.updates_waiting(now), 0);
+        packages(&mut m, &["1.1.0"]);
+        assert!(!m.up_to_date("d", now), "only something older is known");
+        m.last.as_mut().unwrap().displays[0].device = None;
+        assert!(!m.up_to_date("d", now), "it hasn't said what it runs");
+        assert!(!m.up_to_date("gone", now));
+    }
+
+    #[test]
+    fn updated_over_wifi_needs_the_offer_and_the_display_to_agree() {
+        let (mut m, now) = with_firmware();
+        let when = |m: &Model| m.display_firmware("d", now).unwrap().updated_over_wifi();
+        assert_eq!(when(&m), None, "never offered anything");
+        give_offer(&mut m, offered("1.2.0", "installed"));
+        assert_eq!(when(&m), Some(ts("2026-11-10T19:58:00Z")));
+        give_offer(&mut m, offered("1.1.0", "installed"));
+        assert_eq!(when(&m), None, "something else was installed since, over USB");
+        give_offer(&mut m, offered("1.2.0", "expired"));
+        assert_eq!(when(&m), None);
     }
 
     #[test]
@@ -1259,7 +1357,7 @@ mod tests {
         assert_eq!(up.version, "1.3.0-beta.1");
         m.ask_update("d", &up.package_id, now);
         let (title, detail, action) = m.confirm.as_ref().unwrap().question();
-        assert_eq!(title, "Update D to 1.3.0-beta.1?");
+        assert_eq!(title, "Update D to firmware 1.3.0-beta.1?");
         assert!(
             detail.contains("Signed by the key the hub calls \"Kea Displays\" (kkkk-"),
             "{detail}"
@@ -1275,7 +1373,7 @@ mod tests {
                 .as_deref(),
             Some("Release 1.3.0-beta.1.")
         );
-        assert_eq!(action, "Update");
+        assert_eq!(action, "Update display");
         // First yes: the second question, saying why. Nothing is sent yet.
         assert!(m.confirm_yes().is_none());
         let (title, detail, action) = m.confirm.as_ref().unwrap().question();
@@ -1359,16 +1457,20 @@ mod tests {
         let o = offer("rolled_back", None);
         let (title, detail) =
             crate::guidance::offer_words(&Phase::RolledBack, &o, Some("1.2.0"), "5 minutes", None);
-        assert_eq!(title, "Went back to 1.2.0");
+        assert_eq!(title, "The update didn't work");
         assert_eq!(
             detail,
-            "The update didn't start properly, so the display went back to 1.2.0. Nothing was lost."
+            "The new firmware didn't start properly, so the display went back to 1.2.0. Nothing was lost."
         );
         let words = |p: Phase| crate::guidance::offer_words(&p, &o, Some("1.2.0"), "5 minutes", None);
-        assert_eq!(words(Phase::Waiting).0, "Waiting for the display to check in");
-        assert!(words(Phase::Waiting).1.contains("within about 5 minutes"));
-        assert_eq!(words(Phase::Downloading).0, "Downloading 1.3.0-beta.1");
-        assert_eq!(words(Phase::Restarting).0, "Restarting into 1.3.0-beta.1");
+        assert_eq!(
+            words(Phase::Waiting).0,
+            "Waiting for its next check-in, within 5 minutes"
+        );
+        // Today's hub can't tell these two apart, so the card shows them as one step.
+        for p in [Phase::Downloading, Phase::Restarting] {
+            assert_eq!(words(p).0, "Downloading and installing firmware 1.3.0-beta.1");
+        }
         assert_eq!(words(Phase::Installed).0, "Updated to 1.3.0-beta.1");
         assert!(words(Phase::Expired).1.contains("24 hours"));
         assert!(words(Phase::Cancelled("package_deleted".into()))
@@ -1396,8 +1498,9 @@ mod tests {
         let fw = m.display_firmware("d", now).unwrap();
         assert_eq!(fw.trust, firmware::Trust::NoKeys);
         assert!(fw.available.is_none() && fw.others.is_empty());
+        m.section = Section::Settings;
         m.open_install();
-        assert_eq!(m.section, Section::Firmware);
+        assert_eq!(m.section, Section::Displays);
         assert!(m.fw.install.open);
     }
 
@@ -1513,7 +1616,7 @@ mod tests {
         assert_eq!(
             crate::guidance::paused_words("D"),
             "D has tried five updates recently and is pausing to protect its memory. It will try again after \
-             about four hours switched on. To update now, use Install firmware over USB."
+             about four hours switched on. To update now, use Reinstall firmware over USB in its … menu."
         );
         m.ask_update("d", &"c".repeat(64), now);
         let (_, detail, _) = m.confirm.as_ref().unwrap().question();
@@ -1780,7 +1883,7 @@ mod tests {
             retry.as_ref(),
         );
         assert!(
-            detail.contains("To try again, press Install 1.1.0, under Other versions on the hub."),
+            detail.contains("To try again, choose Install another version in its … menu, then 1.1.0."),
             "{detail}"
         );
         assert!(!detail.contains("Press Update"), "{detail}");
@@ -1788,6 +1891,13 @@ mod tests {
         assert_eq!(
             fw.retry(&"c".repeat(64)),
             Some(firmware::Retry::Update("1.3.0-beta.1".into()))
+        );
+        let retry = fw.retry(&"c".repeat(64));
+        let (_, detail) =
+            crate::guidance::offer_words(&Phase::Expired, &o, None, "5 minutes", retry.as_ref());
+        assert!(
+            detail.contains("Press Update over Wi-Fi to try 1.3.0-beta.1 again."),
+            "{detail}"
         );
         assert_eq!(fw.retry(&"z".repeat(64)), None);
     }

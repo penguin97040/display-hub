@@ -832,7 +832,7 @@ mod tests {
         let op = m.save_edit(Instant::now());
         run(&mut m, &ctx, op).await;
         let rows = m.page_rows(Instant::now());
-        assert_eq!(rows[2].quality, "MANUAL");
+        assert_eq!(rows[2].tag, "Typed in");
         let Shown::Meter(bars) = &rows[2].shown else {
             panic!("{:?}", rows[2].shown)
         };
@@ -929,9 +929,9 @@ mod tests {
             Some("On: Desk")
         );
         m.toggle_tick(&display, &first);
-        let op = m.save_ticks(&display);
+        let op = m.save_due_ticks();
         run(&mut m, &ctx, op).await;
-        assert!(!m.tick_view(&display).unwrap().dirty, "{:?}", m.notice);
+        assert!(!m.tick_view(&display).unwrap().saving, "{:?}", m.notice);
         assert_eq!(m.tick_view(&display).unwrap().ticked, 1);
         assert_eq!(
             m.page_rows(Instant::now())[0].on_displays.as_deref(),
@@ -1093,12 +1093,12 @@ mod own_helper_tests {
         run(&mut m, &ctx, op).await;
         assert_eq!(m.helpers()[0].feeds, ["bus-times", "nearby-flights"]);
         let rows = m.page_rows(Instant::now());
-        assert_eq!(rows[0].quality, "REPORTED");
+        assert_eq!(rows[0].tag, "Live, from bus-times");
         let Shown::List(items) = &rows[0].shown else {
             panic!("{:?}", rows[0].shown)
         };
         assert_eq!(items.len(), 1, "{items:?}");
-        assert_eq!(rows[1].quality, "REPORTED");
+        assert_eq!(rows[1].tag, "Live, from nearby-flights");
         assert_eq!(
             m.pages()[1].content.as_ref().and_then(|c| c.data.clone()),
             Some(flights)

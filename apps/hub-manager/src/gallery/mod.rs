@@ -12,6 +12,7 @@
 //! To add a screen, write a function that makes its view from made-up state and name it in
 //! [`SCENES`]. `tools/winshot.ps1` takes the pictures.
 
+mod displays;
 mod sample;
 mod sheet;
 
@@ -33,57 +34,43 @@ const SCENES: &[(&str, Scene)] = &[
     ("previews-states", |_, cx| sheet::view(sheet::Shown::States, cx)),
     ("previews-sizes", |_, cx| sheet::view(sheet::Shown::Sizes, cx)),
     ("previews-planned", |_, cx| sheet::view(sheet::Shown::Planned, cx)),
-    ("displays", |_, cx| sample::view(sample::State::default(), cx)),
-    ("displays-one", |_, cx| {
-        sample::view(
-            sample::State {
-                one: true,
-                ..Default::default()
-            },
-            cx,
-        )
-    }),
-    ("displays-offline", |_, cx| {
-        sample::view(
-            sample::State {
-                offline: true,
-                ..Default::default()
-            },
-            cx,
-        )
-    }),
-    ("displays-updating", |_, cx| {
-        sample::view(
-            sample::State {
-                updating: true,
-                ..Default::default()
-            },
-            cx,
-        )
-    }),
-    ("displays-menu", |_, cx| {
-        sample::view(
-            sample::State {
-                menu: true,
-                ..Default::default()
-            },
-            cx,
-        )
-    }),
-    ("update-dialog", |_, cx| {
-        sample::view(
-            sample::State {
-                asking: Some(sample::Ask::Update),
-                ..Default::default()
-            },
-            cx,
-        )
-    }),
+    ("displays", displays::two),
+    ("displays-one", displays::one),
+    ("displays-three", displays::three),
+    ("displays-none", displays::none),
+    ("displays-checklist", displays::checklist),
+    ("displays-no-pages", displays::no_pages),
+    ("displays-offline", displays::offline),
+    ("displays-never-answered", displays::never_answered),
+    ("displays-waiting", displays::waiting),
+    ("displays-paused", displays::paused),
+    ("displays-downloading", displays::downloading),
+    ("displays-restarting", displays::restarting),
+    ("displays-rolled-back", displays::rolled_back),
+    ("displays-failed", displays::failed),
+    ("displays-no-keys", displays::no_keys),
+    ("displays-old-hub", displays::old_hub),
+    ("displays-full", displays::full),
+    ("displays-long", displays::long),
+    ("displays-saving", displays::saving),
+    ("displays-not-saved", displays::not_saved),
+    ("displays-menu", displays::menu),
+    ("displays-remove", displays::remove),
+    ("displays-update", displays::update),
+    ("displays-older", displays::older),
+    ("displays-versions", displays::versions),
+    ("displays-add", displays::add),
+    ("displays-add-problem", displays::add_problem),
+    ("displays-add-ports", displays::add_ports),
+    ("displays-add-waiting", displays::add_waiting),
+    ("displays-install", displays::install),
+    ("displays-installing", displays::installing),
+    // A step of the Add a display drawn in the mock-up, until the real one is built.
     ("add-display-dialog", |_, cx| {
         sample::view(
             sample::State {
-                asking: Some(sample::Ask::Add),
-                ..Default::default()
+                ask: sample::Ask::Add,
+                busy: false,
             },
             cx,
         )
@@ -92,9 +79,8 @@ const SCENES: &[(&str, Scene)] = &[
     ("dialog-work", |_, cx| {
         sample::view(
             sample::State {
-                asking: Some(sample::Ask::Work),
-                work: true,
-                ..Default::default()
+                ask: sample::Ask::Work,
+                busy: false,
             },
             cx,
         )
@@ -103,10 +89,8 @@ const SCENES: &[(&str, Scene)] = &[
     ("dialog-working", |_, cx| {
         sample::view(
             sample::State {
-                asking: Some(sample::Ask::Work),
-                work: true,
+                ask: sample::Ask::Work,
                 busy: true,
-                ..Default::default()
             },
             cx,
         )

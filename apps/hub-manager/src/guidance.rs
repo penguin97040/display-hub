@@ -186,7 +186,7 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             "Can't reach the hub",
             format!(
                 "Nothing answered at {address}. Check the Raspberry Pi is switched on and on the same network as this \
-                 PC. Displays keep showing their last figures in the meantime."
+                 computer. Your displays keep showing their last pages."
             ),
             Next::Retry,
         ),
@@ -411,16 +411,17 @@ pub fn signer_phrase(s: &Signer) -> String {
 pub fn paused_words(name: &str) -> String {
     format!(
         "{name} has tried five updates recently and is pausing to protect its memory. It will try again after \
-         about four hours switched on. To update now, use Install firmware over USB."
+         about four hours switched on. To update now, use Reinstall firmware over USB in its … \
+         menu."
     )
 }
 
 /// How to try an offer's package again, by the button the card shows for it.
 fn try_again(retry: Option<&Retry>) -> String {
     match retry {
-        Some(Retry::Update(v)) => format!("Press Update to {v} to try again."),
+        Some(Retry::Update(v)) => format!("Press Update over Wi-Fi to try {v} again."),
         Some(Retry::Install(v)) => {
-            format!("To try again, press Install {v}, under Other versions on the hub.")
+            format!("To try again, choose Install another version in its … menu, then {v}.")
         }
         None => "To try again, add its package to the hub again.".into(),
     }
@@ -440,17 +441,17 @@ pub fn offer_words(
     let still = format!("It still runs {now_runs}.");
     match phase {
         Phase::Waiting => (
-            "Waiting for the display to check in".into(),
-            format!("It acts on the update to {v} at its next check, within about {poll}."),
+            format!("Waiting for its next check-in, within {poll}"),
+            format!("It installs firmware {v} then."),
         ),
         Phase::Downloading => (
-            format!("Downloading {v}"),
-            "The display checks the package before it writes anything.".into(),
+            format!("Downloading and installing firmware {v}"),
+            "It checks the firmware before it writes anything.".into(),
         ),
         Phase::Restarting => (
-            format!("Restarting into {v}"),
-            "The display is starting the new firmware and checking in with the hub. If it doesn't start \
-             properly within five minutes, it goes back by itself."
+            format!("Downloading and installing firmware {v}"),
+            "It should be starting the new firmware by now. If that doesn't start properly within five minutes, \
+             it goes back by itself."
                 .into(),
         ),
         Phase::Installed => (format!("Updated to {v}"), String::new()),
@@ -461,16 +462,16 @@ pub fn offer_words(
                 .or(running)
                 .unwrap_or("its previous version");
             (
-                format!("Went back to {back}"),
+                "The update didn't work".into(),
                 format!(
-                    "The update didn't start properly, so the display went back to {back}. Nothing was lost."
+                    "The new firmware didn't start properly, so the display went back to {back}. Nothing was lost."
                 ),
             )
         }
         Phase::Refused(r) => {
             let why = match r {
                 ReportReason::NoTrustedKeys => {
-                    "It trusts no firmware keys, so it refuses every update. Use Install firmware over USB once to \
+                    "It trusts no firmware keys, so it refuses every update. Use Reinstall firmware over USB once to \
                      give it its maker's keys."
                 }
                 ReportReason::TooLarge => "The firmware is too big for the display's spare space.",
@@ -507,7 +508,7 @@ pub fn offer_words(
                 }
                 ReportReason::Flash => format!(
                     "The display couldn't write the firmware to its memory. {again} If it keeps failing, use \
-                     Install firmware over USB."
+                     Reinstall firmware over USB."
                 ),
                 _ => "The display reported a problem this app doesn't know.".into(),
             };

@@ -111,6 +111,14 @@ fn usable<H: Clone>(handles: &Handles<H>, is: impl Fn(&SharedString, &H) -> bool
         .map(|(_, (h, _))| h.clone())
 }
 
+/// The handle with focus, if its control was drawn turned off.
+fn turned_off<H: Clone>(handles: &Handles<H>, focused: impl Fn(&H) -> bool) -> Option<H> {
+    handles
+        .values()
+        .find(|(h, at)| *at == Presence::Off && focused(h))
+        .map(|(h, _)| h.clone())
+}
+
 /// Ends a frame: drops the handles it didn't draw, and tells whether the one with focus belongs to a
 /// control that can't have it any more.
 fn end_frame<H>(handles: &mut Handles<H>, focused: impl Fn(&H) -> bool) -> bool {
@@ -134,6 +142,9 @@ pub struct Kit<V: View> {
     field_bounds: field::Drawn<V::Field>,
     /// The field a pressed mouse button is selecting in, until the button is released.
     dragging: Option<V::Field>,
+    /// The control that lost focus only because it was turned off, to have it again if it is turned
+    /// on before focus goes anywhere else.
+    waiting: Option<FocusHandle>,
     scrolls: HashMap<SharedString, ScrollHandle>,
     /// Focus has just moved by keyboard, so whatever has it may need scrolling into view.
     tabbed: bool,
@@ -167,6 +178,7 @@ impl<V: View> Kit<V> {
             pressed: None,
             field_bounds: Rc::default(),
             dragging: None,
+            waiting: None,
             scrolls: HashMap::new(),
             tabbed: false,
             reached: Rc::default(),
@@ -217,15 +229,32 @@ impl<V: View> Kit<V> {
     }
 
     /// Ends the frame for the focus handles. If the control with focus went away or was turned off,
-    /// the dialog or the window takes it.
+    /// the dialog or the window takes it, and gives it back if it is only off for a while.
     fn prune_focus(&mut self, window: &mut Window, cx: &mut Context<V>) {
+        let holder = match &self.dialog {
+            Some(d) => d.panel.clone(),
+            None => self.root.clone(),
+        };
+        let off = turned_off(&self.focus, |h| h.is_focused(window));
+        let again = self
+            .waiting
+            .as_ref()
+            .and_then(|w| usable(&self.focus, |_, h| h == w));
         let lost = end_frame(&mut self.focus, |h| h.is_focused(window));
+        if off.is_some() {
+            self.waiting = off;
+        } else if !holder.is_focused(window) {
+            self.waiting = None;
+        } else if let Some(again) = again {
+            self.waiting = None;
+            // As in `dialog::settle`: a redraw can't be asked for while drawing.
+            cx.defer_in(window, move |_, window, cx| {
+                window.focus(&again, cx);
+                cx.notify();
+            });
+        }
         if lost || window.focused(cx).is_none() {
-            let to = match &self.dialog {
-                Some(d) => d.panel.clone(),
-                None => self.root.clone(),
-            };
-            window.focus(&to, cx);
+            window.focus(&holder, cx);
         }
     }
 }
@@ -574,6 +603,13 @@ mod tests {
         assert!(end_frame(&mut handles(), |h| *h == 2), "turned off");
         assert!(end_frame(&mut handles(), |h| *h == 3), "gone");
         assert!(!end_frame(&mut handles(), |_| false), "focus is elsewhere");
+    }
+
+    #[test]
+    fn only_a_control_that_is_turned_off_is_waited_for() {
+        assert_eq!(turned_off(&handles(), |h| *h == 2), Some(2));
+        assert_eq!(turned_off(&handles(), |h| *h == 1), None, "still usable");
+        assert_eq!(turned_off(&handles(), |h| *h == 3), None, "gone for good");
     }
 
     #[test]

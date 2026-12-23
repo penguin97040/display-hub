@@ -4,10 +4,7 @@
 
 use std::sync::Arc;
 
-use gpui::{
-    canvas, div, fill, point, prelude::*, px, rgb, size, svg, Bounds, Div, FontFeatures, FontWeight, Hsla,
-    IntoElement, Pixels, SharedString,
-};
+use gpui::{div, prelude::*, px, rgb, svg, Div, FontFeatures, FontWeight, Hsla, SharedString};
 
 use crate::assets::Assets;
 use crate::theme::*;
@@ -19,7 +16,6 @@ pub fn c(v: u32) -> Hsla {
 /// Sizes that follow the window, as the CSS `clamp()`s do.
 #[derive(Clone, Copy, Debug)]
 pub struct Metrics {
-    pub width: f32,
     pub gutter: f32,
     pub gap: f32,
     pub pad: f32,
@@ -32,7 +28,6 @@ impl Metrics {
     pub fn for_width(width: f32) -> Self {
         let clamp = |v: f32, lo: f32, hi: f32| v.clamp(lo, hi);
         Self {
-            width,
             gutter: clamp(width * 0.025, 12.0, 48.0),
             gap: clamp(width * 0.01, 8.0, PANEL_GAP),
             pad: clamp(width * 0.015, 16.0, 28.0),
@@ -386,58 +381,6 @@ pub fn mark(name: &str, size: f32, colour: u32) -> gpui::Svg {
         .size(px(size))
         .flex_none()
         .text_color(c(colour))
-}
-
-/// The NZ mark: the Southern Cross in orange, and the words that carry its meaning.
-pub fn nz_mark() -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(11.0))
-        .child(
-            svg()
-                .path(Assets::path("nz"))
-                .w(px(17.6))
-                .h(px(22.0))
-                .flex_none()
-                .text_color(c(BEAK)),
-        )
-        .child(label("Aotearoa New Zealand"))
-}
-
-/// The static pattern: a 2 px square every 14 px, and a 4 px square every 112 px, from the window's
-/// top left so it stays still as content scrolls over it.
-pub fn pattern() -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        |bounds: Bounds<Pixels>, _, window, _| {
-            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let start = |o: f32, pitch: f32| (o / pitch).ceil() * pitch - o;
-            let rest = c(FIELD_REST);
-            let node = c(FIELD_NODE);
-            let mut y = start(oy, PATTERN_PITCH);
-            while y < h {
-                let mut x = start(ox, PATTERN_PITCH);
-                while x < w {
-                    let (ax, ay) = (x + ox, y + oy);
-                    let is_node =
-                        (ax % PATTERN_NODE_PITCH).abs() < 0.5 && (ay % PATTERN_NODE_PITCH).abs() < 0.5;
-                    let (s, colour) = if is_node { (4.0, node) } else { (2.0, rest) };
-                    window.paint_quad(fill(
-                        Bounds::new(point(px(ax), px(ay)), size(px(s), px(s))),
-                        colour,
-                    ));
-                    x += PATTERN_PITCH;
-                }
-                y += PATTERN_PITCH;
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
 }
 
 #[cfg(test)]

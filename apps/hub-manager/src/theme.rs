@@ -11,16 +11,8 @@ pub const MUTED: u32 = 0x8f8f8f;
 pub const TEXT: u32 = 0xf2f2f2;
 /// The single accent. At most 5% of any view at rest; black text on it, never white.
 pub const BEAK: u32 = 0xdb7700;
-/// Static pattern: idle cells and every eighth cell. Never text.
-pub const FIELD_REST: u32 = 0x2c2c2c;
-pub const FIELD_NODE: u32 = 0x4d4d4d;
-
 pub const FONT_BODY: &str = "Geist";
 pub const FONT_MONO: &str = "Geist Mono";
-
-/// Static pattern pitch: a 2px square every 14px, a 4px square every 112px.
-pub const PATTERN_PITCH: f32 = 14.0;
-pub const PATTERN_NODE_PITCH: f32 = 112.0;
 
 /// Label: 0.7rem mono, 0.1em tracking, upper case.
 pub const LABEL_SIZE: f32 = 11.2;

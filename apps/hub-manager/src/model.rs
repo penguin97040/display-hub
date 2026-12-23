@@ -14,8 +14,9 @@ use hub_core::api::{
     DisplayView, EnrolmentGrant, HelperInvite, HelperView, HubStatus, NewHelper, NewPage, PageChange,
     PageContentInput, PageView,
 };
+use hub_core::build::{build_snapshot, DEFAULT_REFRESH_SECONDS};
 use hub_core::freshness::{short_duration, Freshness};
-use hub_core::model::{clean_title, feed_rule, valid_feed};
+use hub_core::model::{clean_title, feed_rule, valid_feed, StoredPage};
 use hub_core::Source;
 use hub_protocol::limits::{MAX_PAGES, MAX_TITLE_LEN};
 use hub_protocol::pairing::PairingString;
@@ -46,34 +47,31 @@ pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
 pub const WATCH_EVERY: Duration = Duration::from_secs(5);
 /// How soon a background refresh is tried again after its first miss, before anything is said.
 pub const RETRY_SOON: Duration = Duration::from_secs(5);
+/// A display is online while its last check-in is within this many of the times it waits between
+/// check-ins: 15 minutes by default.
+pub const ONLINE_POLLS: i64 = 3;
 /// Background refreshes that must miss in a row before the manager says the hub can't be reached.
 /// One miss is usually a VPN or Wi-Fi hiccup on a single connection.
 pub const QUIET_MISSES: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
-    Overview,
-    Pages,
+    /// Home.
     Displays,
-    Firmware,
+    Pages,
+    Hub,
     Settings,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [
-        Section::Overview,
-        Section::Pages,
-        Section::Displays,
-        Section::Firmware,
-        Section::Settings,
-    ];
+    /// In the top bar's order.
+    pub const ALL: [Section; 4] = [Section::Displays, Section::Pages, Section::Hub, Section::Settings];
 
     pub fn label(self) -> &'static str {
         match self {
-            Section::Overview => "Overview",
-            Section::Pages => "Pages",
             Section::Displays => "Displays",
-            Section::Firmware => "Firmware",
+            Section::Pages => "Pages",
+            Section::Hub => "Hub",
             Section::Settings => "Settings",
         }
     }
@@ -275,6 +273,11 @@ pub enum Busy {
     Saving {
         done: String,
     },
+    /// Saving the pages ticked on a display: `sent` is all of them.
+    Ticking {
+        display: String,
+        sent: Vec<String>,
+    },
     /// Offering an update to a display; `done` is said once it is made.
     Offering {
         done: String,
@@ -313,7 +316,7 @@ impl Busy {
         match self {
             Busy::Pairing => "Pairing",
             Busy::Refreshing => "Checking the hub",
-            Busy::Saving { .. } | Busy::Naming { .. } => "Saving",
+            Busy::Saving { .. } | Busy::Ticking { .. } | Busy::Naming { .. } => "Saving",
             Busy::Offering { .. } => "Offering the update",
             Busy::Adding { .. } => "Adding",
             Busy::Enrolling => "Preparing setup details",
@@ -408,14 +411,15 @@ impl Confirm {
         match self {
             Confirm::RemovePage { title, .. } => (
                 format!("Remove {title}?"),
-                "Displays stop showing it on their next poll. What it holds is deleted.".into(),
+                "Displays stop showing it at their next check-in. What it holds is deleted.".into(),
                 "Remove page",
             ),
             Confirm::RevokeDisplay { name, .. } => (
                 format!("Remove {name}?"),
-                "Its credential stops working straight away, and it shows that it needs setting up again. To use it \
-                 again, factory-reset it and add it as a new display."
-                    .into(),
+                format!(
+                    "{name} loses access straight away. To use it again, hold its BOOT button for 10 seconds, then \
+                     add it over USB."
+                ),
                 "Remove display",
             ),
             Confirm::RevokeHelper { label, .. } => (
@@ -428,7 +432,7 @@ impl Confirm {
             Confirm::RemovePackage { title, detail, .. } => {
                 (format!("Remove {title}?"), detail.clone(), "Remove package")
             }
-            Confirm::Update { title, detail, .. } => (title.clone(), detail.clone(), "Update"),
+            Confirm::Update { title, detail, .. } => (title.clone(), detail.clone(), "Update display"),
             Confirm::UpdateAgain { title, detail, .. } => (title.clone(), detail.clone(), "Install anyway"),
             Confirm::RevokePublisher { label, .. } => (
                 format!("Remove the publisher {label}?"),
@@ -459,13 +463,38 @@ pub fn source_label(s: Source) -> &'static str {
     }
 }
 
-pub fn quality_tag(q: DataQuality) -> &'static str {
-    match q {
-        DataQuality::Demo => "DEMO",
-        DataQuality::ProviderReported => "REPORTED",
-        DataQuality::Estimated => "ESTIMATE",
-        DataQuality::Manual => "MANUAL",
-        DataQuality::Unavailable | DataQuality::Unrecognised => "UNAVAILABLE",
+/// What a page's data is, in a few words. Only a helper's data is ever "live", and only while it is
+/// fresh: a hub keeps the last figures it was sent for ever, and calls them reported however old.
+/// What was typed in doesn't go out of date by itself.
+pub fn page_tag(p: &PageView, hub_now: Option<Timestamp>) -> String {
+    let content = p.content.as_ref();
+    let quality = content.map_or(DataQuality::Unavailable, |c| c.quality);
+    if p.source == Source::Demo || quality == DataQuality::Demo {
+        return "Sample data".into();
+    }
+    let Some(updated) = content
+        .filter(|c| c.data.as_ref().is_some_and(|d| !d.is_null()) && quality.shows_figures())
+        .and_then(|c| c.updated_at)
+    else {
+        return "No data".into();
+    };
+    match p.source {
+        Source::Manual => "Typed in".into(),
+        Source::Helper => {
+            let fresh =
+                hub_now.is_some_and(|now| updated.seconds_until(now) <= i64::from(p.stale_after_seconds));
+            let what = if quality == DataQuality::Estimated {
+                "Estimate"
+            } else {
+                "Live"
+            };
+            match (&p.feed, fresh) {
+                (_, false) => "Out of date".into(),
+                (Some(feed), true) => format!("{what}, from {feed}"),
+                (None, true) => what.into(),
+            }
+        }
+        Source::Demo | Source::None => "No data".into(),
     }
 }
 
@@ -805,7 +834,8 @@ pub struct PageRow {
     pub kind: String,
     /// Where the content comes from, in words.
     pub origin: String,
-    pub quality: &'static str,
+    /// See [`page_tag`].
+    pub tag: String,
     pub freshness: String,
     pub stale: bool,
     pub note: Option<String>,
@@ -828,20 +858,19 @@ pub struct TickRow {
     pub can_change: bool,
 }
 
-/// A display's "Pages on this display" list, with any changes not yet saved.
+/// A display's page ticks, as the person last set them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TickView {
     pub rows: Vec<TickRow>,
     pub ticked: usize,
-    pub dirty: bool,
+    /// Some of these ticks are still on their way to the hub.
+    pub saving: bool,
     /// Ten are ticked, so the rest can't be.
     pub full: bool,
-    /// Whether this can be saved: at most ten ticked.
-    pub can_save: bool,
 }
 
 impl TickView {
-    /// "3 of 10 ticked".
+    /// "3 of 10".
     pub fn count_text(&self) -> String {
         format!("{} of {MAX_PAGES}", self.ticked)
     }
@@ -849,10 +878,9 @@ impl TickView {
     /// The plain note under the list, if it has something to say.
     pub fn note(&self) -> Option<String> {
         if self.ticked > MAX_PAGES {
-            let extra = self.ticked - MAX_PAGES;
             Some(format!(
-                "A display shows at most {MAX_PAGES} pages. This one has {} ticked and shows only the first \
-                 {MAX_PAGES}. Untick {extra} to save.",
+                "A display shows at most {MAX_PAGES} pages. This one has {} ticked, so it shows only the first \
+                 {MAX_PAGES}.",
                 self.ticked
             ))
         } else if self.full && self.rows.len() > MAX_PAGES {
@@ -863,6 +891,14 @@ impl TickView {
             None
         }
     }
+}
+
+/// When a display last checked in with the hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckIn {
+    /// It checked in lately, by [`ONLINE_POLLS`].
+    pub online: bool,
+    pub words: String,
 }
 
 /// Inviting a helper on another computer: `usage-helper` for the usage feeds, or `hub-send` for
@@ -930,9 +966,10 @@ pub struct Model {
     pub pc_name: Field,
     pub add: AddFlow,
     pub edit: Option<EditPage>,
-    /// Tick changes not yet saved: per display, page id to whether it should be ticked. Only what
-    /// the person changed, so a page added meanwhile follows the hub.
-    pub tick_changes: HashMap<String, HashMap<String, bool>>,
+    /// Tick changes waiting to be sent: per display, page id to whether it should be ticked. Only
+    /// what the person changed, so a page added meanwhile follows the hub. A display's changes leave
+    /// here when their save starts, and then they are in [`Busy::Ticking`].
+    tick_changes: HashMap<String, HashMap<String, bool>>,
     pub enrol: Enrol,
     pub helper: HelperForm,
     /// The person closed the setup checklist (kept in `manager.json`).
@@ -941,7 +978,7 @@ pub struct Model {
     guide_save_pending: Option<bool>,
     /// The install command was put on the clipboard.
     pub install_copied: bool,
-    /// The Firmware screen.
+    /// Display firmware on the hub, and installing over USB.
     pub fw: FirmwareUi,
     /// The keys from an install whose setup details weren't sent, for the next Add a display to
     /// the same port.
@@ -958,15 +995,21 @@ pub const INSTALL_COMMAND: &str = "sudo bash display-hub-pi/install.sh";
 /// For a pairing string that has expired or was lost.
 pub const NEW_PAIRING_COMMAND: &str = "sudo -u display-hub hubd pair-admin";
 
-/// One line of the setup checklist on the Overview.
+/// One line of the setup checklist on Displays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuideItem {
     pub title: &'static str,
     pub help: &'static str,
     /// Ticked off by what the hub really has, not by clicking.
     pub done: bool,
-    /// Where to go to do it.
-    pub go: Section,
+    /// Where to do it, when that isn't on the display cards under the checklist.
+    pub go: Option<GuideGo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuideGo {
+    AddDisplay,
+    Pages,
 }
 
 impl Model {
@@ -976,7 +1019,7 @@ impl Model {
         Self {
             hub,
             needs_pairing: false,
-            section: Section::Overview,
+            section: Section::Displays,
             last: None,
             refreshed_at: None,
             answered_at: None,
@@ -1062,21 +1105,21 @@ impl Model {
         Some(vec![
             GuideItem {
                 title: "Add a display",
-                help: "Plug it into this PC with a USB cable. The app sets it up for you.",
+                help: "Plug it into this computer with a USB cable.",
                 done: !self.displays().is_empty(),
-                go: Section::Displays,
+                go: Some(GuideGo::AddDisplay),
             },
             GuideItem {
                 title: "Add a page",
                 help: "A page is one thing to show, such as your usage limits. Pick one from a template.",
                 done: !self.pages().is_empty(),
-                go: Section::Pages,
+                go: Some(GuideGo::Pages),
             },
             GuideItem {
                 title: "Choose what a display shows",
-                help: "Tick the pages you want on each display.",
+                help: "Tick its pages on its card.",
                 done: shows,
-                go: Section::Displays,
+                go: None,
             },
         ])
     }
@@ -1093,7 +1136,7 @@ impl Model {
 
     /// Settings: brings the guide back.
     pub fn show_guide_again(&mut self) -> Option<Op> {
-        self.section = Section::Overview;
+        self.section = Section::Displays;
         self.set_guide(false)
     }
 
@@ -1223,7 +1266,7 @@ impl Model {
             .as_ref()
             .map_or(300, |r| r.preview.refresh_after_seconds);
         format!(
-            "Displays show it on their next check, within about {}.",
+            "Displays show it at their next check-in, within about {}.",
             minutes(s)
         )
     }
@@ -1322,11 +1365,25 @@ impl Model {
         }
     }
 
-    /// What Escape closes: the innermost thing shown on the current section, else the notice.
+    /// What Escape closes: a dialog, else the innermost thing shown on the current section, else the
+    /// notice. A dialog stays while something it started is running.
     pub fn escape(&mut self) {
-        let idle = self.busy.is_none();
+        let idle = !self.working();
         if self.confirm.is_some() {
             self.confirm_no();
+            return;
+        }
+        // Drawn over whichever section is showing.
+        if self.fw.install.open {
+            if idle {
+                self.close_install();
+            }
+            return;
+        }
+        if self.enrol.open {
+            if idle {
+                self.close_enrol();
+            }
             return;
         }
         match self.section {
@@ -1341,16 +1398,7 @@ impl Model {
                     self.notice = None;
                 }
             }
-            Section::Displays if self.enrol.open && idle => self.close_enrol(),
-            Section::Firmware => {
-                if self.fw.label_edit.is_some() {
-                    self.cancel_label();
-                } else if self.fw.install.open && idle {
-                    self.close_install();
-                } else {
-                    self.notice = None;
-                }
-            }
+            Section::Settings if self.fw.label_edit.is_some() => self.cancel_label(),
             _ => self.notice = None,
         }
     }
@@ -1543,7 +1591,7 @@ impl Model {
         Some(op)
     }
 
-    /// The note under a page on the Overview. The hub's "no source" wording is for displays; here
+    /// The note under a page in the Hub section's list of what displays show. The hub's "no source" wording is for displays; here
     /// it says what the page is waiting for, by where its content comes from.
     pub fn preview_note(&self, page: &hub_protocol::Page) -> Option<String> {
         let note = page.note.clone()?;
@@ -1567,7 +1615,6 @@ impl Model {
             .iter()
             .map(|p| {
                 let content = p.content.as_ref();
-                let quality = content.map_or(DataQuality::Unavailable, |c| c.quality);
                 let updated = content.and_then(|c| c.updated_at);
                 let (freshness, stale) = match (p.source, updated, hub_now) {
                     (Source::Demo, _, _) => ("Sample content".into(), false),
@@ -1587,11 +1634,7 @@ impl Model {
                     title: p.title.clone(),
                     kind: kind_label(&p.kind),
                     origin: origin_text(p.source, p.feed.as_deref()),
-                    quality: if p.source == Source::Demo {
-                        "DEMO"
-                    } else {
-                        quality_tag(quality)
-                    },
+                    tag: page_tag(p, hub_now),
                     freshness,
                     stale,
                     note: content.and_then(|c| c.note.clone()),
@@ -1644,10 +1687,17 @@ impl Model {
         })
     }
 
-    /// The pages ticked on a display now: what the hub has, with any unsaved changes on top.
+    /// What the hub has ticked on a display, or will have once the save under way is answered.
+    fn saved_ticks(&self, display: &str) -> Option<&[String]> {
+        match &self.busy {
+            Some(Busy::Ticking { display: d, sent }) if d == display => Some(sent),
+            _ => self.last.as_ref()?.ticks.get(display).map(Vec::as_slice),
+        }
+    }
+
+    /// The pages ticked on a display now, with changes still waiting to be sent.
     fn effective_ticks(&self, display: &str) -> Option<HashSet<String>> {
-        let saved = self.last.as_ref()?.ticks.get(display)?;
-        let mut on: HashSet<String> = saved.iter().cloned().collect();
+        let mut on: HashSet<String> = self.saved_ticks(display)?.iter().cloned().collect();
         for (page, want) in self.tick_changes.get(display).into_iter().flatten() {
             if *want {
                 on.insert(page.clone());
@@ -1656,6 +1706,37 @@ impl Model {
             }
         }
         Some(on)
+    }
+
+    /// The pages a display shows, just as the hub sends them to it. `None` if the hub doesn't say
+    /// which they are.
+    pub fn display_pages(&self, display: &str, now: Instant) -> Option<Vec<hub_protocol::Page>> {
+        let on = self.effective_ticks(display)?;
+        let pages: Vec<StoredPage> = self
+            .pages()
+            .iter()
+            .filter(|p| on.contains(&p.id))
+            .take(MAX_PAGES)
+            .map(|p| StoredPage {
+                id: p.id.clone(),
+                title: p.title.clone(),
+                kind: p.kind.clone(),
+                source: p.source,
+                feed: p.feed.clone(),
+                stale_after_seconds: p.stale_after_seconds,
+                content: p.content.clone(),
+                template: p.template.clone(),
+                settings: p.settings.clone(),
+            })
+            .collect();
+        Some(build_snapshot(self.hub_now(now)?, self.poll_seconds(), &pages).pages)
+    }
+
+    /// How long a display waits between check-ins.
+    fn poll_seconds(&self) -> u32 {
+        self.last
+            .as_ref()
+            .map_or(DEFAULT_REFRESH_SECONDS, |r| r.preview.refresh_after_seconds)
     }
 
     /// A display's "Pages on this display" list. `None` if the hub's answer had nothing for it.
@@ -1684,13 +1765,14 @@ impl Model {
         Some(TickView {
             rows,
             ticked,
-            dirty: self.tick_changes.get(display).is_some_and(|c| !c.is_empty()),
+            saving: self.tick_changes.contains_key(display)
+                || matches!(&self.busy, Some(Busy::Ticking { display: d, .. }) if d == display),
             full: ticked >= MAX_PAGES,
-            can_save: ticked <= MAX_PAGES,
         })
     }
 
-    /// Ticks or unticks a page on a display. Ticking past ten does nothing.
+    /// Ticks or unticks a page on a display. Ticking past ten does nothing. The change waits for
+    /// [`Model::save_due_ticks`].
     pub fn toggle_tick(&mut self, display: &str, page: &str) {
         let Some(on) = self.effective_ticks(display) else {
             return;
@@ -1704,12 +1786,10 @@ impl Model {
             return;
         }
         let saved = self
-            .last
-            .as_ref()
-            .and_then(|r| r.ticks.get(display))
+            .saved_ticks(display)
             .is_some_and(|t| t.iter().any(|x| x == page));
         let changes = self.tick_changes.entry(display.to_string()).or_default();
-        // Back to what the hub has: nothing to save for this page.
+        // Back to what the hub has, or is being sent: nothing more to save for this page.
         if want == saved {
             changes.remove(page);
         } else {
@@ -1720,39 +1800,69 @@ impl Model {
         }
     }
 
-    /// Drops a display's unsaved tick changes.
-    pub fn cancel_ticks(&mut self, display: &str) {
-        self.tick_changes.remove(display);
-    }
-
-    /// Saves a display's ticks. Nothing is sent when nothing changed, or when more than ten are ticked.
-    pub fn save_ticks(&mut self, display: &str) -> Option<Op> {
-        let view = self.tick_view(display)?;
-        if !view.dirty || !view.can_save {
+    /// Sends the first display's waiting tick changes, once nothing else is running. Call it after a
+    /// tick and after every answer: ticks made while something runs then go one display at a time,
+    /// and several on one display go together.
+    pub fn save_due_ticks(&mut self) -> Option<Op> {
+        if self.busy.is_some() || !self.connected() {
             return None;
         }
-        let name = self.displays().iter().find(|d| d.id == display)?.name.clone();
-        let ids: Vec<String> = view
-            .rows
+        let display = self
+            .displays()
             .iter()
+            .find(|d| self.tick_changes.contains_key(&d.id))?
+            .id
+            .clone();
+        let ids: Vec<String> = self
+            .tick_view(&display)?
+            .rows
+            .into_iter()
             .filter(|r| r.ticked)
-            .map(|r| r.id.clone())
+            .map(|r| r.id)
             .collect();
-        let secs = self
-            .last
-            .as_ref()
-            .map_or(300, |r| r.preview.refresh_after_seconds);
-        let done = format!(
-            "Saved the pages on {name}. It shows them on its next check, within about {}.",
-            minutes(secs)
-        );
+        self.tick_changes.remove(&display);
         self.start(
-            Busy::Saving { done },
-            Op::SetDisplayPages {
-                display: display.to_string(),
-                ids,
+            Busy::Ticking {
+                display: display.clone(),
+                sent: ids.clone(),
             },
+            Op::SetDisplayPages { display, ids },
         )
+    }
+
+    /// A display's ticks weren't saved, so its boxes go back to what the hub has, along with any
+    /// changes made to them since. When the hub can't be reached, so do those waiting for other
+    /// displays: each would only fail in its turn.
+    fn ticks_failed(&mut self, display: &str, unreachable: bool, why: Guidance) -> Guidance {
+        let mut names = vec![self.display_name(display)];
+        if unreachable {
+            names.extend(
+                self.displays()
+                    .iter()
+                    .filter(|d| d.id != display && self.tick_changes.contains_key(&d.id))
+                    .map(|d| d.name.clone()),
+            );
+            self.tick_changes.clear();
+        } else {
+            self.tick_changes.remove(display);
+        }
+        // What to check when nothing answers is for the notice about that, at the next check. A hub
+        // that isn't the paired one has more to say, and says it here.
+        let reason = if unreachable && why.next == Next::Retry {
+            format!("{}.", why.title)
+        } else {
+            format!("{}. {}", why.title, why.detail)
+        };
+        Guidance {
+            tone: why.tone,
+            title: format!("The pages on {} weren't saved", names.join(" and ")),
+            detail: format!("{reason} The ticks are back to what the hub last said."),
+            // Not `Retry`: the next refresh that works would take the notice away unread.
+            next: match why.next {
+                Next::Retry => Next::None,
+                next => next,
+            },
+        }
     }
 
     /// New pages the hub ticked on a display that already shows ten, so it doesn't show them yet.
@@ -1797,12 +1907,25 @@ impl Model {
         }
     }
 
-    /// "Seen 3 min ago", "Never checked in".
-    pub fn seen_text(&self, d: &DisplayView, now: Instant) -> String {
-        match (d.last_seen_at, self.hub_now(now)) {
-            (Some(at), Some(now)) => format!("Seen {} ago", short_duration(at.seconds_until(now).max(0))),
-            (Some(_), None) => "Seen".into(),
-            (None, _) => "Not checked in yet".into(),
+    /// Whether a display is online, and when it last checked in. The hub only knows the last time a
+    /// display asked for its pages, so "online" is the app's own rule. While the hub can't be
+    /// reached, no display is said to be.
+    pub fn check_in(&self, d: &DisplayView, now: Instant) -> CheckIn {
+        let (Some(at), Some(now)) = (d.last_seen_at, self.hub_now(now)) else {
+            return CheckIn {
+                online: false,
+                words: "Not checked in yet".into(),
+            };
+        };
+        let ago = at.seconds_until(now).max(0);
+        let online = self.online != Some(false) && ago <= ONLINE_POLLS * i64::from(self.poll_seconds());
+        CheckIn {
+            online,
+            words: format!(
+                "{}Last check-in {} ago",
+                if online { "Online. " } else { "" },
+                short_duration(ago)
+            ),
         }
     }
 
@@ -1811,6 +1934,8 @@ impl Model {
             open: true,
             ..Enrol::default()
         };
+        // Its form says what is wrong with it in the notice's place, so nothing older may be there.
+        self.notice = None;
         None
     }
 
@@ -2115,7 +2240,7 @@ impl Model {
                 self.start(Busy::Saving { done }, Op::RemovePage { id })
             }
             Confirm::RevokeDisplay { id, name } => {
-                let done = format!("Removed {name}. Its credential no longer works.");
+                let done = format!("Removed {name}.");
                 self.start(Busy::Saving { done }, Op::RevokeDisplay { id })
             }
             Confirm::RevokeHelper { id, label } => {
@@ -2140,6 +2265,12 @@ impl Model {
             }
             Confirm::Install { port, .. } => self.start_install(port),
         }
+    }
+
+    /// Something the person started is running, which a form must stay open for. Checking the hub and
+    /// saving ticks go on by themselves.
+    pub fn working(&self) -> bool {
+        !matches!(self.busy, None | Some(Busy::Refreshing | Busy::Ticking { .. }))
     }
 
     pub fn confirm_no(&mut self) {
@@ -2219,7 +2350,7 @@ impl Model {
         self.helper.feeds.retain(|f| taken.contains(f.as_str()));
     }
 
-    /// Forgets unsaved tick changes that no longer mean anything: the display or page has gone, or
+    /// Forgets waiting tick changes that no longer mean anything: the display or page has gone, or
     /// the hub already has what was asked for.
     fn prune_tick_changes(&mut self) {
         let Some(r) = self.last.as_ref() else { return };
@@ -2257,7 +2388,7 @@ impl Model {
             tone: Tone::Problem,
             title: "Couldn't read the firmware lists".into(),
             detail: format!(
-                "{}. {} The Firmware screen shows what the hub held when it last answered.",
+                "{}. {} The app shows the display firmware the hub held when it last answered.",
                 why.title, why.detail
             ),
             next: Next::None,
@@ -2277,14 +2408,20 @@ impl Model {
                 self.lists_told = false;
                 self.hub = Some(hub);
                 self.needs_pairing = false;
-                self.section = Section::Overview;
+                self.section = Section::Displays;
                 unreadable = self.take_refresh_opt(refresh, now);
                 self.notice = Some(Guidance::done(
                     "Paired",
-                    "This PC can now manage your hub. The checklist on the Overview shows what's left to do.",
+                    "This computer can now manage your hub. The checklist under Displays shows what's left to do.",
                 ));
             }
             Ok(Outcome::Refreshed(r)) => {
+                // Saved, but the lists couldn't be read again afterwards.
+                if let (None, Some(Busy::Ticking { display, sent }), Some(last)) =
+                    (&r, &busy, self.last.as_mut())
+                {
+                    last.ticks.insert(display.clone(), sent.clone());
+                }
                 unreadable = self.take_refresh_opt(r, now);
                 let done = match busy {
                     Some(Busy::Saving { done } | Busy::Offering { done } | Busy::Naming { done }) => {
@@ -2536,14 +2673,26 @@ impl Model {
         // A reorder shown early is put back by the next refresh.
         if matches!(
             busy,
-            Some(Busy::Saving { .. } | Busy::Offering { .. } | Busy::Naming { .. } | Busy::Adding { .. })
+            Some(
+                Busy::Saving { .. }
+                    | Busy::Ticking { .. }
+                    | Busy::Offering { .. }
+                    | Busy::Naming { .. }
+                    | Busy::Adding { .. }
+            )
         ) {
             self.refreshed_at = None;
         } else if busy == Some(Busy::Refreshing) {
             // A refresh that failed for any reason waits its turn before the next, never every tick.
             self.refreshed_at = Some(now);
         }
-        self.notice = Some(g);
+        self.notice = Some(match busy {
+            Some(Busy::Ticking { display, .. }) => {
+                let unreachable = matches!(&f, Failure::Client(e) if e.is_connection());
+                self.ticks_failed(&display, unreachable, g)
+            }
+            _ => g,
+        });
     }
 
     /// For Settings: a summary to paste into a support message. Never a credential or Wi-Fi details.
@@ -2707,7 +2856,7 @@ pub fn parse_duration(s: &str) -> Result<Option<i64>, ()> {
     Ok(Some(total))
 }
 
-/// How a preview page reads on the Overview: its freshness on the hub's clock.
+/// How a page reads in the Hub section's list of what displays show: its freshness on the hub's clock.
 pub fn preview_freshness(page: &hub_protocol::Page, snapshot: &Snapshot) -> (String, bool) {
     match Freshness::of(page, snapshot.generated_at, 0) {
         Freshness::Never => ("No figures yet".into(), false),
@@ -3509,14 +3658,14 @@ mod tests {
             (rows[0].kind.as_str(), rows[0].origin.as_str()),
             ("Short text", "Typed in")
         );
-        assert_eq!((rows[0].quality, rows[0].stale), ("MANUAL", true));
+        assert_eq!(rows[0].tag, "Typed in");
         assert_eq!(rows[0].freshness, "Stale. Updated 2 d ago");
         assert_eq!(rows[0].shown, Shown::Text("Back at 3".into()));
         assert_eq!(rows[1].kind, "Big number");
         assert_eq!(rows[1].origin, "Filled by a helper (feed pi-status)");
         assert_eq!(
-            (rows[1].freshness.as_str(), rows[1].quality),
-            ("Updated 10 min ago", "REPORTED")
+            (rows[1].freshness.as_str(), rows[1].tag.as_str()),
+            ("Updated 10 min ago", "Live, from pi-status")
         );
         assert_eq!(
             rows[1].shown,
@@ -3525,14 +3674,84 @@ mod tests {
                 caption: None
             }
         );
-        assert_eq!((rows[2].origin.as_str(), rows[2].quality), ("Demo", "DEMO"));
+        assert_eq!(
+            (rows[2].origin.as_str(), rows[2].tag.as_str()),
+            ("Demo", "Sample data")
+        );
         assert_eq!(rows[3].kind, "Custom: nearby-flights/1");
         assert_eq!(rows[3].freshness, "Waiting for the helper's first update");
         assert_eq!(rows[4].freshness, "Nothing typed in yet");
         assert_eq!(
-            (rows[5].quality, rows[5].freshness.as_str(), &rows[5].shown),
-            ("UNAVAILABLE", "No content yet", &Shown::Empty)
+            (rows[5].tag.as_str(), rows[5].freshness.as_str(), &rows[5].shown),
+            ("No data", "No content yet", &Shown::Empty)
         );
+    }
+
+    #[test]
+    fn a_page_is_live_only_while_what_a_helper_sent_is_fresh() {
+        let at = |quality, updated: &str| {
+            let mut p = with_content(
+                page("h", Source::Helper),
+                quality,
+                updated,
+                json!({"text": "Hello"}),
+            );
+            p.feed = Some("pi-status".into());
+            p.stale_after_seconds = 3600;
+            p
+        };
+        let now = Some(ts("2026-11-10T20:00:00Z"));
+        let reported = DataQuality::ProviderReported;
+        assert_eq!(
+            page_tag(&at(reported, "2026-11-10T19:00:00Z"), now),
+            "Live, from pi-status"
+        );
+        // The hub goes on calling old figures reported.
+        assert_eq!(
+            page_tag(&at(reported, "2026-11-10T18:59:59Z"), now),
+            "Out of date"
+        );
+        assert_eq!(
+            page_tag(&at(DataQuality::Estimated, "2026-11-10T19:50:00Z"), now),
+            "Estimate, from pi-status"
+        );
+        assert_eq!(
+            page_tag(&at(DataQuality::Demo, "2026-11-10T19:50:00Z"), now),
+            "Sample data"
+        );
+        assert_eq!(page_tag(&page("h", Source::Helper), now), "No data");
+        assert_eq!(page_tag(&page("m", Source::Manual), now), "No data");
+        // Without the hub's clock, nothing is known to be fresh.
+        assert_eq!(
+            page_tag(&at(reported, "2026-11-10T19:50:00Z"), None),
+            "Out of date"
+        );
+    }
+
+    #[test]
+    fn a_display_is_online_for_three_of_its_check_ins() {
+        let (mut m, now) = with_ticks(1, &[("d1", "Kitchen", vec![])]);
+        let mut d = display("d1", "Kitchen");
+        d.last_seen_at = None;
+        let said = |m: &Model, d: &DisplayView| {
+            let c = m.check_in(d, now);
+            (c.online, c.words)
+        };
+        assert_eq!(said(&m, &d), (false, "Not checked in yet".into()));
+        d.last_seen_at = Some(ts("2026-11-10T19:45:00Z"));
+        assert_eq!(
+            said(&m, &d),
+            (true, "Online. Last check-in 15 min ago".into()),
+            "every five minutes"
+        );
+        d.last_seen_at = Some(ts("2026-11-10T19:44:00Z"));
+        assert_eq!(said(&m, &d), (false, "Last check-in 16 min ago".into()));
+        // By how often this hub's displays really check in.
+        m.last.as_mut().unwrap().preview.refresh_after_seconds = 600;
+        assert!(said(&m, &d).0);
+        // What was true when the hub last answered isn't known to be true now.
+        m.online = Some(false);
+        assert_eq!(said(&m, &d), (false, "Last check-in 16 min ago".into()));
     }
 
     #[test]
@@ -3805,9 +4024,27 @@ mod tests {
             .collect()
     }
 
+    fn sent_ticks(op: Option<Op>) -> (String, Vec<String>) {
+        match op {
+            Some(Op::SetDisplayPages { display, ids }) => (display, ids),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The hub's answer after a save: the same pages and displays, with these ticks.
+    fn answer(m: &Model, ticks: &[(&str, &[&str])]) -> Refresh {
+        let mut r = refresh(m.pages().to_vec());
+        for (id, on) in ticks {
+            r.displays.push(display(id, &m.display_name(id)));
+            r.ticks
+                .insert((*id).into(), on.iter().map(|p| p.to_string()).collect());
+        }
+        r
+    }
+
     #[test]
-    fn ticks_list_every_page_in_order_and_change_only_when_saved() {
-        let (mut m, _) = with_ticks(3, &[("d1", "Kitchen", vec!["p01".into(), "p03".into()])]);
+    fn a_tick_is_saved_as_it_is_made() {
+        let (mut m, now) = with_ticks(3, &[("d1", "Kitchen", vec!["p01".into(), "p03".into()])]);
         let v = m.tick_view("d1").unwrap();
         assert_eq!(
             v.rows
@@ -3816,48 +4053,79 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("p01", true), ("p02", false), ("p03", true)]
         );
-        assert!(!v.dirty);
-        assert_eq!(
-            m.save_ticks("d1").map(|_| ()),
-            None,
-            "nothing changed, nothing sent"
-        );
+        assert!(!v.saving);
+        assert!(m.save_due_ticks().is_none(), "nothing changed, nothing sent");
 
         m.toggle_tick("d1", "p02");
-        m.toggle_tick("d1", "p01");
-        let v = m.tick_view("d1").unwrap();
-        assert!(v.dirty);
-        assert_eq!(ticked_ids(&m, "d1"), ["p02", "p03"]);
+        assert_eq!(
+            sent_ticks(m.save_due_ticks()),
+            ("d1".into(), vec!["p01".into(), "p02".into(), "p03".into()])
+        );
+        assert!(m.tick_view("d1").unwrap().saving);
+        assert_eq!(
+            ticked_ids(&m, "d1"),
+            ["p01", "p02", "p03"],
+            "ticked while it is sent"
+        );
         // The hub still has the old ticks until the save is answered.
         assert_eq!(m.last.as_ref().unwrap().ticks["d1"], ["p01", "p03"]);
 
-        match m.save_ticks("d1") {
-            Some(Op::SetDisplayPages { display, ids }) => {
-                assert_eq!(display, "d1");
-                assert_eq!(ids, ["p02", "p03"]);
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(m.busy.is_some(), "one operation at a time");
+        let r = answer(&m, &[("d1", &["p01", "p02", "p03"])]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(!m.tick_view("d1").unwrap().saving);
+        assert_eq!(ticked_ids(&m, "d1"), ["p01", "p02", "p03"]);
+        assert!(m.notice.is_none(), "the tick itself says it: {:?}", m.notice);
+        assert!(m.save_due_ticks().is_none());
+    }
+
+    #[test]
+    fn ticks_made_while_something_runs_go_together_afterwards_one_display_at_a_time() {
+        let (mut m, now) = with_ticks(
+            4,
+            &[
+                ("d1", "Kitchen", vec!["p01".into()]),
+                ("d2", "Desk", vec!["p01".into()]),
+            ],
+        );
+        m.toggle_tick("d1", "p02");
+        m.save_due_ticks().unwrap();
+        m.toggle_tick("d1", "p03");
+        m.toggle_tick("d1", "p01");
+        m.toggle_tick("d2", "p04");
+        assert!(m.save_due_ticks().is_none(), "one operation at a time");
+        assert_eq!(ticked_ids(&m, "d1"), ["p02", "p03"]);
+        assert!(m.tick_view("d2").unwrap().saving);
+
+        let r = answer(&m, &[("d1", &["p01", "p02"]), ("d2", &["p01"])]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert_eq!(ticked_ids(&m, "d1"), ["p02", "p03"], "still as they were clicked");
+        assert_eq!(
+            sent_ticks(m.save_due_ticks()),
+            ("d1".into(), vec!["p02".into(), "p03".into()])
+        );
+        let r = answer(&m, &[("d1", &["p02", "p03"]), ("d2", &["p01"])]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert_eq!(
+            sent_ticks(m.save_due_ticks()),
+            ("d2".into(), vec!["p01".into(), "p04".into()])
+        );
     }
 
     #[test]
     fn changing_a_tick_back_is_not_a_change() {
-        let (mut m, _) = with_ticks(2, &[("d1", "Kitchen", vec!["p01".into()])]);
+        let (mut m, now) = with_ticks(2, &[("d1", "Kitchen", vec!["p01".into()])]);
+        m.busy = Some(Busy::Refreshing);
         m.toggle_tick("d1", "p02");
-        assert!(m.tick_view("d1").unwrap().dirty);
         m.toggle_tick("d1", "p02");
-        assert!(!m.tick_view("d1").unwrap().dirty);
         assert!(m.tick_changes.is_empty());
-    }
-
-    #[test]
-    fn cancel_drops_unsaved_changes() {
-        let (mut m, _) = with_ticks(2, &[("d1", "Kitchen", vec!["p01".into()])]);
+        m.busy = None;
+        // While a save is under way, "back" is back to what is being sent, not to what the hub had.
         m.toggle_tick("d1", "p02");
-        m.cancel_ticks("d1");
-        assert_eq!(ticked_ids(&m, "d1"), ["p01"]);
-        assert!(!m.tick_view("d1").unwrap().dirty);
+        m.save_due_ticks().unwrap();
+        m.toggle_tick("d1", "p02");
+        let r = answer(&m, &[("d1", &["p01", "p02"])]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert_eq!(sent_ticks(m.save_due_ticks()).1, ["p01"]);
     }
 
     #[test]
@@ -3866,7 +4134,7 @@ mod tests {
         assert!(!m.tick_view("d1").unwrap().full);
         m.toggle_tick("d1", "p10");
         let v = m.tick_view("d1").unwrap();
-        assert!(v.full && v.can_save);
+        assert!(v.full);
         assert_eq!(v.count_text(), "10 of 10");
         assert_eq!(
             v.note().as_deref(),
@@ -3892,38 +4160,105 @@ mod tests {
     }
 
     #[test]
-    fn a_display_with_more_than_ten_ticked_can_only_save_once_it_is_down_to_ten() {
+    fn a_display_with_more_than_ten_ticked_says_so_and_can_be_unticked() {
         // The hub ticks a new page everywhere, so a full display can end up with eleven.
         let (mut m, _) = with_ticks(11, &[("d1", "Kitchen", names(11))]);
         let v = m.tick_view("d1").unwrap();
         assert_eq!(v.ticked, 11);
-        assert!(!v.can_save);
         assert!(v.rows[10].waiting && !v.rows[9].waiting);
-        assert!(v.note().unwrap().contains("Untick 1 to save"));
-        assert!(m.save_ticks("d1").is_none(), "no change");
+        assert!(v.note().unwrap().contains("has 11 ticked"), "{:?}", v.note());
         m.toggle_tick("d1", "p11");
-        let op = m.save_ticks("d1");
-        assert!(matches!(op, Some(Op::SetDisplayPages { ref ids, .. }) if ids.len() == 10));
+        assert_eq!(sent_ticks(m.save_due_ticks()).1.len(), 10);
     }
 
     #[test]
-    fn saving_shows_the_hubs_answer_and_keeps_changes_when_it_fails() {
+    fn a_tick_that_isnt_saved_goes_back_and_isnt_tried_again() {
+        let (mut m, now) = with_ticks(
+            3,
+            &[
+                ("d1", "Kitchen", vec!["p01".into()]),
+                ("d2", "Desk", vec!["p01".into()]),
+            ],
+        );
+        m.toggle_tick("d1", "p02");
+        m.save_due_ticks().unwrap();
+        m.toggle_tick("d1", "p03");
+        m.toggle_tick("d2", "p02");
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        let n = m.notice.clone().unwrap();
+        assert_eq!(n.title, "The pages on Kitchen and Desk weren't saved");
+        assert_eq!(
+            n.detail,
+            "Can't reach the hub. The ticks are back to what the hub last said."
+        );
+        assert_eq!(ticked_ids(&m, "d1"), ["p01"]);
+        assert_eq!(ticked_ids(&m, "d2"), ["p01"]);
+        assert!(m.save_due_ticks().is_none());
+        // It is still there to read after the next check that works.
+        m.refresh_due(now).unwrap();
+        let r = answer(&m, &[("d1", &["p01"]), ("d2", &["p01"])]);
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert_eq!(m.notice, Some(n));
+    }
+
+    #[test]
+    fn a_tick_the_hub_refuses_leaves_the_other_displays_ticks_to_be_sent() {
+        let (mut m, now) = with_ticks(
+            2,
+            &[
+                ("d1", "Kitchen", vec!["p01".into()]),
+                ("d2", "Desk", vec!["p01".into()]),
+            ],
+        );
+        m.toggle_tick("d1", "p02");
+        m.save_due_ticks().unwrap();
+        m.toggle_tick("d2", "p02");
+        m.finish(Err(Failure::Client(ClientError::TooLarge(1))), now);
+        assert_eq!(
+            m.notice.as_ref().unwrap().title,
+            "The pages on Kitchen weren't saved"
+        );
+        assert_eq!(sent_ticks(m.save_due_ticks()).0, "d2");
+    }
+
+    #[test]
+    fn ticks_refused_by_a_hub_that_isnt_the_paired_one_keep_its_warning() {
         let (mut m, now) = with_ticks(2, &[("d1", "Kitchen", vec!["p01".into()])]);
         m.toggle_tick("d1", "p02");
-        m.save_ticks("d1").unwrap();
-        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
-        assert!(m.tick_view("d1").unwrap().dirty, "still there to try again");
+        m.save_due_ticks().unwrap();
+        m.finish(Err(Failure::Client(ClientError::IdentityMismatch)), now);
+        let detail = &m.notice.as_ref().unwrap().detail;
+        assert!(detail.contains("answered with a different key"), "{detail}");
+        assert_eq!(ticked_ids(&m, "d1"), ["p01"]);
+    }
 
-        m.save_ticks("d1").unwrap();
-        let mut r = refresh(vec![page("p01", Source::Manual), page("p02", Source::Manual)]);
-        r.displays.push(display("d1", "Kitchen"));
-        r.ticks.insert("d1".into(), vec!["p01".into(), "p02".into()]);
-        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
-        let v = m.tick_view("d1").unwrap();
-        assert!(!v.dirty, "the hub now has what was asked for");
+    #[test]
+    fn a_saved_tick_stays_when_the_lists_cant_be_read_again() {
+        let (mut m, now) = with_ticks(2, &[("d1", "Kitchen", vec!["p01".into()])]);
+        m.toggle_tick("d1", "p02");
+        m.save_due_ticks().unwrap();
+        m.finish(Ok(Outcome::Refreshed(None)), now);
         assert_eq!(ticked_ids(&m, "d1"), ["p01", "p02"]);
-        let n = m.notice.as_ref().unwrap();
-        assert!(n.title.starts_with("Saved the pages on Kitchen."), "{}", n.title);
+        assert!(m.save_due_ticks().is_none());
+    }
+
+    #[test]
+    fn a_displays_preview_has_the_pages_it_is_sent() {
+        let shown = |m: &Model, now| -> Vec<String> {
+            let pages = m.display_pages("d1", now).unwrap();
+            pages.into_iter().map(|p| p.id).collect()
+        };
+        let (mut m, now) = with_ticks(12, &[("d1", "Kitchen", vec!["p12".into(), "p02".into()])]);
+        assert_eq!(
+            shown(&m, now),
+            ["p02", "p12"],
+            "in the shared order, past the tenth"
+        );
+        m.toggle_tick("d1", "p02");
+        assert_eq!(shown(&m, now), ["p12"], "as it will be once it is saved");
+        let (m, now) = with_ticks(11, &[("d1", "Kitchen", names(11))]);
+        assert_eq!(shown(&m, now), names(10));
+        assert!(m.display_pages("gone", now).is_none());
     }
 
     #[test]
@@ -3964,7 +4299,7 @@ mod tests {
         assert!(m.tick_view("d9").is_none());
         m.toggle_tick("d9", "p01");
         assert!(m.tick_changes.is_empty());
-        assert!(m.save_ticks("d9").is_none());
+        assert!(m.save_due_ticks().is_none());
         // With no display saying what it shows, the Pages list doesn't claim "Not on any display".
         assert_eq!(m.on_displays_text("p01"), None);
     }
@@ -4122,7 +4457,7 @@ mod tests {
         let Some(Op::SaveGuide { dismissed: false }) = m.show_guide_again() else {
             panic!("saves the choice")
         };
-        assert!(!m.guide_dismissed && m.section == Section::Overview && m.guide_items().is_some());
+        assert!(!m.guide_dismissed && m.section == Section::Displays && m.guide_items().is_some());
     }
 
     #[test]

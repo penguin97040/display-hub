@@ -295,7 +295,7 @@ impl Choice {
 /// Where an offer has got to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Made; the display acts on it at its next check.
+    /// Made; the display acts on it at its next check-in.
     Waiting,
     Downloading,
     /// Downloaded a while ago, and the new firmware hasn't reported yet: it is starting.
@@ -380,13 +380,26 @@ pub struct DisplayFirmware {
 /// Which button on a display card would try an offer's package again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Retry {
-    /// The "Update to …" button.
+    /// "Update over Wi-Fi".
     Update(String),
-    /// One of the "Install …" buttons under the other versions.
+    /// One of those under "Install another version" in the card's "…" menu.
     Install(String),
 }
 
 impl DisplayFirmware {
+    /// An update is on its way to it.
+    pub fn updating(&self) -> bool {
+        self.offer.as_ref().is_some_and(|(_, phase)| phase.is_open())
+    }
+
+    /// When an update over Wi-Fi put on what it runs, if the hub's latest offer says one did.
+    /// Firmware installed over USB since then leaves the offer behind, with another version.
+    pub fn updated_over_wifi(&self) -> Option<Timestamp> {
+        let (offer, phase) = self.offer.as_ref()?;
+        (*phase == Phase::Installed && self.version.as_ref() == Some(&offer.firmware_version))
+            .then(|| offer.ended_at.unwrap_or(offer.updated_at))
+    }
+
     /// The button that offers `package_id` again, if the card shows one.
     pub fn retry(&self, package_id: &str) -> Option<Retry> {
         if let Some(a) = self.available.as_ref().filter(|a| a.package_id == package_id) {

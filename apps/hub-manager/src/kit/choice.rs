@@ -15,6 +15,7 @@ use super::{Action, Control, View};
 pub struct Tick<V: View> {
     id: SharedString,
     label: SharedString,
+    spoken: Option<SharedString>,
     on: bool,
     /// Why it can't be changed, for a screen reader. Say it on the screen too.
     locked: Option<SharedString>,
@@ -26,10 +27,17 @@ impl<V: View> Tick<V> {
         Self {
             id: id.into(),
             label: label.into(),
+            spoken: None,
             on,
             locked: None,
             on_toggle: None,
         }
+    }
+
+    /// What a screen reader says instead of the label, where the same label is on several lists.
+    pub fn spoken(mut self, words: impl Into<SharedString>) -> Self {
+        self.spoken = Some(words.into());
+        self
     }
 
     pub fn locked(mut self, why: Option<impl Into<SharedString>>) -> Self {
@@ -67,7 +75,7 @@ impl<V: View> Tick<V> {
         };
         sized(ctl.element(RADIUS_CONTROL, 0.0, self.on_toggle, cx), BODY)
             .role(Role::CheckBox)
-            .aria_label(self.label.clone())
+            .aria_label(self.spoken.unwrap_or(self.label.clone()))
             .aria_toggled(if self.on { Toggled::True } else { Toggled::False })
             .when_some(self.locked, |d, why| d.aria_description(why))
             .flex()

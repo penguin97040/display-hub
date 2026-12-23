@@ -169,7 +169,7 @@ impl<V: View> Dialog<V> {
                             .justify_end()
                             .gap(px(8.0))
                             .px(px(SPACE_DIALOG))
-                            .pt(px(16.0))
+                            .when(!buttons.is_empty(), |d| d.pt(px(16.0)))
                             .pb(px(18.0))
                             .children(buttons),
                     ),
@@ -253,6 +253,10 @@ pub(super) fn sync<V: View>(
 /// or turned off can't take it: the dialog itself does, or the window.
 pub(super) fn settle<V: View>(view: &mut V, moved: Moved, window: &mut Window, cx: &mut Context<V>) {
     let kit = view.kit();
+    if !matches!(moved, Moved::No) {
+        // Whatever was waiting to have focus again is behind the dialog, or went with it.
+        kit.waiting = None;
+    }
     let to = match moved {
         Moved::No => return,
         Moved::Opened(start_on) => start_on

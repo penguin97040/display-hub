@@ -1,5 +1,8 @@
-//! The window: rail, screens and footer, drawn from the model. Clicks and keys become model calls,
-//! and any resulting operation runs on the worker (`run`).
+//! The window, drawn from the model: the top bar, the section under it and the dialogs over it.
+//! Clicks and keys become model calls, and any resulting operation runs on the worker (`run`).
+//!
+//! Displays, the top bar, notices and dialogs are drawn with the kit. The other sections and pairing
+//! still draw themselves with `ui` and `theme`, inside [`Manager::old_section`].
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -18,13 +21,17 @@ use hub_core::Source;
 use crate::field::Field;
 use crate::forms::{Input, Shape, HELPER_PAGE_KINDS};
 use crate::guidance::{Guidance, Next, Tone};
-use crate::model::{self, Confirm, EnrolStage, Failure, Model, Op, Section, HUB_PAGE_LIMIT};
+use crate::kit::icon::Icon;
+use crate::kit::{self, scroll_area, Button, Kit, Notice, Tab, TopBar, View};
+use crate::model::{self, Failure, Model, Op, Section, HUB_PAGE_LIMIT};
 use crate::shown::{self, Shown};
 use crate::theme::*;
 use crate::ui::{self, c, Metrics};
 use crate::worker::{self, Ctx};
 use usage::Service;
 
+mod dialogs;
+mod displays;
 mod firmware_view;
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -83,11 +90,18 @@ pub enum Kind {
 
 pub struct Manager {
     pub model: Model,
-    ctx: Arc<Ctx>,
+    /// What operations run with. `None` in the gallery, where they go nowhere.
+    ctx: Option<Arc<Ctx>>,
+    kit: Kit<Self>,
+    /// The section that was last drawn, to start a new one from its top.
+    drawn: Section,
+    /// The page each display's preview is on, by the display's id.
+    previewing: HashMap<String, String>,
+    /// The display "Install another version" is open for.
+    versions_for: Option<String>,
+    // The rest is for the old controls (`fh`, `button`, `field`); the kit has its own.
     /// Focus handles by element, and whether this frame drew them.
     focus: HashMap<SharedString, (FocusHandle, bool)>,
-    /// Takes focus when the focused element goes away, so keys still reach the window.
-    root: FocusHandle,
     /// The control under the pointer. Hover colours are decided at render from this, because GPUI
     /// applies a hover style's text colour too late for text inside the element.
     hovered: Option<SharedString>,
@@ -106,16 +120,8 @@ impl Manager {
         start: Option<Op>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self {
-            model,
-            ctx,
-            focus: HashMap::new(),
-            root: cx.focus_handle(),
-            hovered: None,
-            field_bounds: Rc::default(),
-            dragging: None,
-            smoke_test,
-        };
+        let mut this = Self::with(model, Some(ctx), cx);
+        this.smoke_test = smoke_test;
         this.run(start, cx);
         // Checks the hub now and then while the window is open. A timer, not an animation: nothing
         // is drawn unless an answer changes something.
@@ -137,12 +143,36 @@ impl Manager {
         this
     }
 
+    /// A window for the gallery, drawn from a made-up model. Nothing it is asked to do is done.
+    #[cfg(feature = "dev-gallery")]
+    pub fn for_gallery(model: Model, cx: &mut Context<Self>) -> Self {
+        Self::with(model, None, cx)
+    }
+
+    fn with(model: Model, ctx: Option<Arc<Ctx>>, cx: &mut Context<Self>) -> Self {
+        Self {
+            drawn: model.section,
+            model,
+            ctx,
+            kit: Kit::new(cx),
+            previewing: HashMap::new(),
+            versions_for: None,
+            focus: HashMap::new(),
+            hovered: None,
+            field_bounds: Rc::default(),
+            dragging: None,
+            smoke_test: false,
+        }
+    }
+
     /// Hands an operation to the worker and applies its answer when it comes.
     fn run(&mut self, op: Option<Op>, cx: &mut Context<Self>) {
         cx.notify();
-        let Some(op) = op else { return };
+        let (Some(op), Some(ctx)) = (op, self.ctx.clone()) else {
+            return;
+        };
         let installing = matches!(op, Op::Install(_));
-        let handle = worker::spawn(worker::execute(self.ctx.clone(), op));
+        let handle = worker::spawn(worker::execute(ctx, op));
         if installing {
             self.watch_install(cx);
         }
@@ -157,7 +187,8 @@ impl Manager {
                     .model
                     .first_scan()
                     .or_else(|| this.model.first_install_scan())
-                    .or_else(|| this.model.save_guide_if_pending());
+                    .or_else(|| this.model.save_guide_if_pending())
+                    .or_else(|| this.model.save_due_ticks());
                 this.run(op, cx);
                 cx.notify();
             });
@@ -181,15 +212,18 @@ impl Manager {
     }
 
     fn fh(&mut self, key: impl Into<SharedString>, cx: &mut Context<Self>) -> FocusHandle {
+        // Nothing behind a dialog is a tab stop.
+        let stop = !self.kit.dialog_open();
         let e = self
             .focus
             .entry(key.into())
-            .or_insert_with(|| (cx.focus_handle().tab_stop(true), false));
+            .or_insert_with(|| (cx.focus_handle(), false));
+        e.0 = e.0.clone().tab_stop(stop);
         e.1 = true;
         e.0.clone()
     }
 
-    /// Drops handles this frame didn't draw. If one had focus, the window keeps it at the root.
+    /// Drops handles this frame didn't draw. If one had focus, the kit takes it for the window.
     fn prune_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut lost = false;
         self.focus.retain(|_, (h, used)| {
@@ -197,8 +231,8 @@ impl Manager {
             lost |= !keep && h.is_focused(window);
             keep
         });
-        if lost || window.focused(cx).is_none() {
-            window.focus(&self.root, cx);
+        if lost {
+            window.blur(cx);
         }
     }
 
@@ -218,89 +252,8 @@ impl Manager {
         Some(f.text_offset(at))
     }
 
-    fn field_mut(&mut self, id: FieldId) -> Option<&mut Field> {
-        let m = &mut self.model;
-        Some(match id {
-            FieldId::Pairing => &mut m.pairing,
-            FieldId::PcName => &mut m.pc_name,
-            FieldId::Form(FormSlot::Add, i) => m.add.form.as_mut()?.text_mut(i)?,
-            FieldId::Form(FormSlot::Edit, i) => m.edit.as_mut()?.form.as_mut()?.text_mut(i)?,
-            FieldId::EditTitle => &mut m.edit.as_mut()?.title,
-            FieldId::HelperPageTitle => &mut m.add.helper_page.as_mut()?.title,
-            FieldId::HelperPageKind => &mut m.add.helper_page.as_mut()?.custom_kind,
-            FieldId::HelperPageFeed => &mut m.add.helper_page.as_mut()?.feed,
-            FieldId::HelperOther => &mut m.helper.other,
-            FieldId::MeterLabel(i) => {
-                &mut m
-                    .edit
-                    .as_mut()?
-                    .content
-                    .as_mut()?
-                    .meter_rows_mut()?
-                    .get_mut(i)?
-                    .label
-            }
-            FieldId::MeterPercent(i) => {
-                &mut m
-                    .edit
-                    .as_mut()?
-                    .content
-                    .as_mut()?
-                    .meter_rows_mut()?
-                    .get_mut(i)?
-                    .percent
-            }
-            FieldId::MeterResets(i) => {
-                &mut m
-                    .edit
-                    .as_mut()?
-                    .content
-                    .as_mut()?
-                    .meter_rows_mut()?
-                    .get_mut(i)?
-                    .resets_in
-            }
-            FieldId::BigValue => m.edit.as_mut()?.content.as_mut()?.big_number_mut()?.0,
-            FieldId::BigUnit => m.edit.as_mut()?.content.as_mut()?.big_number_mut()?.1,
-            FieldId::BigCaption => m.edit.as_mut()?.content.as_mut()?.big_number_mut()?.2,
-            FieldId::TextBody => m.edit.as_mut()?.content.as_mut()?.text_mut()?,
-            FieldId::ListText(i) => {
-                &mut m
-                    .edit
-                    .as_mut()?
-                    .content
-                    .as_mut()?
-                    .list_rows_mut()?
-                    .get_mut(i)?
-                    .text
-            }
-            FieldId::ListDetail(i) => {
-                &mut m
-                    .edit
-                    .as_mut()?
-                    .content
-                    .as_mut()?
-                    .list_rows_mut()?
-                    .get_mut(i)?
-                    .detail
-            }
-            FieldId::EditNote => &mut m.edit.as_mut()?.content.as_mut()?.note,
-            FieldId::EnrolName => &mut m.enrol.name,
-            FieldId::Ssid => &mut m.enrol.ssid,
-            FieldId::Password => &mut m.enrol.password,
-            FieldId::OtherPort => &mut m.enrol.other_port,
-            FieldId::InstallName => &mut m.fw.install.name,
-            FieldId::InstallSsid => &mut m.fw.install.ssid,
-            FieldId::InstallPassword => &mut m.fw.install.password,
-            FieldId::InstallPort => &mut m.fw.install.other_port,
-            FieldId::InstallMaker => &mut m.fw.install.maker,
-            FieldId::SignerLabel => &mut m.fw.label_edit.as_mut()?.field,
-            FieldId::PublisherLabel => &mut m.fw.publisher_label,
-        })
-    }
-
     /// Enter in a field submits its form.
-    fn submit(&mut self, id: FieldId, cx: &mut Context<Self>) {
+    fn send_form(&mut self, id: FieldId, cx: &mut Context<Self>) {
         let now = Instant::now();
         let op = match id {
             FieldId::Pairing | FieldId::PcName => self.model.submit_pairing(),
@@ -344,37 +297,6 @@ impl Manager {
         self.model.section = s;
         self.model.confirm = None;
         cx.notify();
-    }
-
-    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = e.keystroke.key.as_str();
-        let md = &e.keystroke.modifiers;
-        let command = if MAC { md.platform } else { md.control };
-        if command && !md.shift {
-            if let Some(i) = ["1", "2", "3", "4", "5"].iter().position(|n| *n == k) {
-                if self.model.connected() {
-                    self.go(Section::ALL[i], cx);
-                }
-                return;
-            }
-            if k == "r" {
-                let op = self.model.refresh();
-                return self.run(op, cx);
-            }
-        }
-        match k {
-            "tab" if md.shift => window.focus_prev(cx),
-            "tab" => window.focus_next(cx),
-            "f5" => {
-                let op = self.model.refresh();
-                self.run(op, cx);
-            }
-            "escape" => {
-                self.model.escape();
-                cx.notify();
-            }
-            _ => {}
-        }
     }
 
     // ---- interactive parts ------------------------------------------------------------------------
@@ -573,7 +495,7 @@ impl Manager {
                 }
                 if k == "enter" {
                     cx.stop_propagation();
-                    return this.submit(id, cx);
+                    return this.send_form(id, cx);
                 }
                 let md = e.keystroke.modifiers;
                 let command = if MAC { md.platform } else { md.control };
@@ -632,139 +554,6 @@ impl Manager {
 
     // ---- frame --------------------------------------------------------------------------------------
 
-    fn rail(&mut self, m: Metrics, cx: &mut Context<Self>) -> impl IntoElement {
-        let connected = self.model.connected();
-        let fh = self.fh("brand", cx);
-        let brand_hot = self.is_hot(&"brand".into());
-        let brand = div()
-            .id("brand")
-            .on_hover(Self::track_hover("brand".into(), cx))
-            .role(Role::Link)
-            .aria_label("Display Hub, overview")
-            .track_focus(&fh)
-            .flex()
-            .items_center()
-            .min_h(px(TARGET_MIN))
-            .px(px(m.gutter))
-            .bg(c(if brand_hot { BEAK } else { TEXT }))
-            .text_color(c(BLACK))
-            .font_family(FONT_BODY)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_size(px(16.0))
-            .focus_visible(|s| s.bg(c(BEAK)))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.model.connected() {
-                    this.go(Section::Overview, cx)
-                }
-            }))
-            .child(ui::spaced("DISPLAY HUB", 16.0, 0.02));
-        let mut nav = div()
-            .id("nav")
-            .role(Role::TabList)
-            .aria_label("Sections")
-            .flex()
-            .flex_wrap();
-        if connected {
-            for (i, s) in Section::ALL.into_iter().enumerate() {
-                let key: SharedString = format!("nav-{}", s.label()).into();
-                let fh = self.fh(key.clone(), cx);
-                let on = self.model.section == s && self.model.confirm.is_none();
-                let hot = !on && self.is_hot(&key);
-                nav = nav.child(
-                    div()
-                        .id(ElementId::Name(key.clone()))
-                        .on_hover(Self::track_hover(key, cx))
-                        .role(Role::Tab)
-                        .aria_label(SharedString::from(s.label()))
-                        .aria_selected(on)
-                        .aria_keyshortcuts(SharedString::from(format!(
-                            "{}+{}",
-                            if MAC { "Meta" } else { "Control" },
-                            i + 1
-                        )))
-                        .track_focus(&fh)
-                        .flex()
-                        .items_center()
-                        .min_h(px(TARGET_MIN))
-                        .px(px((m.width * 0.014).clamp(10.0, 20.0)))
-                        .border_r_1()
-                        .border_color(c(LINE))
-                        .font_family(FONT_MONO)
-                        .text_size(px(12.0))
-                        .cursor_pointer()
-                        .when(on, |d| d.text_color(c(BEAK)).border_2().border_color(c(BEAK)))
-                        .when(!on && !hot, |d| d.text_color(c(MUTED)))
-                        .when(hot, |d| d.bg(c(TEXT)).text_color(c(BLACK)))
-                        .focus_visible(|s| s.border_2().border_color(c(BEAK)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.go(s, cx)))
-                        .child(ui::spaced(&s.label().to_uppercase(), 12.0, 0.08)),
-                );
-            }
-        }
-        // What is true right now: connection and any work in flight. Never decoration.
-        let state = match (&self.model.busy, self.model.online, connected) {
-            (Some(b), _, _) => b.label().to_string(),
-            (None, _, false) => "Not paired".into(),
-            (None, Some(true), true) => "Online".into(),
-            (None, Some(false), true) => "Can't reach hub".into(),
-            (None, None, true) => "Connecting".into(),
-        };
-        let meta = div()
-            .id("rail-meta")
-            .role(Role::Status)
-            .aria_label(SharedString::from(format!("{state}. {}", self.model.address())))
-            .ml_auto()
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .px(px(m.gutter))
-            .min_h(px(TARGET_MIN))
-            .child(ui::label_in(
-                &state,
-                if self.model.online == Some(false) {
-                    TEXT
-                } else {
-                    MUTED
-                },
-            ))
-            .when(connected && m.width > 900.0, |d| {
-                d.child(ui::label(&self.model.address()))
-            });
-        div()
-            .flex()
-            .flex_wrap()
-            .items_stretch()
-            .bg(c(BLACK))
-            .border_b_1()
-            .border_color(c(LINE))
-            .child(brand)
-            .child(nav)
-            .child(meta)
-    }
-
-    fn footer(&self, m: Metrics) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .px(px(m.gutter))
-            .py(px(14.0))
-            .bg(c(BLACK))
-            .border_t_1()
-            .border_color(c(LINE))
-            .child(
-                div()
-                    .id("nz")
-                    .role(Role::Label)
-                    .aria_label("Aotearoa New Zealand")
-                    .child(ui::nz_mark()),
-            )
-            .child(ui::label(&format!("Display Hub {}", env!("CARGO_PKG_VERSION"))))
-    }
-
     /// The app head: mark, title, one sentence and the page's actions.
     fn head(&mut self, title: &str, lead: &str, m: Metrics, cx: &mut Context<Self>) -> Div {
         let can_refresh = self.model.connected() && self.model.busy.is_none();
@@ -812,67 +601,79 @@ impl Manager {
         )
     }
 
-    fn notice(&mut self, n: &Guidance, m: Metrics, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tag, colour) = match n.tone {
-            Tone::Done => ("Done", MUTED),
-            Tone::Problem => ("Problem", TEXT),
-            Tone::Danger => ("Stop", BEAK),
-        };
+    /// The top bar's sections, with what needs looking at. None are lit, or lead anywhere, until the
+    /// app is paired.
+    fn top_bar(&self) -> TopBar {
+        let tabs = Section::ALL.into_iter().map(|s| {
+            let tab = Tab::new(s.label());
+            match (s, self.model.online) {
+                (Section::Settings, _) => tab.icon(Icon::Gear),
+                (Section::Displays, _) => match self.model.updates_waiting(Instant::now()) {
+                    0 => tab,
+                    1 => tab.state(kit::Tone::Warn, "1 display firmware update available"),
+                    n => tab.state(kit::Tone::Warn, format!("{n} display firmware updates available")),
+                },
+                (Section::Hub, Some(true)) => tab.state(kit::Tone::Good, "Hub online"),
+                (Section::Hub, Some(false)) => tab.state(kit::Tone::Bad, "Can't reach the hub"),
+                _ => tab,
+            }
+        });
+        if self.model.connected() {
+            TopBar {
+                tabs: tabs.collect(),
+                current: self.model.section as usize,
+            }
+        } else {
+            TopBar {
+                tabs: Vec::new(),
+                current: 0,
+            }
+        }
+    }
+
+    /// What the app last had to say, under the top bar. A problem with the form in a dialog is said
+    /// in the dialog instead.
+    fn notice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let n = self.model.notice.clone()?;
+        if n.tone != Tone::Done && (self.model.fw.install.open || self.model.enrol.open) {
+            return None;
+        }
         let retry = (n.next == Next::Retry && self.model.connected()).then(|| {
-            self.button(
-                "notice-retry",
-                "Try again",
-                Kind::Secondary,
-                self.model.busy.is_none(),
-                cx,
-                |this, _, cx| {
+            Button::secondary("notice-retry", "Try again")
+                .small()
+                .enabled(self.model.busy.is_none())
+                .on_click(|this: &mut Self, _, cx| {
                     let op = this.model.refresh();
                     this.run(op, cx);
-                },
-            )
+                })
+                .draw(self, window, cx)
         });
-        let dismiss = self.button(
-            "notice-dismiss",
-            "Dismiss",
-            Kind::Quiet,
-            true,
-            cx,
-            |this, _, _| {
-                this.model.notice = None;
-            },
-        );
-        let text = format!("{}. {}", n.title, n.detail);
-        div()
-            .id("notice")
-            .role(if n.tone == Tone::Done {
-                Role::Status
-            } else {
-                Role::Alert
-            })
-            .aria_label(SharedString::from(text))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(16.0))
-            .px(px(m.gutter))
-            .py(px(12.0))
-            .bg(c(BLACK))
-            .border_t(px(if n.tone == Tone::Danger { 2.0 } else { 1.0 }))
-            .border_color(c(if n.tone == Tone::Danger { BEAK } else { LINE }))
-            .child(ui::tag(tag, colour))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(240.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(ui::h3(n.title.clone()))
-                    .when(!n.detail.is_empty(), |d| {
-                        d.child(ui::p_muted(n.detail.clone()).text_size(px(15.0)))
-                    }),
-            )
-            .child(div().flex().gap(px(8.0)).children(retry).child(dismiss))
+        let dismiss = Button::quiet("notice-dismiss", "Dismiss")
+            .small()
+            .on_click(|this: &mut Self, _, _| this.model.notice = None)
+            .draw(self, window, cx);
+        let unreachable = self.model.online == Some(false) && n.next == Next::Retry;
+        let tone = if unreachable {
+            kit::Tone::Bad
+        } else {
+            notice_tone(n.tone)
+        };
+        let lead = if n.title.ends_with(['.', '?', '!']) {
+            n.title
+        } else {
+            format!("{}.", n.title)
+        };
+        Some(
+            div()
+                .flex_none()
+                .px(px(kit::window_padding(window)))
+                .pt(px(12.0))
+                .child(
+                    Notice::new(tone, lead, n.detail)
+                        .action(div().flex().gap(px(4.0)).children(retry).child(dismiss))
+                        .draw("notice"),
+                ),
+        )
     }
 
     // ---- screens --------------------------------------------------------------------------------------
@@ -1122,98 +923,10 @@ impl Manager {
         ]
     }
 
-    /// What's left to do after pairing, ticked off from what the hub really has.
-    fn guide_panel(&mut self, m: Metrics, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let items = self.model.guide_items()?;
-        let next = self.model.guide_next();
-        let total = items.len();
-        let done = items.iter().filter(|i| i.done).count();
-        let all_done = done == total;
-        let note = if all_done {
-            "All done".to_string()
-        } else {
-            format!("{done} of {total} done")
-        };
-        let mut rows = Vec::new();
-        for (i, item) in items.iter().enumerate() {
-            let go = item.go;
-            let button = (!item.done && Some(i) == next).then(|| {
-                self.button(
-                    format!("guide-go-{i}"),
-                    "Go there",
-                    Kind::Secondary,
-                    true,
-                    cx,
-                    move |this, _, cx| this.go(go, cx),
-                )
-            });
-            rows.push(
-                div()
-                    .id(ElementId::Name(format!("guide-item-{i}").into()))
-                    .role(Role::ListItem)
-                    .aria_label(SharedString::from(format!(
-                        "{}: {}",
-                        item.title,
-                        if item.done { "done" } else { "to do" }
-                    )))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.0))
-                    .py(px(8.0))
-                    .border_t_1()
-                    .border_color(c(LINE))
-                    .child(div().w(px(64.0)).flex_none().child(if item.done {
-                        ui::tag("Done", BEAK)
-                    } else {
-                        ui::tag("To do", MUTED)
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(220.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(ui::h3(item.title))
-                            .child(ui::p_muted(item.help)),
-                    )
-                    .children(button),
-            );
-        }
-        let close = self.button(
-            "guide-close",
-            if all_done { "Finish" } else { "Hide this checklist" },
-            if all_done { Kind::Primary } else { Kind::Quiet },
-            true,
-            cx,
-            |this, _, cx| {
-                let op = this.model.dismiss_guide();
-                this.run(op, cx);
-            },
-        );
-        Some(
-            ui::with_ticks(
-                ui::panel(Some(("Finish setting up", &note)), m).child(
-                    ui::body(m)
-                        .child(ui::p(if all_done {
-                            "Everything is set up. Your displays will show your pages on their next check."
-                        } else {
-                            "Your hub is connected. Three things are left, and this list ticks itself off as you go."
-                        }))
-                        .child(div().flex().flex_col().children(rows))
-                        .child(div().flex().child(close))
-                        .child(ui::p_muted("You can bring this list back from Settings.")),
-                ),
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn overview(&mut self, m: Metrics, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn hub(&mut self, m: Metrics, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let head = self
             .head(
-                "Overview",
+                "Hub",
                 "What your displays show now, and how the hub is doing.",
                 m,
                 cx,
@@ -1241,7 +954,6 @@ impl Manager {
             ))
             .child(stat_panel(s.version.clone(), "Hub version", m));
         let mut out = vec![head];
-        out.extend(self.guide_panel(m, cx));
         out.push(stats.into_any_element());
         if s.clock_synchronised == Some(false) {
             out.push(
@@ -1276,7 +988,7 @@ impl Manager {
                                             .flex()
                                             .gap(px(6.0))
                                             .when(stale, |d| d.child(ui::tag("Stale", TEXT)))
-                                            .child(ui::tag(model::quality_tag(p.data_quality), MUTED)),
+                                            .child(ui::tag(p.data_quality.label(), MUTED)),
                                     ),
                             )
                             .child(ui::h2(p.title.clone()))
@@ -1291,7 +1003,7 @@ impl Manager {
         let shows = ui::with_ticks(ui::panel(Some(("What displays show", "In order")), m).child(
             if cards.is_empty() {
                 ui::body(m).child(ui::p_muted(
-                    "No pages yet. Add one under Pages, and displays show it on their next check.",
+                    "No pages yet. Add one under Pages, and displays show it at their next check-in.",
                 ))
             } else {
                 div()
@@ -1351,7 +1063,7 @@ impl Manager {
         let head = self
             .head(
                 "Pages",
-                "Every page on the hub, in the order displays show them. Changes reach displays on their next check.",
+                "Every page on the hub, in the order displays show them. Changes reach displays at their next check-in.",
                 m,
                 cx,
             )
@@ -1407,10 +1119,8 @@ impl Manager {
                 Kind::Quiet,
                 !busy,
                 cx,
-                move |this, window, cx| {
+                move |this, _, _| {
                     this.model.ask_remove_page(&d);
-                    let fh = this.fh("confirm-no", cx);
-                    window.focus(&fh, cx);
                 },
             );
             let editing = self.model.edit.as_ref().is_some_and(|x| x.id == id);
@@ -1418,7 +1128,7 @@ impl Manager {
                 "Page {} of {n}: {}, {}, {}. {}.{}",
                 i + 1,
                 r.title,
-                r.quality,
+                r.tag,
                 r.origin,
                 r.freshness,
                 r.on_displays.as_ref().map_or(String::new(), |t| format!(" {t}."))
@@ -1465,8 +1175,7 @@ impl Manager {
                                     .items_center()
                                     .gap(px(10.0))
                                     .child(ui::h3(r.title.clone()))
-                                    .child(ui::tag(r.quality, MUTED))
-                                    .when(r.stale, |d| d.child(ui::tag("Stale", TEXT))),
+                                    .child(ui::tag(&r.tag, MUTED)),
                             )
                             .child(ui::label(&format!("{} · {} · {}", r.kind, r.origin, r.freshness)))
                             .when_some(r.on_displays.clone(), |d, t| d.child(ui::label_in(&t, TEXT)))
@@ -2269,395 +1978,10 @@ impl Manager {
         ))
     }
 
-    fn displays(&mut self, m: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let head = self
-            .head(
-                "Displays",
-                "Every display set up with this hub. Removing one stops its credential working straight away.",
-                m,
-                cx,
-            )
-            .into_any_element();
-        if self.model.last.is_none() {
-            return vec![head, waiting(m).into_any_element()];
-        }
-        let now = Instant::now();
-        let busy = self.model.busy.is_some();
-        let displays = self.model.displays().to_vec();
-        let mut rows = Vec::new();
-        for d in &displays {
-            let id = d.id.clone();
-            let seen = self.model.seen_text(d, now);
-            let what = d
-                .device
-                .as_ref()
-                .map_or("Hasn't reported its software yet".to_string(), |x| {
-                    // The display's own words, in their own case: versions and hardware names are
-                    // case-sensitive.
-                    format!(
-                        "{} {} · {}",
-                        ui::keep_case(&x.device_type),
-                        ui::keep_case(&x.firmware_version),
-                        ui::keep_case(&x.hardware_revision)
-                    )
-                });
-            let remove = self.button(
-                format!("revoke-{id}"),
-                "Remove",
-                Kind::Quiet,
-                !busy,
-                cx,
-                move |this, window, cx| {
-                    this.model.ask_revoke(&id);
-                    let fh = this.fh("confirm-no", cx);
-                    window.focus(&fh, cx);
-                },
-            );
-            // A hub that doesn't say what a display shows can't have it changed from here: sending
-            // ticks it never reported could untick everything.
-            let ticks = self
-                .tick_panel(&d.id, &d.name, cx)
-                .unwrap_or_else(|| div().child(ui::p_muted("Update the hub to choose pages here.")));
-            let firmware = self.display_firmware_block(&d.id, cx);
-            rows.push(
-                div()
-                    .id(ElementId::Name(format!("display-{}", d.id).into()))
-                    .role(Role::Group)
-                    .aria_label(SharedString::from(format!(
-                        "{}. {seen}. {}",
-                        d.name,
-                        ui::plain(&what)
-                    )))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .px(px(m.pad))
-                    .py(px(14.0))
-                    .border_b_1()
-                    .border_color(c(LINE))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(16.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(220.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(6.0))
-                                    .child(ui::h3(d.name.clone()))
-                                    .child(ui::label(&format!("{seen} · {what}"))),
-                            )
-                            .child(remove),
-                    )
-                    .child(ticks)
-                    .children(firmware)
-                    .into_any_element(),
-            );
-        }
-        let count = displays.len().to_string();
-        let list = ui::with_ticks(
-            ui::panel(Some(("Your displays", &count)), m).child(if rows.is_empty() {
-                ui::body(m).child(ui::p_muted("No displays yet. Add one with its USB cable."))
-            } else {
-                div().flex().flex_col().children(rows)
-            }),
-        );
-        let side = self.enrol_panel(m, window, cx);
-        let row = if m.wide {
-            div()
-                .flex()
-                .items_start()
-                .gap(px(m.gap))
-                .child(div().flex_1().min_w_0().child(list))
-                .child(div().w(px(500.0)).flex_none().child(side))
-        } else {
-            div().flex().flex_col().gap(px(m.gap)).child(list).child(side)
-        };
-        vec![head, row.into_any_element()]
-    }
-
-    /// "Pages on this display": a tick box for every page, with Save and Cancel while there are
-    /// unsaved changes. Nothing is sent until Save, so one tap never changes what a display shows.
-    fn tick_panel(&mut self, display: &str, name: &str, cx: &mut Context<Self>) -> Option<Div> {
-        let view = self.model.tick_view(display)?;
-        let busy = self.model.busy.is_some();
-        let mut boxes = div().flex().flex_col().gap(px(2.0));
-        if view.rows.is_empty() {
-            boxes = boxes.child(ui::p_muted("No pages yet. Add one under Pages."));
-        }
-        for r in &view.rows {
-            let (d, p) = (display.to_string(), r.id.clone());
-            let label = if r.waiting {
-                format!("{} (not shown yet)", r.title)
-            } else {
-                r.title.clone()
-            };
-            // The kind tells same-named pages apart, but says nothing new when it is the title.
-            let kind = if r.kind.eq_ignore_ascii_case(&r.title) {
-                ""
-            } else {
-                r.kind.as_str()
-            };
-            boxes = boxes.child(self.tick_box(
-                format!("tick-{display}-{}", r.id),
-                &label,
-                kind,
-                &format!("{} on {name}", r.title),
-                r.ticked,
-                r.can_change,
-                cx,
-                move |this| this.model.toggle_tick(&d, &p),
-            ));
-        }
-        let (a, b) = (display.to_string(), display.to_string());
-        let save = self.button(
-            format!("ticks-save-{display}"),
-            "Save",
-            Kind::Primary,
-            view.dirty && view.can_save && !busy,
-            cx,
-            move |this, _, cx| {
-                let op = this.model.save_ticks(&a);
-                this.run(op, cx);
-            },
-        );
-        let cancel = self.button(
-            format!("ticks-cancel-{display}"),
-            "Cancel",
-            Kind::Quiet,
-            view.dirty,
-            cx,
-            move |this, _, _| this.model.cancel_ticks(&b),
-        );
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(ui::label("Pages on this display"))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(6.0))
-                                .when(view.dirty, |d| d.child(ui::tag("Unsaved changes", BEAK)))
-                                .child(ui::tag(&view.count_text(), MUTED)),
-                        ),
-                )
-                .child(boxes)
-                .when_some(view.note(), |d, n| d.child(ui::p_muted(n).text_size(px(14.0))))
-                .when(view.dirty, |d| {
-                    d.child(div().flex().flex_wrap().gap(px(8.0)).child(save).child(cancel))
-                }),
-        )
-    }
-
-    /// One tick box. A box that can't be changed isn't a tab stop, and says why in its description.
-    #[allow(clippy::too_many_arguments)]
-    fn tick_box(
-        &mut self,
-        id: String,
-        text: &str,
-        kind: &str,
-        aria: &str,
-        on: bool,
-        enabled: bool,
-        cx: &mut Context<Self>,
-        set: impl Fn(&mut Self) + 'static,
-    ) -> Stateful<Div> {
-        let key: SharedString = id.into();
-        let fh = self.fh(key.clone(), cx);
-        let hot = enabled && self.is_hot(&key);
-        let colour = if !enabled {
-            MUTED
-        } else if on || hot {
-            TEXT
-        } else {
-            MUTED
-        };
-        // A box that can't be ticked is dimmed itself, not only its label.
-        let edge = if on {
-            BEAK
-        } else if !enabled {
-            FIELD_NODE
-        } else {
-            colour
-        };
-        div()
-            .id(ElementId::Name(key.clone()))
-            .on_hover(Self::track_hover(key, cx))
-            .role(Role::CheckBox)
-            .aria_label(SharedString::from(aria.to_string()))
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .when(!enabled, |d| {
-                d.aria_description("Ten pages are ticked already. Untick one to choose another.")
-                    .a11y_synthetic_children(|b| b.parent_node().set_disabled())
-            })
-            .when(enabled, |d| d.track_focus(&fh))
-            .p(px(2.0))
-            .border_2()
-            .border_color(c(BLACK))
-            .focus_visible(|s| s.border_color(c(BEAK)))
-            .when(enabled, |d| d.cursor_pointer())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if enabled {
-                    set(this);
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .min_h(px(TARGET_MIN - 4.0))
-                    .px(px(10.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(18.0))
-                            .border_1()
-                            .border_color(c(edge))
-                            .p(px(3.0))
-                            .child(div().size_full().when(on, |d| d.bg(c(BEAK)))),
-                    )
-                    .child(
-                        div()
-                            .text_color(c(colour))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(ui::p(text.to_string()).text_color(c(colour)))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(c(MUTED))
-                                    .child(kind.to_string()),
-                            ),
-                    ),
-            )
-    }
-
-    fn enrol_panel(&mut self, m: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let busy = self.model.busy.is_some();
-        if !self.model.enrol.open {
-            let start = self.button(
-                "enrol-open",
-                "Add a display",
-                Kind::Primary,
-                !busy,
-                cx,
-                |this, window, cx| {
-                    this.model.open_enrol();
-                    let fh = this.fh(format!("field-{:?}", FieldId::EnrolName), cx);
-                    window.focus(&fh, cx);
-                },
-            );
-            return ui::with_ticks(
-                ui::panel(Some(("Add a display", "USB")), m).child(
-                    ui::body(m)
-                        .child(ui::p_muted(
-                            "Plug the display into this PC with a USB cable. The app sends it the hub's details and \
-                             a one-time secret, and optionally your Wi-Fi settings. Nothing else is stored on it.",
-                        ))
-                        .child(div().flex().child(start)),
-                ),
-            );
-        }
-        let cancel = self.button("enrol-cancel", "Cancel", Kind::Quiet, !busy, cx, |this, _, _| {
-            this.model.close_enrol()
-        });
-        let body = match self.model.enrol.stage.clone() {
-            EnrolStage::Form => {
-                let name = self.field(FieldId::EnrolName, "Display name", "", window, cx);
-                let ssid = self.field(FieldId::Ssid, "Wi-Fi network (2.4 GHz)", "Leave empty if the display already has Wi-Fi.", window, cx);
-                let pw = self.field(FieldId::Password, "Wi-Fi password", "Empty for an open network.", window, cx);
-                let create = self.button("enrol-create", "Create setup details", Kind::Primary, !busy, cx, |this, _, cx| {
-                    let op = this.model.create_setup();
-                    this.run(op, cx);
-                });
-                let keys = self.pending_keys_block(cx);
-                let revealed = self.model.enrol.password.revealed;
-                let (word, spoken) = if revealed {
-                    ("Hide", "Hide password")
-                } else {
-                    ("Show", "Show password")
-                };
-                let toggle = self
-                    .button("password-reveal", word, Kind::Quiet, true, cx, |this, _, _| {
-                        let f = &mut this.model.enrol.password;
-                        f.revealed = !f.revealed;
-                    })
-                    .aria_label(spoken)
-                    .mt(px(20.0));
-                ui::body(m)
-                    .child(name)
-                    .child(ssid)
-                    .child(div().flex().items_start().gap(px(8.0)).child(pw.flex_1().min_w_0()).child(toggle))
-                    .children(keys)
-                    .child(div().flex().gap(px(8.0)).child(create).child(cancel))
-            }
-            EnrolStage::Ready => {
-                let left = self.model.setup_expires_in(Instant::now()).unwrap_or(0);
-                let ports = self.model.enrol.ports.clone();
-                let mut list = div().flex().flex_col().gap(px(8.0));
-                if ports.is_empty() {
-                    list = list.child(ui::p_muted("No serial ports found. Check the cable is a data cable, then look again."));
-                }
-                for (i, p) in ports.iter().enumerate() {
-                    let name = p.name.clone();
-                    let send = self.button(format!("send-{i}"), &format!("Send to {}", p.name), Kind::Secondary, !busy, cx, move |this, _, cx| {
-                        let op = this.model.send_usb(&name);
-                        this.run(op, cx);
-                    });
-                    list = list.child(div().flex().items_center().gap(px(12.0)).child(send).child(ui::label(&p.description)));
-                }
-                let rescan = self.button("ports-rescan", "Look again", Kind::Quiet, !busy, cx, |this, _, cx| {
-                    let op = this.model.list_ports();
-                    this.run(op, cx);
-                });
-                let other = self.field(FieldId::OtherPort, "Or type a port", "Such as COM5, /dev/ttyACM0 or /dev/cu.usbmodem1101. Enter sends.", window, cx);
-                let save = self.button("bundle-save", "Save as a file", Kind::Quiet, !busy, cx, |this, _, cx| this.prompt_save(cx));
-                let keys = self.pending_keys_block(cx);
-                ui::body(m)
-                    .child(ui::p(format!(
-                        "Setup details are ready, valid for about {} more. Choose the display's port.",
-                        hub_core::short_duration(left.max(0))
-                    )))
-                    .children(keys)
-                    .child(list)
-                    .child(other)
-                    .child(div().flex().flex_wrap().gap(px(8.0)).child(rescan).child(save).child(cancel))
-            }
-            EnrolStage::Waiting { how } => ui::body(m)
-                .child(ui::h3(how))
-                .child(ui::p_muted(
-                    "Waiting for the display to join Wi-Fi and check in with the hub. This list updates by itself.",
-                ))
-                .child(div().flex().child(cancel)),
-            EnrolStage::Joined { name } => {
-                let done = self.button("enrol-done", "Done", Kind::Secondary, true, cx, |this, _, _| this.model.close_enrol());
-                ui::body(m)
-                    .child(ui::h3(format!("{name} is set up")))
-                    .child(ui::p_muted("It has checked in with the hub, and shows your pages on its next check."))
-                    .child(div().flex().child(done))
-            }
-        };
-        ui::with_ticks(ui::panel(Some(("Add a display", "USB")), m).child(body))
-    }
-
     fn prompt_save(&mut self, cx: &mut Context<Self>) {
+        if self.ctx.is_none() {
+            return;
+        }
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let answer = cx.prompt_for_new_path(&dir, Some("display-setup.dhbundle.json"));
         cx.spawn(async move |this, cx| {
@@ -2716,10 +2040,8 @@ impl Manager {
             Kind::Quiet,
             self.model.busy.is_none(),
             cx,
-            |this, window, cx| {
+            |this, _, _| {
                 this.model.forget();
-                let fh = this.fh("confirm-no", cx);
-                window.focus(&fh, cx);
             },
         );
         let hub_panel = ui::with_ticks(
@@ -2751,7 +2073,7 @@ impl Manager {
             ui::panel(Some(("Setup guide", "")), m).child(
                 ui::body(m)
                     .child(ui::p_muted(
-                        "The checklist on the Overview shows what's left to set up: a display, a page, and what the \
+                        "The checklist under Displays shows what's left to set up: a display, a page, and what the \
                          display shows.",
                     ))
                     .child(div().flex().child(again)),
@@ -2767,7 +2089,7 @@ impl Manager {
                          The app makes no requests except to your hub, and collects nothing.",
                     ))
                     .child(div().flex().flex_col().gap(px(4.0)).child(ui::label("Keys")).child(ui::p_muted(
-                        "Tab moves between controls. Enter or Space activates. Ctrl+1 to 5 switch sections, Ctrl+R \
+                        "Tab moves between controls. Enter or Space activates. Ctrl+1 to 4 switch sections, Ctrl+R \
                          refreshes, Alt+Up and Alt+Down move a page, Esc cancels.",
                     ))),
             ),
@@ -3041,10 +2363,8 @@ impl Manager {
                         Kind::Quiet,
                         !busy,
                         cx,
-                        move |this, window, cx| {
+                        move |this, _, _| {
                             this.model.ask_revoke_helper(&id);
-                            let fh = this.fh("confirm-no", cx);
-                            window.focus(&fh, cx);
                         },
                     ))
                 });
@@ -3052,53 +2372,6 @@ impl Manager {
             body = body.child(list);
         }
         ui::with_ticks(ui::panel(Some(("Helper", "On this computer")), m).child(body))
-    }
-
-    fn confirm_view(&mut self, c: &Confirm, m: Metrics, cx: &mut Context<Self>) -> impl IntoElement {
-        let (q, detail, action) = c.question();
-        let says = c.package_says().map(firmware_view::package_says);
-        let yes = self.button(
-            "confirm-yes",
-            action,
-            Kind::Quiet,
-            self.model.busy.is_none(),
-            cx,
-            |this, _, cx| {
-                let op = this.model.confirm_yes();
-                this.run(op, cx);
-            },
-        );
-        let no = self.button(
-            "confirm-no",
-            "Keep it",
-            Kind::Secondary,
-            true,
-            cx,
-            |this, _, _| this.model.confirm_no(),
-        );
-        div()
-            .flex()
-            .justify_center()
-            .pt(px(m.gap * 4.0))
-            .child(ui::with_ticks(
-                ui::panel(Some(("Check", "Esc keeps it")), m)
-                    .w_full()
-                    .max_w(px(620.0))
-                    .child(
-                        div()
-                            .id("confirm")
-                            .role(Role::AlertDialog)
-                            .aria_label(SharedString::from(format!("{q} {detail}")))
-                            .flex()
-                            .flex_col()
-                            .gap(px(16.0))
-                            .p(px(m.pad))
-                            .child(ui::h2(q))
-                            .child(ui::p_muted(detail))
-                            .children(says)
-                            .child(div().flex().flex_wrap().gap(px(8.0)).child(no).child(yes)),
-                    ),
-            ))
     }
 }
 
@@ -3111,58 +2384,187 @@ impl Render for Manager {
                 cx.quit();
             });
         }
-        let m = Metrics::for_width(f32::from(window.viewport_size().width));
-        let title = match (self.model.connected(), self.model.section) {
-            (false, _) => "Display Hub".to_string(),
-            (true, s) => format!("{} · Display Hub", s.label()),
-        };
-        window.set_window_title(&title);
-        let mut content: Vec<gpui::AnyElement> = Vec::new();
-        // Messages dock above the footer, so nothing moves under the pointer when one appears.
-        let notice = self.model.notice.clone().map(|n| self.notice(&n, m, cx));
-        if let Some(confirm) = self.model.confirm.clone() {
-            content.push(self.confirm_view(&confirm, m, cx).into_any_element());
-        } else if !self.model.connected() {
-            content.extend(self.connect(m, window, cx));
-        } else {
-            let screen = match self.model.section {
-                Section::Overview => self.overview(m, cx),
-                Section::Pages => self.pages(m, window, cx),
-                Section::Displays => self.displays(m, window, cx),
-                Section::Firmware => self.firmware(m, window, cx),
-                Section::Settings => self.settings(m, window, cx),
+        // A gallery window keeps the title it was opened with.
+        if self.ctx.is_some() {
+            let title = match (self.model.connected(), self.model.section) {
+                (false, _) => "Display Hub".to_string(),
+                (true, s) => format!("{} · Display Hub", s.label()),
             };
-            content.extend(screen);
+            window.set_window_title(&title);
         }
-        let main = div()
-            .id("main")
-            .role(Role::Main)
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(m.gap))
-                    .px(px(m.gutter))
-                    .py(px(m.gap))
-                    .w_full()
-                    .max_w(px(2400.0))
-                    .children(content),
-            );
-        let root = div()
-            .id("root")
-            .track_focus(&self.root)
-            .size_full()
+        if self.drawn != self.model.section {
+            self.drawn = self.model.section;
+            self.kit.reset_scroll();
+        }
+        let dialog = self.dialog();
+        kit::screen(self, dialog, window, cx, |this, window, cx| {
+            let bar = this.top_bar().draw(this, window, cx);
+            let notice = this.notice(window, cx);
+            let section = if this.model.connected() && this.model.section == Section::Displays {
+                this.displays(window, cx)
+            } else {
+                this.old_section(window, cx)
+            };
+            this.prune_focus(window, cx);
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(bar)
+                .children(notice)
+                .child(section)
+                .into_any_element()
+        })
+    }
+}
+
+impl View for Manager {
+    type Field = FieldId;
+
+    fn kit(&mut self) -> &mut Kit<Self> {
+        &mut self.kit
+    }
+
+    fn field_mut(&mut self, id: FieldId) -> Option<&mut Field> {
+        let m = &mut self.model;
+        Some(match id {
+            FieldId::Pairing => &mut m.pairing,
+            FieldId::PcName => &mut m.pc_name,
+            FieldId::Form(FormSlot::Add, i) => m.add.form.as_mut()?.text_mut(i)?,
+            FieldId::Form(FormSlot::Edit, i) => m.edit.as_mut()?.form.as_mut()?.text_mut(i)?,
+            FieldId::EditTitle => &mut m.edit.as_mut()?.title,
+            FieldId::HelperPageTitle => &mut m.add.helper_page.as_mut()?.title,
+            FieldId::HelperPageKind => &mut m.add.helper_page.as_mut()?.custom_kind,
+            FieldId::HelperPageFeed => &mut m.add.helper_page.as_mut()?.feed,
+            FieldId::HelperOther => &mut m.helper.other,
+            FieldId::MeterLabel(i) => {
+                &mut m
+                    .edit
+                    .as_mut()?
+                    .content
+                    .as_mut()?
+                    .meter_rows_mut()?
+                    .get_mut(i)?
+                    .label
+            }
+            FieldId::MeterPercent(i) => {
+                &mut m
+                    .edit
+                    .as_mut()?
+                    .content
+                    .as_mut()?
+                    .meter_rows_mut()?
+                    .get_mut(i)?
+                    .percent
+            }
+            FieldId::MeterResets(i) => {
+                &mut m
+                    .edit
+                    .as_mut()?
+                    .content
+                    .as_mut()?
+                    .meter_rows_mut()?
+                    .get_mut(i)?
+                    .resets_in
+            }
+            FieldId::BigValue => m.edit.as_mut()?.content.as_mut()?.big_number_mut()?.0,
+            FieldId::BigUnit => m.edit.as_mut()?.content.as_mut()?.big_number_mut()?.1,
+            FieldId::BigCaption => m.edit.as_mut()?.content.as_mut()?.big_number_mut()?.2,
+            FieldId::TextBody => m.edit.as_mut()?.content.as_mut()?.text_mut()?,
+            FieldId::ListText(i) => {
+                &mut m
+                    .edit
+                    .as_mut()?
+                    .content
+                    .as_mut()?
+                    .list_rows_mut()?
+                    .get_mut(i)?
+                    .text
+            }
+            FieldId::ListDetail(i) => {
+                &mut m
+                    .edit
+                    .as_mut()?
+                    .content
+                    .as_mut()?
+                    .list_rows_mut()?
+                    .get_mut(i)?
+                    .detail
+            }
+            FieldId::EditNote => &mut m.edit.as_mut()?.content.as_mut()?.note,
+            FieldId::EnrolName => &mut m.enrol.name,
+            FieldId::Ssid => &mut m.enrol.ssid,
+            FieldId::Password => &mut m.enrol.password,
+            FieldId::OtherPort => &mut m.enrol.other_port,
+            FieldId::InstallName => &mut m.fw.install.name,
+            FieldId::InstallSsid => &mut m.fw.install.ssid,
+            FieldId::InstallPassword => &mut m.fw.install.password,
+            FieldId::InstallPort => &mut m.fw.install.other_port,
+            FieldId::InstallMaker => &mut m.fw.install.maker,
+            FieldId::SignerLabel => &mut m.fw.label_edit.as_mut()?.field,
+            FieldId::PublisherLabel => &mut m.fw.publisher_label,
+        })
+    }
+
+    fn edited(&mut self, _: FieldId, _: bool, _: &mut Context<Self>) {
+        self.model.typing();
+    }
+
+    fn submit(&mut self, id: FieldId, _: &mut Window, cx: &mut Context<Self>) {
+        self.send_form(id, cx);
+    }
+
+    fn section(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = Section::ALL.get(index).filter(|_| self.model.connected()) {
+            self.go(*s, cx);
+        }
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let md = &e.keystroke.modifiers;
+        let command = if MAC { md.platform } else { md.control };
+        match e.keystroke.key.as_str() {
+            "f5" => {}
+            "r" if command && !md.shift => {}
+            "escape" => {
+                self.model.escape();
+                return cx.notify();
+            }
+            _ => return,
+        }
+        let op = self.model.refresh();
+        self.run(op, cx);
+    }
+}
+
+impl Manager {
+    /// Pairing and the sections not yet drawn with the kit, as they were, in the new window.
+    fn old_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let m = Metrics::for_width(f32::from(window.viewport_size().width));
+        let content = if self.model.connected() {
+            match self.model.section {
+                Section::Displays => Vec::new(),
+                Section::Pages => self.pages(m, window, cx),
+                Section::Hub => self.hub(m, cx),
+                Section::Settings => {
+                    let mut all = self.settings(m, window, cx);
+                    all.extend(self.firmware(m, window, cx));
+                    all
+                }
+            }
+        } else {
+            self.connect(m, window, cx)
+        };
+        let content = div()
             .flex()
             .flex_col()
-            .bg(c(BLACK))
+            .gap(px(m.gap))
+            .px(px(m.gutter))
+            .py(px(m.gap))
+            .w_full()
+            .max_w(px(2400.0))
             .text_color(c(TEXT))
             .font_family(FONT_MONO)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| this.key_down(e, w, cx)))
             // A press that began in a field keeps selecting wherever the pointer goes, until release.
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
                 let Some(id) = this.dragging else { return };
@@ -3185,19 +2587,17 @@ impl Render for Manager {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, _| this.dragging = None),
             )
-            .child(self.rail(m, cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(ui::pattern())
-                    .child(main),
-            )
-            .when_some(notice, |d, n| d.child(n))
-            .child(self.footer(m));
-        self.prune_focus(window, cx);
-        root
+            .children(content);
+        scroll_area(self, "section", content).flex_1()
+    }
+}
+
+/// How a notice looks, by how bad its news is.
+fn notice_tone(tone: Tone) -> kit::Tone {
+    match tone {
+        Tone::Done => kit::Tone::Good,
+        Tone::Problem => kit::Tone::Warn,
+        Tone::Danger => kit::Tone::Bad,
     }
 }
 

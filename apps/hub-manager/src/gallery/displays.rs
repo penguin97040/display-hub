@@ -1,0 +1,606 @@
+//! The real Displays section and its dialogs, from made-up answers of a made-up hub.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use gpui::{prelude::*, AnyView, App, Window};
+use hub_client::ClientError;
+use hub_core::api::{
+    DisplayFirmware, DisplayView, FirmwareOfferView, FirmwarePackageView, HubIdentity, HubStatus, PageView,
+};
+use hub_core::{Source, StoredContent};
+use hub_protocol::device::DeviceInfo;
+use hub_protocol::firmware::FirmwareInfo;
+use hub_protocol::provisioning::{Bundle, Enrolment, HubLocation};
+use hub_protocol::{DataQuality, Page, Snapshot};
+
+use super::sample::{now, number, page, pages, words, DAY, HOUR, MINUTE};
+use crate::app::Manager;
+use crate::firmware::{fingerprint, ProgressCell, Step, OFFICIAL_KEYS};
+use crate::kit;
+use crate::model::{Busy, EnrolStage, Failure, InstallStage, Model, Outcome, PortInfo, Refresh, Shelf};
+use crate::settings::SavedHub;
+
+const KIND: &str = "desk-display";
+const BOARD: &str = "rev-a";
+const OLD: &str = "0.1.0";
+const NEW: &str = "0.1.1";
+
+/// Makes a scene's model from the two usual displays: Desk, up to date, and Kitchen, with an update
+/// waiting.
+fn scene(change: impl FnOnce(&mut Hub, &mut Vec<Shown>), cx: &mut App) -> AnyView {
+    after(change, |_| {}, cx)
+}
+
+/// The same, with what happened after the hub answered.
+fn after(
+    change: impl FnOnce(&mut Hub, &mut Vec<Shown>),
+    then: impl FnOnce(&mut Model),
+    cx: &mut App,
+) -> AnyView {
+    let mut model = model(change);
+    then(&mut model);
+    cx.new(|cx| Manager::for_gallery(model, cx)).into()
+}
+
+/// What the hub holds besides displays.
+struct Hub {
+    pages: Vec<PageView>,
+    packages: Vec<FirmwarePackageView>,
+    /// The setup checklist still shows.
+    checklist: bool,
+    /// A hub from before signed updates and page ticks.
+    old: bool,
+}
+
+/// One display, and the pages ticked on it.
+struct Shown {
+    view: DisplayView,
+    ticked: Vec<String>,
+}
+
+fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
+    let mut hub = Hub {
+        pages: pages().into_iter().map(stored).collect(),
+        packages: vec![package('b', NEW, None), package('a', OLD, None)],
+        checklist: false,
+        old: false,
+    };
+    let mut desk = display(
+        "desk",
+        "Desk",
+        NEW,
+        MINUTE,
+        &["claude-usage", "pi-status", "queenstown-trip"],
+    );
+    give(&mut desk, offer(NEW, "installed", DAY));
+    let kitchen = display(
+        "kitchen",
+        "Kitchen",
+        OLD,
+        3 * MINUTE,
+        &["claude-usage", "pi-status", "note"],
+    );
+    let mut displays = vec![desk, kitchen];
+    change(&mut hub, &mut displays);
+
+    let mut ticks = HashMap::new();
+    for d in &mut displays {
+        if hub.old {
+            d.view.firmware = None;
+        } else {
+            ticks.insert(d.view.id.clone(), d.ticked.clone());
+        }
+    }
+    let refresh = Refresh {
+        status: HubStatus {
+            version: "0.1.1".into(),
+            started_at: now().plus_seconds(-9 * DAY),
+            now: now(),
+            clock_synchronised: Some(true),
+            identity: HubIdentity {
+                certificate_pem: String::new(),
+                spki_sha256: "ab".repeat(32),
+                server_name: String::new(),
+            },
+            hosts: vec!["raspberrypi.local".into()],
+            port: 8443,
+            pages: hub.pages.len(),
+            displays: displays.len(),
+            admins: 1,
+        },
+        pages: hub.pages,
+        displays: displays.into_iter().map(|d| d.view).collect(),
+        preview: Snapshot {
+            protocol_version: 1,
+            message_type: "dashboard.snapshot".into(),
+            generated_at: now(),
+            refresh_after_seconds: 300,
+            pages: Vec::new(),
+            firmware_update: None,
+        },
+        helpers: Vec::new(),
+        ticks,
+        firmware: (!hub.old).then(|| Shelf {
+            packages: hub.packages,
+            ..Shelf::default()
+        }),
+        firmware_error: None,
+    };
+    let saved = SavedHub::new("raspberrypi.local", 8443, &[0xab; 32], "This computer", now());
+    let mut model = Model::new(Some(saved), "This computer").with_guide_dismissed(!hub.checklist);
+    model.finish(Ok(Outcome::Refreshed(Some(refresh))), Instant::now());
+    model
+}
+
+/// A page as the hub keeps it: typed in, or from a feed.
+fn stored(p: Page) -> PageView {
+    let typed = p.data_quality == DataQuality::Manual;
+    PageView {
+        feed: (!typed).then(|| p.id.clone()),
+        id: p.id,
+        title: p.title,
+        kind: p.kind,
+        source: if typed { Source::Manual } else { Source::Helper },
+        stale_after_seconds: p.stale_after_seconds,
+        content: Some(StoredContent {
+            quality: p.data_quality,
+            updated_at: p.updated_at,
+            data: p.data,
+            note: p.note,
+        }),
+        template: None,
+        settings: None,
+    }
+}
+
+fn display(id: &str, name: &str, version: &str, seen: i64, ticked: &[&str]) -> Shown {
+    Shown {
+        view: DisplayView {
+            id: id.into(),
+            name: name.into(),
+            enrolled_at: now().plus_seconds(-30 * DAY),
+            last_seen_at: Some(now().plus_seconds(-seen)),
+            device: Some(DeviceInfo {
+                device_type: KIND.into(),
+                firmware_version: version.into(),
+                hardware_revision: BOARD.into(),
+                protocol_version: 1,
+                firmware: Some(FirmwareInfo {
+                    key_ids: vec![OFFICIAL_KEYS[0].into()],
+                    security_floor: 1,
+                    slot_bytes: 4 << 20,
+                    attempts_left: Some(5),
+                }),
+            }),
+            pages: None,
+            firmware: Some(DisplayFirmware {
+                reported: None,
+                offer: None,
+                available_package_id: None,
+                auto_update: false,
+            }),
+        },
+        ticked: ticked.iter().map(|t| t.to_string()).collect(),
+    }
+}
+
+fn package(id: char, version: &str, note: Option<&str>) -> FirmwarePackageView {
+    let key = OFFICIAL_KEYS[0].to_string();
+    FirmwarePackageView {
+        package_id: id.to_string().repeat(64),
+        device_type: KIND.into(),
+        hardware_revisions: vec![BOARD.into()],
+        firmware_version: version.into(),
+        security_counter: 1,
+        summary: note.map(Into::into),
+        signer_fingerprint: fingerprint(&key),
+        signer_key_id: key,
+        signer_label: None,
+        size: 1_600_000,
+        update_size: 1_500_000,
+        image_size: 1_495_000,
+        usb_install: true,
+        key_set: None,
+        damaged: false,
+        uploaded_at: now().plus_seconds(-DAY),
+        uploaded_by_role: "admin".into(),
+        uploaded_by: "a".into(),
+        uploaded_by_label: None,
+        offered_to: Vec::new(),
+        evicted: None,
+    }
+}
+
+/// An offer that got to `state` this many seconds ago.
+fn offer(version: &str, state: &str, ago: i64) -> FirmwareOfferView {
+    let at = now().plus_seconds(-ago);
+    let open = matches!(state, "offered" | "downloading");
+    FirmwareOfferView {
+        offer_id: "offer".into(),
+        package_id: if version == NEW { "b" } else { "a" }.repeat(64),
+        firmware_version: version.into(),
+        state: state.into(),
+        reason: None,
+        reported_version: None,
+        made_at: at.plus_seconds(-4 * MINUTE),
+        expires_at: at.plus_seconds(DAY),
+        updated_at: at,
+        ended_at: (!open).then_some(at),
+    }
+}
+
+fn give(d: &mut Shown, offer: FirmwareOfferView) {
+    if let Some(f) = &mut d.view.firmware {
+        f.offer = Some(offer);
+    }
+}
+
+/// Kitchen's update, at `state`.
+fn updating(state: &'static str, ago: i64, reason: Option<&'static str>, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| {
+            let mut o = offer(NEW, state, ago);
+            o.reason = reason.map(Into::into);
+            give(&mut displays[1], o);
+        },
+        cx,
+    )
+}
+
+pub fn two(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(|_, _| {}, cx)
+}
+
+pub fn one(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(|_, displays| displays.truncate(1), cx)
+}
+
+pub fn three(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| displays.push(display("hall", "Hall", NEW, 40 * MINUTE, &["queenstown-trip"])),
+        cx,
+    )
+}
+
+/// Just paired: nothing on the hub yet, and the checklist showing.
+pub fn none(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |hub, displays| {
+            displays.clear();
+            hub.pages.clear();
+            hub.packages.clear();
+            hub.checklist = true;
+        },
+        cx,
+    )
+}
+
+/// The checklist's last step, with a display and pages but nothing ticked.
+pub fn checklist(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |hub, displays| {
+            displays.truncate(1);
+            displays[0].ticked.clear();
+            hub.checklist = true;
+        },
+        cx,
+    )
+}
+
+pub fn no_pages(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |hub, displays| {
+            hub.pages.clear();
+            displays.truncate(1);
+            displays[0].ticked.clear();
+        },
+        cx,
+    )
+}
+
+pub fn offline(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.refresh();
+            let error = ClientError::Unreachable("made up".into());
+            m.finish(Err(Failure::Client(error)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// A hub that hasn't answered since the app started.
+pub fn never_answered(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.last = None;
+            m.refresh();
+            let error = ClientError::Unreachable("made up".into());
+            m.finish(Err(Failure::Client(error)), Instant::now());
+        },
+        cx,
+    )
+}
+
+pub fn waiting(_: &mut Window, cx: &mut App) -> AnyView {
+    updating("offered", MINUTE, None, cx)
+}
+
+/// Waiting, with no attempts left for a few hours.
+pub fn paused(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| {
+            give(&mut displays[1], offer(NEW, "offered", MINUTE));
+            for d in displays {
+                let device = d.view.device.as_mut();
+                if let Some(f) = device.and_then(|i| i.firmware.as_mut()) {
+                    f.attempts_left = Some(0);
+                }
+            }
+        },
+        cx,
+    )
+}
+
+pub fn downloading(_: &mut Window, cx: &mut App) -> AnyView {
+    updating("downloading", MINUTE, None, cx)
+}
+
+pub fn restarting(_: &mut Window, cx: &mut App) -> AnyView {
+    updating("downloading", 3 * MINUTE, None, cx)
+}
+
+pub fn rolled_back(_: &mut Window, cx: &mut App) -> AnyView {
+    updating("rolled_back", HOUR, None, cx)
+}
+
+pub fn failed(_: &mut Window, cx: &mut App) -> AnyView {
+    updating("failed", HOUR, Some("download"), cx)
+}
+
+/// Displays that can't update over Wi-Fi: one trusts no keys, the other hasn't said.
+pub fn no_keys(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| {
+            if let Some(i) = &mut displays[0].view.device {
+                i.firmware = None;
+            }
+            if let Some(f) = displays[1].view.device.as_mut().and_then(|i| i.firmware.as_mut()) {
+                f.key_ids.clear();
+            }
+        },
+        cx,
+    )
+}
+
+/// A hub that says neither what displays show nor anything about firmware, and a display that has
+/// never checked in.
+pub fn old_hub(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |hub, displays| {
+            hub.old = true;
+            displays[1].view.device = None;
+            displays[1].view.last_seen_at = None;
+        },
+        cx,
+    )
+}
+
+/// Twelve pages: ten ticked on Desk, eleven on Kitchen.
+pub fn full(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |hub, displays| {
+            for i in 6..=12 {
+                let title = format!("Count {i}");
+                hub.pages.push(stored(page(
+                    &title,
+                    DataQuality::Manual,
+                    HOUR,
+                    number(Some(f64::from(i)), 0, "", "things"),
+                )));
+            }
+            let ids: Vec<String> = hub.pages.iter().map(|p| p.id.clone()).collect();
+            displays[0].ticked = ids[..10].to_vec();
+            displays[1].ticked = ids[..11].to_vec();
+        },
+        cx,
+    )
+}
+
+pub fn long(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |hub, displays| {
+            let long = "The very long name of a page, as long as they can be";
+            let twin = "Whakatauki of the week";
+            for (title, text) in [(long, "Short."), (twin, "One."), (twin, "Two.")] {
+                let mut p = stored(page(title, DataQuality::Manual, HOUR, words(text)));
+                p.id = format!("long-{}", hub.pages.len());
+                hub.pages.insert(0, p);
+            }
+            hub.pages[0].kind = "list".into();
+            hub.pages[0].content = None;
+            let ids: Vec<String> = hub.pages.iter().map(|p| p.id.clone()).collect();
+            for d in displays.iter_mut() {
+                d.ticked = ids[1..4].to_vec();
+            }
+            displays[0].view.name = "The display on the shelf above the desk upstairs".into();
+            displays[1].view.name = "Kitchen, next to the fridge, facing the table".into();
+            displays[1].view.last_seen_at = Some(now().plus_seconds(-3 * DAY - 4 * HOUR));
+            if let Some(i) = &mut displays[1].view.device {
+                i.firmware_version = "0.1.0-beta.12+build.20261222".into();
+            }
+        },
+        cx,
+    )
+}
+
+pub fn menu(window: &mut Window, cx: &mut App) -> AnyView {
+    let model = model(|_, _| {});
+    let view = cx.new(|cx| Manager::for_gallery(model, cx));
+    view.update(cx, |view, cx| {
+        kit::open_menu(view, "more-desk".into(), window, cx);
+    });
+    view.into()
+}
+
+pub fn remove(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, |m| m.ask_revoke("kitchen"), cx)
+}
+
+pub fn update(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |hub, _| {
+            hub.packages[0] = package(
+                'b',
+                NEW,
+                Some("Clearer text on small meters, and a steadier clock."),
+            );
+        },
+        |m| m.ask_update("kitchen", &"b".repeat(64), Instant::now()),
+        cx,
+    )
+}
+
+/// The second question, for going back to an older version.
+pub fn older(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.ask_update("desk", &"a".repeat(64), Instant::now());
+            m.confirm_yes();
+        },
+        cx,
+    )
+}
+
+pub fn versions(_: &mut Window, cx: &mut App) -> AnyView {
+    let model = model(|hub, _| hub.packages.insert(0, package('c', "0.2.0-beta.1", None)));
+    cx.new(|cx| {
+        let mut view = Manager::for_gallery(model, cx);
+        view.show_versions("kitchen");
+        view
+    })
+    .into()
+}
+
+/// A tick that didn't reach the hub.
+pub fn not_saved(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.toggle_tick("desk", "note");
+            m.save_due_ticks();
+            m.finish(Err(Failure::Client(ClientError::Timeout)), Instant::now());
+        },
+        cx,
+    )
+}
+
+pub fn saving(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.toggle_tick("desk", "note");
+            m.save_due_ticks();
+        },
+        cx,
+    )
+}
+
+pub fn add(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol();
+        },
+        cx,
+    )
+}
+
+/// The form with a mistake in it.
+pub fn add_problem(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol();
+            m.enrol.name.clear();
+            m.create_setup();
+        },
+        cx,
+    )
+}
+
+fn ports() -> Vec<PortInfo> {
+    vec![PortInfo {
+        name: "COM5".into(),
+        description: "USB Serial Device".into(),
+    }]
+}
+
+pub fn add_ports(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol();
+            m.enrol.stage = EnrolStage::Ready;
+            m.enrol.scanned = true;
+            m.enrol.ports = ports();
+            m.enrol.bundle = Some(Bundle {
+                format: String::new(),
+                version: 1,
+                hub: HubLocation {
+                    hosts: Vec::new(),
+                    port: 8443,
+                    server_name: String::new(),
+                    trust_anchors: Vec::new(),
+                },
+                enrolment: Enrolment {
+                    secret: String::new(),
+                    expires_at: now().plus_seconds(10 * MINUTE),
+                },
+                wifi: None,
+                firmware: None,
+            });
+        },
+        cx,
+    )
+}
+
+pub fn add_waiting(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol();
+            m.enrol.stage = EnrolStage::Waiting {
+                how: "Sent the setup details to COM5".into(),
+            };
+        },
+        cx,
+    )
+}
+
+pub fn install(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, Model::open_install, cx)
+}
+
+pub fn installing(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_install();
+            let progress = ProgressCell::default();
+            progress.set(Step::Writing {
+                name: "app".into(),
+                index: 3,
+                count: 4,
+            });
+            m.fw.install.progress = progress;
+            m.fw.install.stage = InstallStage::Running { port: "COM5".into() };
+            m.busy = Some(Busy::Installing { port: "COM5".into() });
+        },
+        cx,
+    )
+}
