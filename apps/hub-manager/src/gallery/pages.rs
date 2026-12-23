@@ -360,6 +360,38 @@ pub fn elsewhere(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// Its source was switched away from typed in, which deletes the number.
+pub fn deletes(_: &mut Window, cx: &mut App) -> AnyView {
+    on("queenstown-trip", |_, _| {}, choose_nothing, cx)
+}
+
+fn choose_nothing(m: &mut Model) {
+    if let Some(e) = m.edit.as_mut() {
+        e.source = Source::None;
+    }
+}
+
+/// Its source was switched away from typed in, while another computer changed the number that deletes.
+pub fn source_away(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            choose_nothing(m);
+            let mut news = m.last.clone();
+            if let Some(p) = news
+                .iter_mut()
+                .flat_map(|r| &mut r.pages)
+                .find(|p| p.id == "queenstown-trip")
+            {
+                p.content = stored(page("", DataQuality::Manual, MINUTE, number_of(10))).content;
+            }
+            m.finish(Ok(Outcome::Refreshed(news)), Instant::now());
+        },
+        cx,
+    )
+}
+
 /// Another page is selected while this one has changes.
 pub fn discard(_: &mut Window, cx: &mut App) -> AnyView {
     on(

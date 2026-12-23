@@ -484,7 +484,8 @@ pub fn screen<V: View>(
         .on_key_down(cx.listener(|view, e: &KeyDownEvent, window, cx| key_down(view, e, window, cx)));
     let root = track_pointer(root, cx)
         .child(div().size_full().flex().flex_col().child(body))
-        .children(over);
+        .children(over)
+        .child(scroll::follow_drag(cx));
     dialog::settle(view, moved, window, cx);
     view.kit().prune_focus(window, cx);
     view.kit().tabbed = false;
@@ -492,18 +493,11 @@ pub fn screen<V: View>(
     root
 }
 
-/// Follows a drag that began in a field or on a scroll bar, and lets go of a pressed control, wherever the pointer is.
-/// The window and the dialog's scrim both need it: the scrim hides the pointer from the window.
+/// Follows a drag that began in a field (see [`scroll::follow_drag`] for a scroll bar's), and lets go of
+/// a pressed control, wherever the pointer is. The window and the dialog's scrim both need it: the scrim
+/// hides the pointer from the window.
 fn track_pointer<V: View>(el: Stateful<Div>, cx: &mut Context<V>) -> Stateful<Div> {
     el.on_mouse_move(cx.listener(|view, e: &MouseMoveEvent, window, cx| {
-        if let Some(drag) = &view.kit().thumb {
-            if e.dragging() {
-                drag.to(e.position.y);
-            } else {
-                view.kit().thumb = None;
-            }
-            return cx.notify();
-        }
         let Some(id) = view.kit().dragging else { return };
         if !e.dragging() {
             view.kit().dragging = None;

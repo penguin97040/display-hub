@@ -80,6 +80,13 @@ pub struct Field {
     pub revealed: bool,
 }
 
+/// Puts `new` in a box, unless it says that already: then the caret stays where it is.
+pub fn refill(old: &mut Field, new: Field) {
+    if old.trimmed() != new.trimmed() {
+        *old = new;
+    }
+}
+
 impl Field {
     pub fn new(max_len: usize) -> Self {
         Self {

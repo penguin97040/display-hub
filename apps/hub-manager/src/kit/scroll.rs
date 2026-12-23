@@ -3,8 +3,8 @@
 //! control that is out of view.
 
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, size, Bounds, Context, Div, ElementId, MouseButton,
-    MouseDownEvent, Pixels, ScrollHandle, SharedString,
+    canvas, div, fill, point, prelude::*, px, size, App, Bounds, Context, DispatchPhase, Div, ElementId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, SharedString, Window,
 };
 
 use super::tokens::*;
@@ -211,6 +211,30 @@ pub fn scroll_area<V: View>(
             .bottom_0()
             .w(px(SIZE_SCROLL_BAR)),
         )
+}
+
+/// Follows a thumb while it is dragged, wherever the pointer goes: over other controls, and past the
+/// edge of the window. An element hears only of moves over itself, so this listens to the window's.
+/// Letting go of it is `track_pointer`'s to handle, as for a pressed control.
+pub(super) fn follow_drag<V: View>(cx: &mut Context<V>) -> impl IntoElement {
+    let entity = cx.entity();
+    let listen = move |_, _, window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            entity.update(cx, |view, cx| {
+                let Some(drag) = &view.kit().thumb else { return };
+                if e.dragging() {
+                    drag.to(e.position.y);
+                } else {
+                    view.kit().thumb = None;
+                }
+                cx.notify();
+            });
+        });
+    };
+    canvas(|_, _, _| {}, listen).absolute().size_0()
 }
 
 #[cfg(test)]

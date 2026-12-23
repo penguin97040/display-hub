@@ -286,8 +286,17 @@ impl Manager {
         let e = self.model.edit.as_ref()?;
         let at = rows.iter().position(|r| r.id == e.id)?;
         let row = &rows[at];
-        let (id, changed) = (e.id.clone(), e.is_changed());
-        let (elsewhere, not_saved) = (e.changed_elsewhere(), e.not_saved());
+        let (id, changed, holds) = (e.id.clone(), e.is_changed(), e.holds_changes());
+        let not_saved = e.not_saved();
+        // Beside Save, so it is in view however far down the fields are scrolled.
+        let warning = match (e.changed_elsewhere(), e.deletes_typing()) {
+            (true, false) => Some("Changed on another computer since you started. Saving replaces it."),
+            (false, true) => Some("Saving deletes what is typed in for this page."),
+            (true, true) => Some(
+                "Changed on another computer since you started. Saving replaces it and deletes what is typed in.",
+            ),
+            (false, false) => None,
+        };
         let error = e.error.clone().filter(|e| e.at.is_none());
         let saving = self.model.saving_edit();
         let menu = self.page_menu(row, at, rows.len(), window, cx);
@@ -320,7 +329,7 @@ impl Manager {
             .child(self.shown_on(&id, window, cx));
         let discard = Button::secondary("edit-discard", "Discard changes")
             // What was sent can't be taken back.
-            .enabled(changed && !saving)
+            .enabled(holds && !saving)
             .on_click(|this: &mut Self, _, _| this.model.discard_edit(Instant::now()))
             .draw(self, window, cx);
         let save = Button::main("edit-save", "Save")
@@ -357,12 +366,7 @@ impl Manager {
                         .border_color(c(LINE_RULE))
                         // Only what is about no one field.
                         .children(error.map(|e| form_error(&e)))
-                        .when(elsewhere, |d| {
-                            d.child(remark(
-                                "edit-elsewhere",
-                                "Changed on another computer since you started. Saving replaces it.",
-                            ))
-                        })
+                        .children(warning.map(|words| remark("edit-warning", words)))
                         .child(
                             // The buttons keep to the right, and go below the words where both don't fit.
                             div()
@@ -426,7 +430,11 @@ impl Manager {
             return Vec::new();
         };
         let (title_box, source, choices) = (e.has_title_box(), e.source, e.source_choices());
-        let (kind, feed, has_editor) = (e.kind.clone(), e.feed.clone(), e.content.is_some());
+        let (kind, feed, has_editor) = (
+            e.kind().to_string(),
+            e.feed().map(str::to_string),
+            e.content.is_some(),
+        );
         let effective = e.effective_source();
         let has_form = e.form.is_some();
         // A template can ask where the data comes from in its own words.
@@ -434,7 +442,7 @@ impl Manager {
             .form
             .as_ref()
             .is_some_and(|f| f.template.field("source").is_some());
-        let unknown_template = e.template_id.clone().filter(|_| !has_form);
+        let unknown_template = e.template_id().map(str::to_string).filter(|_| !has_form);
         let mut out = Vec::new();
         if title_box {
             out.push(

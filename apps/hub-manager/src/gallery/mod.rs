@@ -153,6 +153,8 @@ const SCENES: &[(&str, Scene)] = &[
     ("pages-saving", pages::saving),
     ("pages-not-saved", pages::not_saved),
     ("pages-elsewhere", pages::elsewhere),
+    ("pages-deletes", pages::deletes),
+    ("pages-source-away", pages::source_away),
     ("pages-kept-aside", pages::aside),
     ("pages-gone", pages::gone),
     ("pages-kind-change", pages::kind_change),

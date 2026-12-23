@@ -82,6 +82,20 @@ impl TemplateForm {
         form
     }
 
+    /// Becomes `new`, a form of the same template. A box that already says the same keeps its caret, so
+    /// typing in it isn't disturbed.
+    pub fn take(&mut self, mut new: TemplateForm) {
+        for (old, new) in self.inputs.iter_mut().zip(&mut new.inputs) {
+            if let (Input::Text(old) | Input::Number(old), Input::Text(new) | Input::Number(new)) = (old, new)
+            {
+                if old.trimmed() == new.trimmed() {
+                    std::mem::swap(old, new);
+                }
+            }
+        }
+        *self = new;
+    }
+
     /// The answers so far, as the template's checker takes them. Blank text and numbers and unchosen
     /// options are left out, so defaults apply.
     pub fn answers(&self) -> Settings {

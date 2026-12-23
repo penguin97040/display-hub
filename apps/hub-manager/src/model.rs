@@ -1974,7 +1974,7 @@ impl Model {
 
     /// Selects the first page not on the hub before, unless that would lose changes to another.
     fn select_added(&mut self, old: &[String], now: Instant) {
-        if self.edit.as_ref().is_some_and(EditPage::is_changed) {
+        if self.edit.as_ref().is_some_and(EditPage::holds_changes) {
             return;
         }
         let added = self.pages().iter().find(|p| !old.contains(&p.id));
@@ -2665,6 +2665,11 @@ impl Model {
                 self.pairing.clear();
                 // A hub newly paired: its firmware lists haven't been told about yet.
                 self.lists_told = false;
+                // Told by its key: the same hub may answer at a new address, and its pages are the ones
+                // being edited.
+                if self.hub.as_ref().is_none_or(|h| h.spki_sha256 != hub.spki_sha256) {
+                    self.forget_pages();
+                }
                 self.hub = Some(hub);
                 self.needs_pairing = false;
                 self.section = Section::Displays;
@@ -2685,7 +2690,7 @@ impl Model {
                     last.ticks.insert(display.clone(), sent.clone());
                 }
                 match &busy {
-                    Some(Busy::SavingPage { saving, .. }) => self.edit_saved(saving),
+                    Some(Busy::SavingPage { saving, .. }) => self.edit_saved(saving, now),
                     Some(Busy::RemovingPage { id, .. }) => self.page_removed(id),
                     Some(Busy::Naming { .. }) => self.fw.label_edit = None,
                     _ => {}
