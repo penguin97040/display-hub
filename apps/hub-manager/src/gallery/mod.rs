@@ -1,0 +1,202 @@
+//! A development tool: draws one screen from made-up state, so any state can be looked at without
+//! causing it for real.
+//!
+//! ```text
+//! hub-manager --gallery <name> [--size WxH] [--parked]
+//! ```
+//!
+//! It is behind the `dev-gallery` feature, which is off by default and never in a release. Nothing
+//! here may build a `worker::Ctx`, read or save settings, or touch the credential store, a serial
+//! port or the network: a scene is only a view and the values it was given.
+//!
+//! To add a screen, write a function that makes its view from made-up state and name it in
+//! [`SCENES`]. `tools/winshot.ps1` takes the pictures.
+
+mod sample;
+mod sheet;
+
+use gpui::{
+    div, prelude::*, px, size, AnyView, App, Bounds, Context, SharedString, TitlebarOptions, Window,
+    WindowBounds, WindowOptions,
+};
+use gpui_platform::application;
+
+use crate::assets;
+
+/// Makes a scene's view.
+type Scene = fn(&mut Window, &mut App) -> AnyView;
+
+const SCENES: &[(&str, Scene)] = &[
+    ("components", sheet::components),
+    ("previews", sheet::previews),
+    ("displays", |_, cx| sample::view(sample::State::default(), cx)),
+    ("displays-offline", |_, cx| {
+        sample::view(
+            sample::State {
+                offline: true,
+                ..Default::default()
+            },
+            cx,
+        )
+    }),
+    ("displays-updating", |_, cx| {
+        sample::view(
+            sample::State {
+                updating: true,
+                ..Default::default()
+            },
+            cx,
+        )
+    }),
+    ("displays-menu", |_, cx| {
+        sample::view(
+            sample::State {
+                menu: true,
+                ..Default::default()
+            },
+            cx,
+        )
+    }),
+    ("update-dialog", |_, cx| {
+        sample::view(
+            sample::State {
+                asking: Some(sample::Ask::Update),
+                ..Default::default()
+            },
+            cx,
+        )
+    }),
+    ("add-display-dialog", |_, cx| {
+        sample::view(
+            sample::State {
+                asking: Some(sample::Ask::Add),
+                ..Default::default()
+            },
+            cx,
+        )
+    }),
+];
+
+/// What to draw, from the command line.
+#[derive(Debug, PartialEq)]
+pub struct Request {
+    name: String,
+    size: (f32, f32),
+    /// Open the window hidden, for `tools/winshot.ps1` to put beyond the screens before it shows.
+    parked: bool,
+}
+
+impl Request {
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            size: (1120.0, 740.0),
+            parked: false,
+        }
+    }
+
+    pub fn park(&mut self) {
+        self.parked = true;
+    }
+
+    /// Sets the window's size from `1120x740`.
+    pub fn set_size(&mut self, text: &str) -> Result<(), String> {
+        let wrong = || format!("--size needs a width and height such as 1120x740, not {text:?}");
+        let (w, h) = text.split_once('x').ok_or_else(wrong)?;
+        let side = |s: &str| {
+            s.parse::<u16>()
+                .ok()
+                .filter(|n| (200..=8000).contains(n))
+                .map(f32::from)
+        };
+        self.size = side(w).zip(side(h)).ok_or_else(wrong)?;
+        Ok(())
+    }
+}
+
+fn find(name: &str) -> Result<Scene, String> {
+    SCENES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, scene)| *scene)
+        .ok_or_else(|| {
+            let names: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
+            format!(
+                "no gallery screen called {name:?}. There is: {}",
+                names.join(", ")
+            )
+        })
+}
+
+/// The window holds the scene, whatever kind of view it is.
+struct Frame(AnyView);
+
+impl Render for Frame {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// Opens the scene's window and runs until it is closed.
+pub fn run(request: Request) -> Result<(), String> {
+    let scene = find(&request.name)?;
+    application()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            assets::set_up_text(cx);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let (w, h) = request.size;
+            // winshot.ps1 looks for this ending: it never moves a window that isn't waiting for it.
+            let title: SharedString = if request.parked {
+                format!("Gallery {} (parked)", request.name).into()
+            } else {
+                format!("Gallery {}", request.name).into()
+            };
+            let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title),
+                    ..Default::default()
+                }),
+                show: !request.parked,
+                focus: !request.parked,
+                ..Default::default()
+            };
+            let opened = cx.open_window(options, move |window, cx| {
+                if request.parked {
+                    // A hidden window doesn't get its size until it is shown by GPUI, which it never is.
+                    window.resize(size(px(w), px(h)));
+                }
+                let view = scene(window, cx);
+                cx.new(|_| Frame(view))
+            });
+            if let Err(e) = opened {
+                eprintln!("hub-manager: couldn't open a window: {e}");
+                cx.quit();
+            }
+        });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_read_and_nonsense_is_refused() {
+        let mut r = Request::new("displays".into());
+        r.set_size("720x520").unwrap();
+        assert_eq!(r.size, (720.0, 520.0));
+        for bad in ["", "720", "x", "0x0", "720x", "-1x5", "99999x99999", "NaNxNaN"] {
+            assert!(r.set_size(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(r.size, (720.0, 520.0), "a refused size changes nothing");
+    }
+
+    #[test]
+    fn an_unknown_name_lists_the_known_ones() {
+        assert!(find("components").is_ok());
+        assert!(find("nope").unwrap_err().contains("displays-menu"));
+    }
+}

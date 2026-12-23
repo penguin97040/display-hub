@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
+[features]
+# A development tool that draws any screen from made-up state (`--gallery <name>`). Never in a release.
+dev-gallery = []
+
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true

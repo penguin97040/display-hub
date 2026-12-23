@@ -3,11 +3,24 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString};
+use gpui::{App, AssetSource, SharedString, TextRenderingMode};
 
-pub const GEIST_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Geist-Regular.ttf");
-pub const GEIST_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Geist-SemiBold.ttf");
-pub const GEIST_MONO: &[u8] = include_bytes!("../../../assets/fonts/GeistMono-Regular.ttf");
+const GEIST_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Geist-Regular.ttf");
+const GEIST_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Geist-SemiBold.ttf");
+const GEIST_MONO: &[u8] = include_bytes!("../../../assets/fonts/GeistMono-Regular.ttf");
+
+/// Loads the bundled fonts and sets how text is smoothed.
+pub fn set_up_text(cx: &mut App) {
+    // Greyscale smoothing: subpixel colour fringes look worse with light text on black.
+    cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
+    cx.text_system()
+        .add_fonts(vec![
+            Cow::Borrowed(GEIST_REGULAR),
+            Cow::Borrowed(GEIST_SEMIBOLD),
+            Cow::Borrowed(GEIST_MONO),
+        ])
+        .expect("the bundled fonts load");
+}
 
 /// The four stars of the Southern Cross, placed as on the New Zealand flag (the app's small mark).
 const NZ_STARS: &str = r#"<polygon points="12.0,0.6 12.8,2.9 15.2,2.9 13.2,4.4 14.0,6.8 12.0,5.3 10.0,6.8 10.8,4.4 8.8,2.9 11.2,2.9"/>
@@ -33,6 +46,9 @@ impl Assets {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(svg) = crate::kit::icon::document(path) {
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
+        }
         let Some(name) = path.strip_prefix("marks/").and_then(|p| p.strip_suffix(".svg")) else {
             return Ok(None);
         };

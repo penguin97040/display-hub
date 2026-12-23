@@ -7,7 +7,12 @@ mod field;
 mod firmware;
 mod flasher;
 mod forms;
+#[cfg(feature = "dev-gallery")]
+mod gallery;
 mod guidance;
+// Only the gallery uses the kit, and not all of it, until the screens are rewritten with it.
+#[allow(dead_code, unused_imports)]
+mod kit;
 mod model;
 mod settings;
 mod shown;
@@ -15,7 +20,6 @@ mod theme;
 mod ui;
 mod worker;
 
-use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -32,12 +36,16 @@ pub static LOCAL_OFFSET: OnceLock<time::UtcOffset> = OnceLock::new();
 struct Args {
     smoke_test: bool,
     config_dir: Option<PathBuf>,
+    #[cfg(feature = "dev-gallery")]
+    gallery: Option<gallery::Request>,
 }
 
 fn args() -> Result<Args, String> {
     let mut out = Args {
         smoke_test: false,
         config_dir: None,
+        #[cfg(feature = "dev-gallery")]
+        gallery: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -49,6 +57,22 @@ fn args() -> Result<Args, String> {
                 println!("hub-manager {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            #[cfg(feature = "dev-gallery")]
+            "--gallery" => {
+                let name = it.next().ok_or("--gallery needs a screen's name")?;
+                out.gallery = Some(gallery::Request::new(name));
+            }
+            #[cfg(feature = "dev-gallery")]
+            "--size" => {
+                let gallery = out.gallery.as_mut().ok_or("--size goes after --gallery")?;
+                gallery.set_size(&it.next().ok_or("--size needs a size such as 1120x740")?)?;
+            }
+            #[cfg(feature = "dev-gallery")]
+            "--parked" => out
+                .gallery
+                .as_mut()
+                .ok_or("--parked goes after --gallery")?
+                .park(),
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -76,6 +100,15 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Before anything reads settings or the credential store: the gallery uses neither.
+    #[cfg(feature = "dev-gallery")]
+    if let Some(request) = args.gallery {
+        if let Err(e) = gallery::run(request) {
+            eprintln!("hub-manager: {e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     let smoke_test = args.smoke_test;
     let dir = settings::folder(args.config_dir.as_deref()).unwrap_or_else(|| PathBuf::from("."));
     // Settings and the credential are read before the window opens, so the first frame is right.
@@ -129,16 +162,7 @@ fn main() {
     application()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
-            // Greyscale smoothing, as the style guide's `-webkit-font-smoothing: antialiased`: subpixel
-            // colour fringes look worse with light text on black.
-            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-            cx.text_system()
-                .add_fonts(vec![
-                    Cow::Borrowed(assets::GEIST_REGULAR),
-                    Cow::Borrowed(assets::GEIST_SEMIBOLD),
-                    Cow::Borrowed(assets::GEIST_MONO),
-                ])
-                .expect("the bundled fonts load");
+            assets::set_up_text(cx);
             let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
             let window = cx.open_window(
                 WindowOptions {

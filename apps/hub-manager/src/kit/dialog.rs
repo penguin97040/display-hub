@@ -1,0 +1,272 @@
+//! Dialogs: a scrim over the whole window, and a panel on it.
+//!
+//! GPUI has no focus trap. [`super::screen`] learns about the dialog before it draws the window's
+//! content, so the controls behind aren't tab stops (`Kit::handle`), and the scrim's `.occlude()`
+//! keeps the pointer from them.
+
+use std::rc::Rc;
+
+use gpui::accesskit::Role;
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, FocusHandle, SharedString, Stateful, Window};
+
+use super::text::{self, sized};
+use super::tokens::*;
+use super::{scroll_area, shadow, Action, View};
+
+/// How wide a dialog gets, if the window has room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    Normal,
+    /// For a wizard or a form.
+    Wide,
+    /// For a gallery.
+    ExtraWide,
+}
+
+type Draw<V, T> = Box<dyn FnOnce(&mut V, &mut Window, &mut Context<V>) -> T>;
+
+/// A dialog to hand to [`super::screen`].
+pub struct Dialog<V: View> {
+    id: SharedString,
+    title: SharedString,
+    width: Width,
+    steps: Vec<SharedString>,
+    step: usize,
+    start_on: Option<SharedString>,
+    on_close: Option<Action<V>>,
+    body: Option<Draw<V, AnyElement>>,
+    buttons: Option<Draw<V, Vec<AnyElement>>>,
+}
+
+impl<V: View> Dialog<V> {
+    /// Keep the same `id` through a wizard's steps: it is one dialog.
+    pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            width: Width::Normal,
+            steps: Vec::new(),
+            step: 0,
+            start_on: None,
+            on_close: None,
+            body: None,
+            buttons: None,
+        }
+    }
+
+    pub fn width(mut self, width: Width) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// A wizard's step names above the title, and the current one, counted from 0.
+    pub fn steps(mut self, names: &[&str], now: usize) -> Self {
+        self.steps = names.iter().map(|n| n.to_string().into()).collect();
+        self.step = now;
+        self
+    }
+
+    /// The control that has focus when the dialog opens: a button's id, or a field's
+    /// ([`super::field_key`]). Without it, the first Tab goes to the first control.
+    pub fn start_on(mut self, control: impl Into<SharedString>) -> Self {
+        self.start_on = Some(control.into());
+        self
+    }
+
+    /// What Escape does: the same as the Cancel button. Without it, Escape does nothing, for a step
+    /// that mustn't be interrupted.
+    pub fn on_close(mut self, on: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> Self {
+        self.on_close = Some(Rc::new(on));
+        self
+    }
+
+    /// The content, which scrolls if the window is too short for it.
+    pub fn body<E: IntoElement>(
+        mut self,
+        draw: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> E + 'static,
+    ) -> Self {
+        self.body = Some(Box::new(move |view, window, cx| {
+            draw(view, window, cx).into_any_element()
+        }));
+        self
+    }
+
+    /// The row along the bottom, from the right. Put `div().flex_1()` after a button that belongs
+    /// at the left, such as Back.
+    pub fn buttons(
+        mut self,
+        draw: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> Vec<AnyElement> + 'static,
+    ) -> Self {
+        self.buttons = Some(Box::new(draw));
+        self
+    }
+
+    pub(super) fn draw(self, view: &mut V, window: &mut Window, cx: &mut Context<V>) -> Stateful<Div> {
+        let content = self.body.map(|f| f(view, window, cx));
+        let buttons = self.buttons.map_or(Vec::new(), |f| f(view, window, cx));
+        let scroll_id: SharedString = format!("dialog-{}-{}", self.id, self.step).into();
+        let inside = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .px(px(SPACE_DIALOG))
+            .pt(px(12.0))
+            .pb(px(4.0))
+            .children(content);
+        let scrolling = scroll_area(view, scroll_id, inside);
+        let panel = view.kit().dialog.as_ref().map(|d| d.panel.clone());
+        let width = match self.width {
+            Width::Normal => SIZE_DIALOG,
+            Width::Wide => SIZE_DIALOG_WIDE,
+            Width::ExtraWide => SIZE_DIALOG_EXTRA_WIDE,
+        };
+        div()
+            .id("scrim")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(SPACE_DIALOG))
+            .bg(c(SURFACE_SCRIM))
+            .child(
+                div()
+                    .id("dialog")
+                    .role(Role::Dialog)
+                    .aria_label(self.title.clone())
+                    .when_some(panel, |d, panel| d.track_focus(&panel))
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .w_full()
+                    .max_w(px(width))
+                    .rounded(px(RADIUS_DIALOG))
+                    .bg(c(SURFACE_CARD))
+                    .border_1()
+                    .border_color(c(LINE_RAISED))
+                    .shadow(shadow(24.0, 80.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(SPACE_DIALOG))
+                            .pt(px(18.0))
+                            .when(!self.steps.is_empty(), |d| {
+                                d.child(step_names(self.steps, self.step))
+                            })
+                            .child(text::dialog_title(self.title)),
+                    )
+                    .child(scrolling)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .px(px(SPACE_DIALOG))
+                            .pt(px(16.0))
+                            .pb(px(18.0))
+                            .children(buttons),
+                    ),
+            )
+    }
+}
+
+/// A wizard's step names in a row, with the current one lit.
+fn step_names(names: Vec<SharedString>, now: usize) -> Div {
+    let mut row = sized(div(), META)
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .mb(px(8.0))
+        .text_color(c(TEXT_FAINT));
+    for (i, name) in names.into_iter().enumerate() {
+        if i > 0 {
+            row = row.child(div().flex_none().w(px(14.0)).h(px(1.0)).bg(c(LINE_EDGE)));
+        }
+        row = row.child(
+            div()
+                .flex_none()
+                .when(i == now, |d| d.text_color(c(TEXT_BODY)))
+                .child(name),
+        );
+    }
+    row
+}
+
+/// The open dialog, as the kit remembers it between frames.
+pub(super) struct Open<V: View> {
+    id: SharedString,
+    pub(super) panel: FocusHandle,
+    pub(super) on_close: Option<Action<V>>,
+    /// What had focus before.
+    back: Option<FocusHandle>,
+}
+
+/// What this frame's dialog means for focus, to act on once everything is drawn.
+pub(super) enum Moved {
+    No,
+    Opened(Option<SharedString>),
+    Closed(Option<FocusHandle>),
+}
+
+/// Compares this frame's dialog with the last one's.
+pub(super) fn sync<V: View>(
+    view: &mut V,
+    dialog: Option<&Dialog<V>>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Moved {
+    let kit = view.kit();
+    match (dialog, &mut kit.dialog) {
+        (None, None) => Moved::No,
+        (None, Some(_)) => Moved::Closed(kit.dialog.take().and_then(|d| d.back)),
+        (Some(new), Some(open)) if open.id == new.id => {
+            open.on_close.clone_from(&new.on_close);
+            Moved::No
+        }
+        (Some(new), _) => {
+            // A menu would be drawn over the dialog.
+            let menu_back = kit.menu.take().map(|m| m.back);
+            let back = match (kit.dialog.take(), menu_back) {
+                (Some(old), _) => old.back,
+                (None, Some(back)) => back,
+                (None, None) => window.focused(cx),
+            };
+            kit.dialog = Some(Open {
+                id: new.id.clone(),
+                panel: cx.focus_handle(),
+                on_close: new.on_close.clone(),
+                back,
+            });
+            Moved::Opened(new.start_on.clone())
+        }
+    }
+}
+
+/// Moves focus into a dialog that just opened, or back to where it was before.
+pub(super) fn settle<V: View>(view: &mut V, moved: Moved, window: &mut Window, cx: &mut Context<V>) {
+    let kit = view.kit();
+    let to = match moved {
+        Moved::No => return,
+        Moved::Opened(start_on) => start_on
+            .and_then(|id| kit.focus.get(&id).map(|(h, _)| h.clone()))
+            .or_else(|| kit.dialog.as_ref().map(|d| d.panel.clone())),
+        // Only if it's still on the screen.
+        Moved::Closed(back) => back
+            .filter(|b| kit.focus.values().any(|(h, drawn)| *drawn && h == b))
+            .or_else(|| Some(kit.root.clone())),
+    };
+    // Once this frame is drawn: GPUI ignores a focus change's request to redraw while it is drawing,
+    // so the ring would stay on the control that lost it.
+    if let Some(to) = to {
+        cx.defer_in(window, move |_, window, cx| {
+            window.focus(&to, cx);
+            cx.notify();
+        });
+    }
+}
