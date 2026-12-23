@@ -724,3 +724,30 @@ pub fn new_feed(_: &mut Window, cx: &mut App) -> AnyView {
         cx,
     )
 }
+
+/// Closing the window with a change that isn't saved.
+pub fn closing(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            type_number(m, "11");
+            m.may_close();
+        },
+        cx,
+    )
+}
+
+/// Disconnecting with one.
+pub fn disconnecting(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |_, _| {},
+        |m| {
+            type_number(m, "11");
+            m.section = Section::Settings;
+            m.forget();
+        },
+        cx,
+    )
+}

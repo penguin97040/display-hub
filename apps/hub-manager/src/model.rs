@@ -383,6 +383,17 @@ pub enum LastSave {
     Unsure,
 }
 
+/// Why changes to a page aren't known to be on the hub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsaved {
+    /// The hub refused them, or they haven't been sent.
+    NotSent,
+    /// They were sent, and the hub's answer didn't come: it may have them.
+    Unsure,
+    /// The page is set to sample data, but its figures didn't get there.
+    NoSample,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Confirm {
     /// Changes to a page, by its title, would be lost by opening another: `then`, by its id.
@@ -398,12 +409,21 @@ pub enum Confirm {
     RevokeDisplay {
         id: String,
         name: String,
+        /// It is what is left of a display whose firmware was installed again.
+        old: bool,
     },
     RevokeHelper {
         id: String,
         label: String,
     },
-    Forget,
+    /// Disconnect from the hub. `changed` names the pages with changes that aren't on it.
+    Forget {
+        changed: Vec<String>,
+    },
+    /// Close the window, though something would be lost.
+    CloseWindow {
+        why: Closing,
+    },
     /// Close Add a display on one whose firmware was just installed, but that has no setup details.
     StopSetup {
         name: String,
@@ -444,8 +464,19 @@ pub enum Confirm {
         port: String,
         title: String,
         detail: String,
+        /// That it isn't made for the hardware of the display it was opened for.
+        wrong_hardware: Option<String>,
         says: PackageSays,
     },
+}
+
+/// What closing the window would interrupt or lose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// Firmware is being installed over USB on this port.
+    Installing { port: String },
+    /// These pages have changes that aren't on the hub.
+    Changes { pages: Vec<String> },
 }
 
 /// What a package says about itself, shown apart from the app's own sentences and marked as the
@@ -482,7 +513,7 @@ impl Confirm {
                 "To tidy up on that computer too, run the command of the program it uses there:",
                 &["usage-helper logout", "hub-send logout"],
             )),
-            Confirm::Forget => Some((
+            Confirm::Forget { .. } => Some((
                 "To cut this computer off on the hub too, run these on the Pi. The first lists the computers, each \
                  with its id. Put this computer's in place of <id> in the second.",
                 &[ADMIN_LIST_COMMAND, ADMIN_REVOKE_COMMAND],
@@ -495,7 +526,7 @@ impl Confirm {
         match self {
             Confirm::StopSetup { name, unsure } => (
                 format!("Stop setting up {name}?"),
-                not_set_up(name, *unsure),
+                guidance::not_set_up(name, *unsure),
                 "Stop setting up",
             ),
             Confirm::DiscardEdit { title, last_save, .. } => (
@@ -517,6 +548,14 @@ impl Confirm {
                 format!("Remove {title}?"),
                 "Displays stop showing it at their next check-in. What it holds is deleted.".into(),
                 "Remove page",
+            ),
+            Confirm::RevokeDisplay { name, old: true, .. } => (
+                format!("Remove the old {name}?"),
+                format!(
+                    "This card is from before its firmware was installed again, and no display uses it any more. The \
+                     new {name} stays. The pages ticked on the old one aren't copied to it."
+                ),
+                "Remove old display",
             ),
             Confirm::RevokeDisplay { name, .. } => (
                 format!("Remove {name}?"),
@@ -545,31 +584,40 @@ impl Confirm {
                 "Remove publisher",
             ),
             Confirm::Install { title, detail, .. } => (title.clone(), detail.clone(), "Erase and install"),
-            Confirm::Forget => (
-                "Disconnect from hub?".into(),
-                "This computer deletes its credential and the hub's details. The hub and your displays keep working. \
-                 To connect again you need a new pairing string."
-                    .into(),
-                "Disconnect",
+            Confirm::Forget { changed } => {
+                let mut detail = "This computer deletes its credential and the hub's details. The hub and your \
+                                  displays keep working. To connect again you need a new pairing string."
+                    .to_string();
+                if !changed.is_empty() {
+                    detail.push_str(&format!(
+                        " Your changes to {} aren't saved, and are lost.",
+                        guidance::all_of(changed)
+                    ));
+                }
+                ("Disconnect from hub?".into(), detail, "Disconnect")
+            }
+            Confirm::CloseWindow {
+                why: Closing::Installing { port },
+            } => (
+                "Close while firmware is installing?".into(),
+                format!(
+                    "Closing the app stops the install. The display on {port} is then left without working firmware, \
+                     and you need to install it again."
+                ),
+                "Stop and close",
+            ),
+            Confirm::CloseWindow {
+                why: Closing::Changes { pages },
+            } => (
+                "Close without saving?".into(),
+                format!(
+                    "Your changes to {} haven't been saved. Closing the app loses them.",
+                    guidance::all_of(pages)
+                ),
+                "Discard and close",
             ),
         }
     }
-}
-
-/// What is true of a display whose firmware was just installed, once it is left without its setup
-/// details, or while they may or may not have reached it.
-fn not_set_up(name: &str, unsure: bool) -> String {
-    if unsure {
-        return format!(
-            "{name}'s firmware is installed, but it may not have received its Wi-Fi and hub details. If it appears \
-             under Displays in a few minutes, it is set up and nothing more is needed. If it doesn't, you need to \
-             install its firmware over USB again, which gives it its keys again."
-        );
-    }
-    format!(
-        "{name}'s firmware is installed, but it has no Wi-Fi or hub details yet. To finish later, you need to install \
-         its firmware over USB again, which gives it its keys again."
-    )
 }
 
 /// Where a page's content comes from, as the edit form words it.
@@ -580,6 +628,22 @@ pub fn source_label(s: Source) -> &'static str {
         Source::Helper => "A helper",
         Source::None => "Nothing yet",
     }
+}
+
+/// The templates that come with the app, in the order they are offered: what is filled in by itself, then
+/// from figures to words. One the list doesn't know goes last.
+fn starting_points() -> Vec<Template> {
+    const ORDER: [&str; 6] = [
+        "usage-limits/1",
+        "pi-status/1",
+        "big-number/1",
+        "meter/1",
+        "short-text/1",
+        "list/1",
+    ];
+    let mut all = hub_templates::built_in();
+    all.sort_by_key(|t| ORDER.iter().position(|id| *id == t.id).unwrap_or(ORDER.len()));
+    all
 }
 
 /// What [`page_tag`] calls a helper's data that is older than it should be.
@@ -757,6 +821,13 @@ pub struct Enrol {
     /// The Wi-Fi details that were checked, while the hub makes the setup details they go in. The boxes
     /// can be changed meanwhile.
     checked_wifi: Option<Wifi>,
+    /// The name in the setup details, which is what the hub calls the display once it joins.
+    called: Option<String>,
+    /// The display that this one was before its firmware was installed again, by id: the hub gives it a new
+    /// one, and keeps the old one's card.
+    pub(crate) replaces: Option<String>,
+    /// What this leaves undone, for the window to say once the dialog has closed.
+    left: Option<Guidance>,
 }
 
 impl Default for Enrol {
@@ -775,6 +846,9 @@ impl Default for Enrol {
             bundle: None,
             known: Vec::new(),
             checked_wifi: None,
+            called: None,
+            replaces: None,
+            left: None,
         }
     }
 }
@@ -784,7 +858,7 @@ impl Default for Enrol {
 pub struct PageRow {
     pub id: String,
     pub title: String,
-    /// "Big number", "Custom: nearby-flights/1".
+    /// "Big number", "Custom layout".
     pub kind: String,
     /// Where the content comes from, in words.
     pub origin: String,
@@ -794,8 +868,8 @@ pub struct PageRow {
     pub live: bool,
     /// The tag says its data is older than it should be.
     pub stale: bool,
-    /// It holds changes that a save failed to send.
-    pub unsaved: bool,
+    /// Why its changes aren't known to be on the hub, after a save that failed.
+    pub unsaved: Option<Unsaved>,
     /// When it last changed, or what it is waiting for.
     pub freshness: String,
     pub note: Option<String>,
@@ -955,7 +1029,13 @@ pub struct Model {
     missed_refreshes: u8,
     pub notice: Option<Guidance>,
     pub busy: Option<Busy>,
+    /// A file chosen while something was running, to act on once that is done.
+    picked: Option<Picked>,
     pub confirm: Option<Confirm>,
+    /// Whose key details are showing in Settings: a key's id, or `settings_view::HUB_KEY`.
+    pub key_details: Option<String>,
+    /// The person chose to close the window whatever that loses.
+    pub closing: bool,
     pub pairing: Field,
     pub pc_name: Field,
     pub add: AddFlow,
@@ -1043,6 +1123,18 @@ pub fn is_pairing_string(text: &str) -> bool {
     text.trim_start().starts_with("dh1.")
 }
 
+/// A file or a place for one, chosen in the system's own window, and what it is for. That window stays
+/// open while the app goes on checking the hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Picked {
+    /// Save the setup details here.
+    SetupFile(PathBuf),
+    /// Install this package over USB.
+    Package(PathBuf),
+    /// Add this package to the hub.
+    Upload(PathBuf),
+}
+
 /// Why a form can't be sent.
 enum Refusal {
     /// Something about one field, to say under it.
@@ -1085,12 +1177,15 @@ impl Model {
             missed_refreshes: 0,
             notice: None,
             busy: None,
+            picked: None,
             confirm: None,
+            key_details: None,
+            closing: false,
             pairing: Field::new(512),
             pc_name: name,
             add: AddFlow {
                 open: false,
-                templates: hub_templates::built_in(),
+                templates: starting_points(),
                 form: None,
                 helper_page: None,
                 setup: None,
@@ -1269,6 +1364,15 @@ impl Model {
         Some(r.status.now.plus_seconds(since))
     }
 
+    /// The time to judge what displays are doing by. While the hub can't be reached that is when it last
+    /// answered: what it has heard from them since isn't known.
+    fn heard_at(&self, now: Instant) -> Option<Timestamp> {
+        if self.online == Some(false) {
+            return Some(self.last.as_ref()?.status.now);
+        }
+        self.hub_now(now)
+    }
+
     fn start(&mut self, busy: Busy, op: Op) -> Option<Op> {
         if self.busy.is_some() {
             return None;
@@ -1365,7 +1469,9 @@ impl Model {
     }
 
     pub fn forget(&mut self) -> Option<Op> {
-        self.confirm = Some(Confirm::Forget);
+        self.confirm = Some(Confirm::Forget {
+            changed: self.changed_pages(),
+        });
         None
     }
 
@@ -1449,6 +1555,8 @@ impl Model {
         self.fw.publisher_string = None;
         self.fw.publisher_label.clear();
         self.fw.label_edit = None;
+        self.key_details = None;
+        self.picked = None;
         self.fw.install = InstallFlow::default();
         self.enrol = Enrol::default();
         self.pending_firmware = None;
@@ -1792,7 +1900,7 @@ impl Model {
                     origin: origin_text(p.source, p.feed.as_deref()),
                     live,
                     stale,
-                    unsaved: self.has_unsaved(&p.id),
+                    unsaved: self.why_unsaved(&p.id),
                     tag,
                     freshness,
                     note: content.and_then(|c| c.note.clone()),
@@ -2045,11 +2153,7 @@ impl Model {
             tone: why.tone,
             title: format!("The pages on {} {NOT_SAVED}", names.join(" and ")),
             detail: format!("{reason} The ticks are back to what the hub last said."),
-            // Not `Retry`: the next refresh that works would take the notice away unread.
-            next: match why.next {
-                Next::Retry => Next::None,
-                next => next,
-            },
+            next: why.next.lasting(),
         }
     }
 
@@ -2102,8 +2206,43 @@ impl Model {
             self.confirm = Some(Confirm::RevokeDisplay {
                 id: d.id.clone(),
                 name: d.name.clone(),
+                old: false,
             });
         }
+    }
+
+    /// The card left over from before a display's firmware was installed again, by its id and name, once
+    /// the display has come back as a new one.
+    // Later: the hub could keep a reinstalled display's record, with its name and ticked pages, by taking
+    // the old display's id with the new enrolment (`enrol_device` in hubd always adds a new one). This then
+    // has nothing left to do.
+    pub fn old_card(&self) -> Option<(String, String)> {
+        let id = self.enrol.replaces.as_ref()?;
+        let old = self.displays().iter().find(|d| d.id == *id)?;
+        matches!(self.enrol.stage, EnrolStage::Joined { .. }).then(|| (id.clone(), old.name.clone()))
+    }
+
+    /// Asks before removing that card.
+    pub fn ask_remove_old(&mut self) {
+        if let Some((id, name)) = self.old_card() {
+            self.confirm = Some(Confirm::RevokeDisplay { id, name, old: true });
+        }
+    }
+
+    /// Whether the window can close now. If that would lose something, it asks first, and `closing` says
+    /// if the answer is yes.
+    pub fn may_close(&mut self) -> bool {
+        let why = if let InstallStage::Running { port } = &self.fw.install.stage {
+            Closing::Installing { port: port.clone() }
+        } else {
+            let pages = self.changed_pages();
+            if pages.is_empty() {
+                return true;
+            }
+            Closing::Changes { pages }
+        };
+        self.confirm = Some(Confirm::CloseWindow { why });
+        false
     }
 
     /// Whether a display is online, and when it last checked in. The hub only knows the last time a
@@ -2155,8 +2294,9 @@ impl Model {
             Ok(wifi) => wifi,
         };
         self.clear_said();
-        let op = self.start(Busy::Enrolling, Op::NewEnrolment { name })?;
+        let op = self.start(Busy::Enrolling, Op::NewEnrolment { name: name.clone() })?;
         self.enrol.checked_wifi = wifi;
+        self.enrol.called = Some(name);
         Some(op)
     }
 
@@ -2323,26 +2463,74 @@ impl Model {
         op
     }
 
+    /// Acts on a file someone chose, now or as soon as what is running is done.
+    pub fn pick(&mut self, picked: Picked) -> Option<Op> {
+        self.picked = Some(picked);
+        self.take_picked()
+    }
+
+    /// The operation for a file chosen while something else was running, once that is done.
+    pub fn take_picked(&mut self) -> Option<Op> {
+        if self.busy.is_some() {
+            return None;
+        }
+        match self.picked.take()? {
+            Picked::SetupFile(path) => self.save_bundle(path),
+            // Not if its dialog has closed or moved on since.
+            Picked::Package(path)
+                if self.fw.install.open && self.fw.install.stage == InstallStage::Choose =>
+            {
+                self.load_package(PackageSource::File(path))
+            }
+            Picked::Package(_) => None,
+            Picked::Upload(path) => self.upload_firmware(path),
+        }
+    }
+
     /// Cancels Add a display, or closes it once done: nothing about the display outlives the dialog. One
     /// whose firmware was just installed and that still has no setup details can then only be finished
     /// by installing again, so that asks first.
     pub fn close_enrol(&mut self) {
         if let Some(p) = &self.pending_firmware {
-            self.confirm = Some(Confirm::StopSetup {
-                name: p.name.clone(),
-                unsure: p.unsure,
-            });
+            let (name, unsure) = (p.name.clone(), p.unsure);
+            if self.joined_meanwhile().is_empty() {
+                self.confirm = Some(Confirm::StopSetup { name, unsure });
+            } else {
+                // The dialog has just said it can be closed.
+                self.stop_setup(&name, unsure);
+            }
             return;
         }
-        self.enrol = Enrol::default();
-        self.drop_form_notice();
+        self.enrol_closed();
     }
 
-    /// Leaves a display whose firmware was just installed without its setup details, and says so.
+    /// Empties Add a display. What it leaves undone is said from now on by the window.
+    fn enrol_closed(&mut self) {
+        let left = std::mem::take(&mut self.enrol).left;
+        self.drop_form_notice();
+        if left.is_some() {
+            self.notice = left;
+        }
+    }
+
+    /// Leaves a display whose firmware was just installed without its setup details, and says so. If one
+    /// has joined since they may have reached it, that is what to say.
     fn stop_setup(&mut self, name: &str, unsure: bool) {
-        self.pending_firmware = None;
+        let joined = self.joined_meanwhile();
+        let port = self.pending_firmware.take().map(|p| p.port).unwrap_or_default();
         self.enrol = Enrol::default();
         self.field_error = None;
+        if !joined.is_empty() {
+            let (title, if_so) = guidance::joined_since(&joined, &port);
+            self.notice = Some(Guidance::done(
+                title,
+                format!(
+                    "{if_so} and nothing more is needed. If not, install firmware on the display on {port} over USB \
+                     again."
+                ),
+            ));
+            return;
+        }
         self.notice = Some(Guidance {
             tone: Tone::Problem,
             title: if unsure {
@@ -2350,7 +2538,7 @@ impl Model {
             } else {
                 format!("{name} isn't set up yet")
             },
-            detail: not_set_up(name, unsure),
+            detail: guidance::not_set_up(name, unsure),
             next: Next::None,
         });
     }
@@ -2358,10 +2546,11 @@ impl Model {
     /// In Add a display, after an install: starts again for a different display, without the first one's
     /// setup details and keys, and says how that one was left.
     pub fn set_up_another(&mut self) {
-        let Some(p) = self.pending_firmware.take() else {
+        let Some(p) = &self.pending_firmware else {
             return;
         };
-        self.stop_setup(&p.name, p.unsure);
+        let (name, unsure) = (p.name.clone(), p.unsure);
+        self.stop_setup(&name, unsure);
         self.enrol.open = true;
     }
 
@@ -2395,7 +2584,7 @@ impl Model {
                 if fills.len() == before {
                     unused.push(
                         Service::from_slug(feed)
-                            .map_or_else(|| feed.clone(), |s| s.default_title().to_string()),
+                            .map_or_else(|| feed.clone(), |s| format!("{} usage", s.default_title())),
                     );
                 }
             }
@@ -2580,15 +2769,19 @@ impl Model {
                 self.discard_and_select(then);
                 None
             }
-            Confirm::RevokeDisplay { id, name } => {
-                let done = format!("Removed {name}.");
+            Confirm::RevokeDisplay { id, name, old } => {
+                let done = format!("Removed {}{name}.", if old { "the old " } else { "" });
                 self.start(Busy::Saving { done }, Op::RevokeDisplay { id })
             }
             Confirm::RevokeHelper { id, label } => {
                 let done = format!("Removed the helper on {label}.");
                 self.start(Busy::Saving { done }, Op::RevokeHelper { id })
             }
-            Confirm::Forget => self.start(Busy::Forgetting, Op::Forget),
+            Confirm::CloseWindow { .. } => {
+                self.closing = true;
+                None
+            }
+            Confirm::Forget { .. } => self.start(Busy::Forgetting, Op::Forget),
             Confirm::StopSetup { name, unsure } => {
                 self.stop_setup(&name, unsure);
                 None
@@ -2656,7 +2849,12 @@ impl Model {
             self.lists_told = false;
         }
         if let EnrolStage::Waiting { .. } = self.enrol.stage {
-            if let Some(d) = r.displays.iter().find(|d| !self.enrol.known.contains(&d.id)) {
+            // One added from another computer may be new here too, so it has to have the right name.
+            let called = self.enrol.called.as_ref();
+            let is_it = |d: &&DisplayView| {
+                !self.enrol.known.contains(&d.id) && called.is_none_or(|name| d.name == *name)
+            };
+            if let Some(d) = r.displays.iter().find(is_it) {
                 self.enrol.stage = EnrolStage::Joined { name: d.name.clone() };
                 self.enrol.bundle = None;
                 self.pending_firmware = None;
@@ -2741,6 +2939,16 @@ impl Model {
     pub fn finish(&mut self, result: Result<Outcome, Failure>, now: Instant) {
         if self.take_outcome(result, now) {
             self.tell_unreadable_lists();
+        }
+        // What the question was about may be over by now.
+        if let Some(Confirm::CloseWindow { why }) = &self.confirm {
+            let over = match why {
+                Closing::Installing { .. } => !matches!(self.fw.install.stage, InstallStage::Running { .. }),
+                Closing::Changes { .. } => self.changed_pages().is_empty(),
+            };
+            if over {
+                self.confirm = None;
+            }
         }
     }
 
@@ -2873,7 +3081,7 @@ impl Model {
                             )
                             .trim_end()
                             .to_string(),
-                            next: why.next,
+                            next: why.next.lasting(),
                         });
                     }
                 }
@@ -2930,9 +3138,6 @@ impl Model {
                 self.fw.install.scanned = true;
             }
             Ok(Outcome::Sent(display)) => {
-                // Any keys waiting from an install went with these setup details, or were left out:
-                // either way they are done with.
-                self.pending_firmware = None;
                 let (port, keys) = match busy {
                     Some(Busy::Sending { port, keys }) => (port, keys),
                     _ => (String::new(), None),
@@ -2940,6 +3145,15 @@ impl Model {
                 self.enrol.stage = EnrolStage::Waiting {
                     how: format!("Sent to {port}"),
                 };
+                // Any keys waiting from an install went with these setup details, or were left out: either
+                // way they are done with. The display they were for isn't, if this may be another.
+                let installed = self.pending_firmware.take();
+                if let Some(p) = installed.filter(|p| !same_port(&p.port, &port)) {
+                    let left = guidance::sent_elsewhere(&p.name, &p.port, &port, p.unsure);
+                    self.enrol.left = Some(left.clone());
+                    self.notice = Some(left);
+                    return unreadable;
+                }
                 let keys = match keys {
                     Some(true) => " It now trusts the keys from the firmware just installed.",
                     Some(false) => " The keys from the firmware just installed weren't sent with them.",
@@ -3063,9 +3277,11 @@ impl Model {
         if let (Failure::Usb(e), Some(Busy::Sending { port, .. })) = (&f, &busy) {
             if let Some(words) = self.doubt_details(port, e) {
                 g.detail = format!("{} {words}", g.detail);
-                // The next refresh that works would take the notice away unread.
-                g.next = Next::None;
             }
+        }
+        // Whatever stopped a refresh, the next one that works has put right.
+        if busy == Some(Busy::Refreshing) && g.tone == Tone::Problem && g.next == Next::None {
+            g.next = Next::Retry;
         }
         // Only the quiet miss above waits for a quick second try; after a refresh that failed any
         // other way, the usual wait. Another operation's failure leaves a quick try that is due.
@@ -3077,9 +3293,13 @@ impl Model {
         }
         self.enrol.checked_wifi = None;
         if g.next == Next::PairAgain && self.hub.is_some() {
-            // The dialog that would have finished setting up a display goes too.
+            // The dialog that would have finished setting up a display goes too, or that says how one was
+            // left.
+            if let Some(left) = &self.enrol.left {
+                g.detail = format!("{} {}. {}", g.detail, left.title, left.detail);
+            }
             if let Some(p) = &self.pending_firmware {
-                g.detail = format!("{} {}", g.detail, not_set_up(&p.name, p.unsure));
+                g.detail = format!("{} {}", g.detail, guidance::not_set_up(&p.name, p.unsure));
             }
             self.pair_again();
         }
@@ -3102,7 +3322,19 @@ impl Model {
             self.refreshed_at = Some(now);
         }
         if let Some(Busy::SavingPage { saving, .. }) = &busy {
-            self.edit_failed(saving, &g);
+            // It may have got there unless the hub said no, or was never asked.
+            let answered = match &f {
+                Failure::Client(e) => matches!(
+                    e,
+                    ClientError::Status { .. }
+                        | ClientError::Invalid(_)
+                        | ClientError::AddressRefused(_)
+                        | ClientError::NameNotFound { .. }
+                        | ClientError::IdentityMismatch
+                ),
+                _ => true,
+            };
+            self.edit_failed(saving, &g, answered);
             // Said about the page, unless it is about this computer.
             if g.next != Next::PairAgain {
                 return;
@@ -3896,6 +4128,24 @@ mod tests {
     }
 
     #[test]
+    fn the_starting_points_come_with_the_likeliest_first() {
+        let (m, _) = connected(vec![]);
+        let ids: Vec<&str> = m.add.templates.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "usage-limits/1",
+                "pi-status/1",
+                "big-number/1",
+                "meter/1",
+                "short-text/1",
+                "list/1"
+            ]
+        );
+        assert_eq!(ids.len(), hub_templates::built_in().len(), "none is left out");
+    }
+
+    #[test]
     fn a_new_page_with_a_title_already_on_the_hub_gets_a_number() {
         let mut existing = page("a", Source::Manual);
         existing.title = "Note".into();
@@ -4203,9 +4453,12 @@ mod tests {
             (rows[2].origin.as_str(), rows[2].tag.as_str()),
             ("Sample data", "Sample data")
         );
-        assert_eq!(rows[3].kind, "Custom: nearby-flights/1");
+        assert_eq!(rows[3].kind, "Custom layout");
         assert_eq!(rows[3].freshness, "Waiting for its helper");
-        assert_eq!(rows[4].freshness, "Nothing typed in yet");
+        assert_eq!(
+            (rows[4].tag.as_str(), rows[4].freshness.as_str()),
+            ("Nothing typed in yet", "Nothing typed in yet")
+        );
         assert_eq!(
             (rows[5].tag.as_str(), rows[5].freshness.as_str(), &rows[5].shown),
             ("No content yet", "No content yet", &Shown::Empty)
@@ -4923,6 +5176,29 @@ mod tests {
         assert!(v.note().unwrap().contains("has 11 ticked"), "{:?}", v.note());
         m.toggle_tick("d1", "p11");
         assert_eq!(sent_ticks(m.save_due_ticks()).1.len(), 10);
+    }
+
+    #[test]
+    fn a_display_with_more_than_ten_ticked_comes_down_one_at_a_time_and_says_so_until_ten() {
+        let (mut m, now) = with_ticks(12, &[("d1", "Kitchen", names(12))]);
+        m.toggle_tick("d1", "p12");
+        // The hub takes eleven, so this is saved as it is made too.
+        assert_eq!(sent_ticks(m.save_due_ticks()).1, names(11));
+        let mut r = answer(&m, &[("d1", &[])]);
+        r.ticks.insert("d1".into(), names(11));
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(m.notice.is_none());
+        let v = m.tick_view("d1").unwrap();
+        assert_eq!(v.count_text(), "11 ticked, 10 shown");
+        assert!(v
+            .note()
+            .unwrap()
+            .contains("has 11 ticked, so it shows only the first 10"));
+        assert!(v.rows[10].waiting, "ticked, but not on the display");
+        m.toggle_tick("d1", "p01");
+        let v = m.tick_view("d1").unwrap();
+        assert_eq!(v.count_text(), "10 of 10");
+        assert!(v.rows.iter().all(|r| !r.waiting));
     }
 
     #[test]

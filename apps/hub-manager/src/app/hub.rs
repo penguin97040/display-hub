@@ -9,8 +9,8 @@ use crate::guidance;
 use crate::kit::icon::Icon;
 use crate::kit::tokens::*;
 use crate::kit::{
-    self, card, card_body, fact, fact_mono, foot, heading, list_row, pill, section_head, text, Button,
-    Dialog, Notice, TextField, Tick, Tone, Width,
+    self, card, card_body, fact_wide, fact_wide_mono, foot, heading, list_row, live_pill, pill, section_head,
+    text, Button, Dialog, Notice, TextField, Tick, Tone, Width,
 };
 use crate::model::{HelperRow, ADMIN_LIST_COMMAND};
 
@@ -18,6 +18,9 @@ use crate::model::{HelperRow, ADMIN_LIST_COMMAND};
 const CLOCK_COMMAND: &str = "timedatectl status";
 /// The lines a helper's string is for, by program.
 const USAGE_LOGIN: &str = "usage-helper login";
+const USAGE_STATUS_LINE: &str = "usage-helper claude-statusline";
+const USAGE_SYNC: &str = "usage-helper-sync";
+const OWN_SEND: &str = "hub-send page";
 pub(super) const OWN_LOGIN: &str = "hub-send login";
 
 impl Manager {
@@ -45,13 +48,13 @@ impl Manager {
 
     fn status_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let state = match self.model.online {
-            Some(true) => pill(Tone::Good, "Online"),
-            Some(false) => pill(Tone::Bad, "Can't be reached"),
-            None => pill(Tone::Quiet, "Checking"),
+            Some(true) => live_pill(Tone::Good, "Online"),
+            Some(false) => live_pill(Tone::Bad, "Can't be reached"),
+            None => live_pill(Tone::Quiet, "Checking"),
         };
         let mut facts = card_body()
             .pt(px(6.0))
-            .child(fact_mono("Address", self.model.address()));
+            .child(fact_wide_mono("Address", self.model.address()));
         let status = self.model.last.as_ref().map(|r| r.status.clone());
         match status {
             Some(s) => {
@@ -61,17 +64,17 @@ impl Manager {
                     None => "Not known",
                 };
                 facts = facts
-                    .child(fact(
+                    .child(fact_wide(
                         "Hub software",
                         self.model.hub_software(env!("CARGO_PKG_VERSION")),
                     ))
-                    .child(fact(
+                    .child(fact_wide(
                         "Display check-ins",
                         format!("Every {}", self.model.poll_text()),
                     ))
-                    .child(fact("Clock", clock))
-                    .child(fact("Running since", nz_date_time(s.started_at)))
-                    .child(fact_mono(
+                    .child(fact_wide("Clock", clock))
+                    .child(fact_wide("Running since", nz_date_time(s.started_at)))
+                    .child(fact_wide_mono(
                         "Displays look for the hub at",
                         format!("{} (port {})", s.hosts.join(", "), s.port),
                     ));
@@ -87,7 +90,12 @@ impl Manager {
                         ),
                     );
                     facts = facts
-                        .child(text::small("Run this on the Pi to see whether it does:").py(px(8.0)))
+                        .child(
+                            text::small(
+                                "To see whether the Pi's clock follows a time server, run this on it:",
+                            )
+                            .py(px(8.0)),
+                        )
                         .child(self.command("clock-command", CLOCK_COMMAND, window, cx));
                 }
                 if self.model.online == Some(false) {
@@ -237,7 +245,7 @@ impl Manager {
             .start_on(start)
             .on_close(|this: &mut Self, _, _| this.model.escape())
             .body(move |this, window, cx| {
-                let out = column().children(this.problem_here());
+                let out = column();
                 match string {
                     Some(s) => this.helper_string(out, &s, window, cx),
                     None => this.helper_form(out, window, cx),
@@ -343,10 +351,11 @@ impl Manager {
                     "For the usage limits, run this on the helper's computer and paste the string:",
                 ))
                 .child(self.command("usage-login", USAGE_LOGIN, window, cx))
-                .child(text::muted_code(
-                    "Then add `usage-helper claude-statusline` as Claude Code's status line, or schedule \
-                     `usage-helper-sync` for Codex: docs/providers.md has the steps.",
-                ));
+                .child(text::muted("For Claude Code, then make this its status line:"))
+                .child(self.command("usage-statusline", USAGE_STATUS_LINE, window, cx))
+                .child(text::muted("For Codex, then have this run every 15 minutes:"))
+                .child(self.command("usage-sync", USAGE_SYNC, window, cx))
+                .child(text::small("docs/providers.md has the steps for each."));
         }
         if own {
             how = how
@@ -355,8 +364,10 @@ impl Manager {
                     self.model.invited_own_feeds().join(", ")
                 )))
                 .child(self.command("own-login", OWN_LOGIN, window, cx))
-                .child(text::muted_code(
-                    "Your helper then sends with `hub-send page`: docs/helpers.md has the steps.",
+                .child(text::muted("Your helper then sends each page with this:"))
+                .child(self.command("own-send", OWN_SEND, window, cx))
+                .child(text::small(
+                    "docs/helpers.md has the steps, and what goes after it.",
                 ));
         }
         if usage && own {
@@ -382,7 +393,7 @@ fn what_it_fills(h: &HelperRow) -> String {
         out.push(format!("Fills {}.", guidance::all_of(&h.fills)));
     }
     if !h.unused.is_empty() {
-        out.push(format!("No page shows its {} yet.", guidance::all_of(&h.unused)));
+        out.push(format!("No page shows {} yet.", guidance::all_of(&h.unused)));
     }
     out.join(" ")
 }

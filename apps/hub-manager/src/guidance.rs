@@ -23,9 +23,21 @@ pub enum Tone {
 /// What the app offers next to the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
+    /// The message is that the hub couldn't be reached, or read: offers to check it again. A refresh that
+    /// works shows that is over, and takes the message away, so nothing else may say this.
     Retry,
     PairAgain,
     None,
+}
+
+impl Next {
+    /// For a message that says more than that the hub couldn't be reached, which must stay to be read.
+    pub fn lasting(self) -> Self {
+        match self {
+            Next::Retry => Next::None,
+            next => next,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,10 +189,10 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             Next::Retry,
         ),
         ClientError::NameNotFound { host, detail } => Guidance::problem(
-            "This PC can't find the hub's name",
+            "This PC can't find the hub",
             format!(
-                "This PC couldn't find {host}. Some Windows setups, and VPNs, can't look up .local names. Use a \
-                 pairing string with the Pi's address in it instead: how to make one is under the string. Details: {}",
+                "The pairing string gives its name, {host}. Some Windows setups and VPNs can't look up .local names. \
+                 Make a pairing string with the Pi's address in it instead: the steps are below. Details: {}",
                 one_line(detail)
             ),
             Next::Retry,
@@ -192,8 +204,8 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             "Can't reach the hub",
             format!(
                 "Nothing answered at {address}. Check the Raspberry Pi is switched on and on the same network as this \
-                 PC. If it is, this PC may be slow to look up .local names (some Windows setups and VPNs are). Use a \
-                 pairing string with the Pi's address in it instead: how to make one is under the string."
+                 PC. If it is, this PC may be slow to look up .local names (some Windows setups and VPNs are). Make a \
+                 pairing string with the Pi's address in it instead: the steps are below."
             ),
             Next::Retry,
         )
@@ -213,7 +225,7 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
         ClientError::TooLarge(_) | ClientError::Malformed(_) | ClientError::Snapshot(_) => Guidance::problem(
             "The hub's answer wasn't understood",
             "The hub and this app may be different versions. Update both to the same release.",
-            Next::Retry,
+            Next::None,
         ),
         ClientError::Status { status: 408, .. } if doing == Doing::Uploading => Guidance::problem(
             "The upload stopped part way",
@@ -240,7 +252,7 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             (Some(RateLimited), _) => Guidance::problem(
                 "Too many attempts",
                 "The hub is limiting attempts from this PC for a few minutes. Wait, then try again.",
-                Next::Retry,
+                Next::None,
             ),
             (Some(IncompatibleVersion), _) => Guidance::problem(
                 "The hub and this app don't match",
@@ -250,12 +262,12 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             (Some(Unavailable), _) => Guidance::problem(
                 "The hub is busy",
                 hub_message_or(e, "It couldn't do that just now. Try again in a moment."),
-                Next::Retry,
+                Next::None,
             ),
             (Some(NotFound), _) => Guidance::problem(
                 "That's no longer on the hub",
                 "It may have been changed from another PC. The lists have been refreshed.",
-                Next::Retry,
+                Next::None,
             ),
             (Some(Conflict), Doing::Uploading) => {
                 Guidance::problem("The hub has no room for this package", hub_message(e), Next::None)
@@ -303,30 +315,115 @@ pub fn from_store(detail: &str) -> Guidance {
             "This app keeps its credential in the system's credential store (Windows Credential Manager, the \
              macOS keychain, or the Secret Service on Linux) and never in a plain file. The store didn't work: {detail}"
         ),
-        Next::Retry,
+        Next::None,
     )
 }
 
+/// Why setup details didn't get to a display over USB. The heading says what happened, and the rest adds
+/// the reason or what to do, never the same again.
 pub fn from_usb(e: &UsbError) -> Guidance {
-    let next = match e {
-        UsbError::Port(_) | UsbError::NoAnswer | UsbError::Stopped => Next::Retry,
-        _ => Next::None,
+    let said = |words: &str| match one_line(words).trim_end_matches('.') {
+        "" => "It didn't say why.".to_string(),
+        words => format!("It said: {words}."),
     };
-    let title = match e {
-        UsbError::Port(_) => "The USB port didn't work",
-        UsbError::NoAnswer => "No display answered on that port",
-        UsbError::Stopped => "The display stopped answering",
-        UsbError::AlreadyProvisioned => "That display is already set up",
-        UsbError::Incompatible(_) => "That display's software doesn't match",
-        UsbError::Unexpected => "The display's answer wasn't understood",
-        UsbError::FirmwareKeysLocked => "This display trusts another maker's firmware",
-        _ => "The display refused the setup details",
+    let (title, detail) = match e {
+        UsbError::Port(why) => (
+            "The USB port didn't work",
+            format!(
+                "{}. Close any other program using the port (such as a serial monitor) and try again.",
+                sentence(one_line(why).trim_end_matches('.'))
+            ),
+        ),
+        UsbError::NoAnswer => (
+            "No display answered on that port",
+            "Check that it's the display's port and that the display is switched on, then try again.".into(),
+        ),
+        UsbError::Stopped => (
+            "The display stopped answering",
+            "It answered at first. Unplug it, plug it back in and try again.".into(),
+        ),
+        UsbError::AlreadyProvisioned => (
+            "That display is already set up",
+            "To point it at this hub, factory-reset it on the device itself, then try again.".into(),
+        ),
+        UsbError::Incompatible(version) => (
+            "That display's software doesn't match",
+            format!("It speaks protocol version {version}, which this app doesn't."),
+        ),
+        UsbError::Unexpected => (
+            "The display's answer wasn't understood",
+            "Its firmware may be much older or newer than this app. Unplug it, plug it back in and try again."
+                .into(),
+        ),
+        UsbError::FirmwareKeysLocked => (
+            "This display trusts another maker's firmware",
+            "So it refused these setup details. Only Install firmware, which erases the display, can change whose \
+             firmware it accepts."
+                .into(),
+        ),
+        UsbError::StorageFailed(why) => ("The display couldn't save the setup details", said(why)),
+        UsbError::InvalidBundle(why) | UsbError::Refused(why) => {
+            ("The display refused the setup details", said(why))
+        }
     };
-    let mut detail = sentence(&e.to_string());
-    if matches!(e, UsbError::Port(_)) {
-        detail.push_str(". Close any other program using the port (such as a serial monitor) and try again.");
+    Guidance::problem(title, detail, Next::None)
+}
+
+/// Displays that joined the hub after setup details that may have reached the one on `port`: that they
+/// did, then what it means if one of them is that display.
+pub fn joined_since(joined: &[String], port: &str) -> (String, String) {
+    match joined {
+        [one] => (
+            format!("A new display, {one}, has joined the hub"),
+            format!("If it is the one on {port}, it is set up"),
+        ),
+        _ => (
+            format!("New displays have joined the hub: {}", all_of(joined)),
+            format!("If one of them is the display on {port}, it is set up"),
+        ),
     }
-    Guidance::problem(title, detail, next)
+}
+
+/// What is true of a display whose firmware was just installed, once it is left without its setup
+/// details, or while they may or may not have reached it.
+pub fn not_set_up(name: &str, unsure: bool) -> String {
+    let again = "install its firmware over USB again, which also gives it its keys.";
+    if unsure {
+        return format!(
+            "{name}'s firmware is installed, but it may not have received its Wi-Fi and hub details. If it appears \
+             under Displays in a few minutes, it is set up and nothing more is needed. If it doesn't, {again}"
+        );
+    }
+    format!(
+        "{name}'s firmware is installed, but it has no Wi-Fi or hub details yet. To finish later, {again}"
+    )
+}
+
+/// Setup details went to `to`, though it was on `from` that firmware was just installed for `name`. The
+/// display there may be the same one, back on another port, or not.
+pub fn sent_elsewhere(name: &str, from: &str, to: &str, unsure: bool) -> Guidance {
+    let other = if unsure {
+        format!("{name}, on {from}, may not be set up: if it doesn't appear under Displays in a few minutes,")
+    } else {
+        format!("{name}, on {from}, still isn't set up:")
+    };
+    Guidance::problem(
+        &format!("The setup details went to {to}, not {from}"),
+        format!(
+            "They went without the firmware's keys, which are only for {from}. If the display on {to} is {name}, plugged \
+             in again, it is set up but accepts no updates: to give it its keys, choose Reinstall firmware over USB in \
+             its … menu. If it's a different display, {other} install its firmware over USB again."
+        ),
+        Next::None,
+    )
+}
+
+/// The warning that firmware isn't made for the hardware of the display it is to go on, by its name.
+pub fn wrong_hardware(name: &str) -> String {
+    format!(
+        "This firmware isn't made for {name}'s hardware. It may not start, or its screen may stay blank. Go on only \
+         if its maker says it works on this display."
+    )
 }
 
 /// An error's words, to stand as a sentence of their own.
@@ -602,7 +699,12 @@ pub fn install_step(p: &Progress) -> String {
         Step::Erasing => "Erasing the whole flash. This can take a minute or two.".into(),
         Step::Writing { name, index, count } => {
             let percent = (p.written * 100).checked_div(p.total).unwrap_or(0);
-            let what = if name == "app" { "the app" } else { name.as_str() };
+            // "The app" is this one, to whoever reads it.
+            let what = if name == "app" {
+                "the firmware"
+            } else {
+                name.as_str()
+            };
             format!("Writing {what} ({index} of {count}). {percent}% written.")
         }
         Step::Restarting => "Restarting the board into the new firmware".into(),
@@ -616,14 +718,37 @@ mod tests {
     use hub_protocol::ErrorBody;
 
     #[test]
+    fn writing_names_the_part_and_never_calls_it_the_app() {
+        let writing = |name: &str, index, written| {
+            install_step(&Progress {
+                step: Step::Writing {
+                    name: name.into(),
+                    index,
+                    count: 4,
+                },
+                written,
+                total: 200,
+            })
+        };
+        assert_eq!(
+            writing("app", 3, 50),
+            "Writing the firmware (3 of 4). 25% written."
+        );
+        assert_eq!(
+            writing("bootloader", 1, 200),
+            "Writing bootloader (1 of 4). 100% written."
+        );
+    }
+
+    #[test]
     fn a_failed_name_lookup_names_the_host_and_offers_the_address_instead() {
         let e = ClientError::NameNotFound {
             host: "raspberrypi.local".into(),
             detail: "dns error\u{1b}".into(),
         };
         let g = from_client(&e, Doing::Pairing, "raspberrypi.local:8443");
-        assert_eq!(g.title, "This PC can't find the hub's name");
-        assert!(g.detail.contains("couldn't find raspberrypi.local"));
+        assert_eq!(g.title, "This PC can't find the hub");
+        assert!(g.detail.contains("its name, raspberrypi.local"));
         assert!(g.detail.contains("with the Pi's address in it"));
         assert_eq!(
             pairing_help(&e, "raspberrypi.local:8443"),

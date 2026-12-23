@@ -7,10 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{
-    div, prelude::*, px, AnyElement, ClipboardItem, Context, Div, KeyDownEvent, SharedString, Stateful,
-    Window,
-};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
 
 use crate::field::{Field, FieldId, FormSlot};
 use crate::guidance::{Guidance, Next, Tone};
@@ -20,7 +17,7 @@ use crate::kit::{
     self, command_box, copy_box, field_key, narrow, scroll_area, window_padding, Button, Kit, Notice, Tab,
     TopBar, View,
 };
-use crate::model::{is_pairing_string, Failure, Model, Op, Section, SettingsTab};
+use crate::model::{is_pairing_string, Failure, Model, Op, Picked, Section, SettingsTab};
 use crate::worker::{self, Ctx};
 
 mod dialogs;
@@ -59,8 +56,6 @@ pub struct Manager {
     /// The page each display's preview is on, by the display's id.
     previewing: HashMap<String, String>,
     over: Option<Over>,
-    /// Whose key details are showing in Settings: a key's id, or `settings_view::HUB_KEY`.
-    key_details: Option<String>,
     /// The field last scrolled to because something is wrong with it.
     wrong: Option<FieldId>,
     smoke_test: bool,
@@ -109,7 +104,7 @@ impl Manager {
     /// Shows a key's details in Settings, by the key's id, or the hub's with `None`.
     #[cfg(feature = "dev-gallery")]
     pub fn show_key_details(&mut self, key: Option<&str>) {
-        self.key_details = Some(key.unwrap_or(settings_view::HUB_KEY).to_string());
+        self.model.key_details = Some(key.unwrap_or(settings_view::HUB_KEY).to_string());
     }
 
     fn with(model: Model, ctx: Option<Arc<Ctx>>, cx: &mut Context<Self>) -> Self {
@@ -120,10 +115,21 @@ impl Manager {
             kit: Kit::new(cx),
             previewing: HashMap::new(),
             over: None,
-            key_details: None,
             wrong: None,
             smoke_test: false,
         }
+    }
+
+    /// Asks before the window closes, if that would lose something.
+    pub fn guard_closing(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                cx.notify();
+                this.model.may_close()
+            })
+            .unwrap_or(true)
+        });
     }
 
     /// Hands an operation to the worker and applies its answer when it comes.
@@ -146,7 +152,8 @@ impl Manager {
                 // Setup details are ready: look for the display's USB port straight away.
                 let op = this
                     .model
-                    .first_scan()
+                    .take_picked()
+                    .or_else(|| this.model.first_scan())
                     .or_else(|| this.model.first_install_scan())
                     .or_else(|| this.model.save_guide_if_pending())
                     .or_else(|| this.model.save_due_ticks());
@@ -262,13 +269,19 @@ impl Manager {
                 })
                 .draw(self, window, cx)
         });
-        let dismiss = Button::quiet("notice-dismiss", "Dismiss")
-            .small()
+        let dismiss = Button::link("notice-dismiss", "Dismiss")
             .on_click(|this: &mut Self, _, _| this.model.notice = None)
             .draw(self, window, cx);
         Some(
             self.said(&n)
-                .action(div().flex().gap(px(4.0)).children(retry).child(dismiss))
+                .action(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.0))
+                        .children(retry)
+                        .child(dismiss),
+                )
                 .draw("notice"),
         )
     }
@@ -283,8 +296,7 @@ impl Manager {
         let mut out = Vec::new();
         for (i, n) in notices.into_iter().enumerate() {
             let page = n.page.clone();
-            let dismiss = Button::quiet(format!("page-notice-dismiss-{page}"), "Dismiss")
-                .small()
+            let dismiss = Button::link(format!("page-notice-dismiss-{page}"), "Dismiss")
                 .on_click(move |this: &mut Self, _, _| this.model.edit_notices.retain(|n| n.page != page))
                 .draw(self, window, cx);
             out.push(
@@ -449,9 +461,7 @@ impl Manager {
     /// gallery leaves the clipboard alone.
     fn copy(&mut self, from: Option<&'static str>, text: String, cx: &mut Context<Self>) {
         self.model.note_copied(from);
-        if self.ctx.is_some() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
+        kit::clipboard::write(self.may_use_clipboard(), text, cx);
     }
 
     fn prompt_save(&mut self, cx: &mut Context<Self>) {
@@ -463,7 +473,7 @@ impl Manager {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = answer.await {
                 let _ = this.update(cx, |this, cx| {
-                    let op = this.model.save_bundle(path);
+                    let op = this.model.pick(Picked::SetupFile(path));
                     this.run(op, cx);
                 });
             }
@@ -639,6 +649,10 @@ impl View for Manager {
             self.copy(None, String::new(), cx);
         }
         self.model.typing();
+    }
+
+    fn may_use_clipboard(&self) -> bool {
+        self.ctx.is_some()
     }
 
     fn copied_from_field(&mut self) {

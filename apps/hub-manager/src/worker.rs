@@ -1141,7 +1141,7 @@ mod own_helper_tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].origin, "Filled by a helper (feed bus-times)");
         assert_eq!(rows[0].freshness, "Waiting for its helper");
-        assert_eq!(rows[1].kind, "Custom: nearby-flights/1");
+        assert_eq!(rows[1].kind, "Custom layout");
 
         // A helper invited for both feeds, from the manager's Settings.
         m.invite_for_feed("bus-times");

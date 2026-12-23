@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::{prelude::*, AnyView, App, Window};
-use hub_client::usb::UsbError;
+use hub_client::usb::{UsbDisplay, UsbError};
 use hub_client::ClientError;
 use hub_core::api::{
     DisplayFirmware, DisplayView, FirmwareOfferView, FirmwarePackageView, HubIdentity, HubStatus, PageView,
@@ -245,14 +245,23 @@ fn give(d: &mut Shown, offer: FirmwareOfferView) {
     }
 }
 
-/// Kitchen's update, at `state`. Kitchen is first, so that a narrow window shows it.
+/// Desk has the older firmware and Kitchen the newer, the other way round from usual.
+fn behind(displays: &mut [Shown]) {
+    let firmware = |d: &Shown| d.view.device.clone().zip(d.view.firmware.clone());
+    let (desk, kitchen) = (firmware(&displays[0]), firmware(&displays[1]));
+    for (d, now) in displays.iter_mut().zip([kitchen, desk]) {
+        (d.view.device, d.view.firmware) = now.unzip();
+    }
+}
+
+/// An update of Desk's, at `state`: a narrow window shows the first display.
 fn updating(state: &'static str, ago: i64, reason: Option<&'static str>, cx: &mut App) -> AnyView {
     scene(
         |_, displays| {
+            behind(displays);
             let mut o = offer(NEW, state, ago);
             o.reason = reason.map(Into::into);
-            give(&mut displays[1], o);
-            displays.reverse();
+            give(&mut displays[0], o);
         },
         cx,
     )
@@ -343,14 +352,14 @@ pub fn waiting(_: &mut Window, cx: &mut App) -> AnyView {
 pub fn paused(_: &mut Window, cx: &mut App) -> AnyView {
     scene(
         |_, displays| {
-            give(&mut displays[1], offer(NEW, "offered", MINUTE));
+            behind(displays);
+            give(&mut displays[0], offer(NEW, "offered", MINUTE));
             for d in displays.iter_mut() {
                 let device = d.view.device.as_mut();
                 if let Some(f) = device.and_then(|i| i.firmware.as_mut()) {
                     f.attempts_left = Some(0);
                 }
             }
-            displays.reverse();
         },
         cx,
     )
@@ -817,6 +826,9 @@ pub fn maybe_sent_joined(_: &mut Window, cx: &mut App) -> AnyView {
             unanswered(m);
             m.notice = None;
             let hub = m.last.as_mut().expect("the hub's answer");
+            // The hub ticks every page on a new display.
+            let every = hub.pages.iter().map(|p| p.id.clone()).collect();
+            hub.ticks.insert("hall".into(), every);
             hub.displays.push(display("hall", "Hall", NEW, 5, &[]).view);
         },
         cx,
@@ -957,6 +969,113 @@ pub fn installing(_: &mut Window, cx: &mut App) -> AnyView {
             m.fw.install.progress = progress;
             m.fw.install.stage = InstallStage::Running { port: "COM5".into() };
             m.busy = Some(Busy::Installing { port: "COM5".into() });
+        },
+        cx,
+    )
+}
+
+/// The hub can't be reached while Desk is updating.
+pub fn update_offline(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, displays| {
+            behind(displays);
+            give(&mut displays[0], offer(NEW, "downloading", MINUTE));
+        },
+        |m| {
+            m.refresh();
+            let error = ClientError::Unreachable("made up".into());
+            m.finish(Err(Failure::Client(error)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// Desk is back after its firmware was installed again.
+fn reinstalled(m: &mut Model) {
+    m.open_reinstall("desk");
+    m.fw.install.stage = InstallStage::Done {
+        name: "Desk".into(),
+        port: "COM5".into(),
+    };
+    m.enrol.replaces = Some("desk".into());
+    m.enrol.stage = EnrolStage::Joined { name: "Desk".into() };
+    let hub = m.last.as_mut().expect("the hub's answer");
+    let every = hub.pages.iter().map(|p| p.id.clone()).collect();
+    hub.ticks.insert("desk-again".into(), every);
+    hub.displays.push(display("desk-again", "Desk", NEW, 5, &[]).view);
+}
+
+pub fn install_done_again(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, reinstalled, cx)
+}
+
+pub fn remove_old(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            reinstalled(m);
+            m.ask_remove_old();
+        },
+        cx,
+    )
+}
+
+/// A package for other hardware than Kitchen's, chosen to install on it.
+fn other_hardware(displays: &mut [Shown]) {
+    if let Some(i) = &mut displays[1].view.device {
+        i.hardware_revision = "some-other-board".into();
+    }
+}
+
+fn choose_for_kitchen(m: &mut Model) {
+    choose_package(m);
+    m.fw.install.display = Some("kitchen".into());
+    m.fw.install.name.set("Kitchen");
+}
+
+pub fn install_wrong_hardware(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, displays| other_hardware(displays), choose_for_kitchen, cx)
+}
+
+pub fn install_wrong_hardware_asking(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, displays| other_hardware(displays),
+        |m| {
+            choose_for_kitchen(m);
+            m.fw.install.ssid.set("Home");
+            m.ask_install("COM5");
+        },
+        cx,
+    )
+}
+
+/// The setup details after an install went to another port than it was on.
+pub fn sent_elsewhere(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            installed_only(m);
+            let info = m.displays()[0].device.clone();
+            let on_usb = UsbDisplay {
+                device: info.expect("what Desk says of itself"),
+                provisioned: false,
+            };
+            m.send_usb("COM9");
+            m.finish(Ok(Outcome::Sent(on_usb)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// Closing the window while firmware is installing.
+pub fn installing_closing(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_install();
+            m.fw.install.stage = InstallStage::Running { port: "COM5".into() };
+            m.busy = Some(Busy::Installing { port: "COM5".into() });
+            m.may_close();
         },
         cx,
     )

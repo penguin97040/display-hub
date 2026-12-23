@@ -6,7 +6,8 @@ use super::dialogs::column;
 use super::{FieldId, Manager, RING};
 use crate::kit::tokens::*;
 use crate::kit::{
-    card, card_body, card_head, dot, pill, scroll_area, text, window_padding, Button, Notice, TextField, Tone,
+    self, card, card_body, card_head, dot, pill, scroll_area, text, window_padding, Button, Notice,
+    TextField, Tone, View,
 };
 use crate::model::{self, PairingHelp};
 
@@ -113,11 +114,13 @@ impl Manager {
             )
             .error(self.wrong_with(FieldId::Pairing))
             .mono()
+            .enabled(!self.model.working())
             .draw(self, window, cx);
         let help = self.pairing_help(window, cx);
         let name = TextField::new(FieldId::PcName, "This PC's name on the hub")
             .hint("So you can tell it apart if you connect another computer later.")
             .error(self.wrong_with(FieldId::PcName))
+            .enabled(!self.model.working())
             .draw(self, window, cx);
         let paste = Button::secondary("paste", "Paste")
             .enabled(idle)
@@ -232,14 +235,11 @@ impl Manager {
 
     /// Takes the pairing string from the clipboard, and clears it from there: it is a secret.
     fn paste_pairing(&mut self, cx: &mut Context<Self>) {
-        // The gallery leaves the clipboard alone.
-        if self.ctx.is_some() {
-            if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                self.model.pairing.set(t.trim());
-                self.model.typing();
-                if model::is_pairing_string(&t) {
-                    self.copy(None, String::new(), cx);
-                }
+        if let Some(t) = kit::clipboard::read(self.may_use_clipboard(), cx) {
+            self.model.pairing.set(t.trim());
+            self.model.typing();
+            if model::is_pairing_string(&t) {
+                self.copy(None, String::new(), cx);
             }
         }
         self.kit.focus_on("pair");

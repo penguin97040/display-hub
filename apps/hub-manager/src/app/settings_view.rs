@@ -65,8 +65,8 @@ impl Manager {
     fn this_computer_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut body = card_body().pt(px(6.0));
         if let Some(hub) = self.model.hub.clone() {
-            let open = self.key_details.as_deref() == Some(HUB_KEY);
-            let details = Self::details_button(HUB_KEY, open).flush().draw(self, window, cx);
+            let open = self.model.key_details.as_deref() == Some(HUB_KEY);
+            let details = Self::details_button(HUB_KEY, open).draw(self, window, cx);
             body = body
                 .child(fact("Name on the hub", hub.label.clone()))
                 .child(fact("Connected", nz_date(hub.paired_at)))

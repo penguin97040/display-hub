@@ -3,7 +3,7 @@
 //! entered and says what is wrong in plain words.
 
 use hub_core::api::{NewPage, PageContentInput, PageView};
-use hub_core::model::{clean_note, clean_title, feed_rule, valid_feed, MAX_FEED_LEN};
+use hub_core::model::{clean_title, feed_rule, valid_feed, MAX_FEED_LEN};
 use hub_core::Source;
 use hub_protocol::limits::{
     MAX_BIG_NUMBER_ABS, MAX_CAPTION_LEN, MAX_KIND_LEN, MAX_LABEL_LEN, MAX_LIST_ITEMS, MAX_LIST_TEXT_LEN,
@@ -461,7 +461,16 @@ pub struct MeterRow {
     /// The reset time stored on the hub and how it was written in the box, so an untouched box keeps
     /// the stored time exactly (rounded text can't be turned back, and a time that couldn't be shown
     /// must not be lost).
-    kept_reset: Option<(String, Timestamp)>,
+    kept_reset: Option<KeptReset>,
+}
+
+#[derive(Clone, Debug)]
+struct KeptReset {
+    text: String,
+    at: Timestamp,
+    /// The box's count of changes when it was filled. Words typed since then are from now, even the
+    /// same ones.
+    edits: u32,
 }
 
 impl MeterRow {
@@ -487,19 +496,43 @@ impl MeterRow {
             self.percent.set(&format_percent(p));
         }
         if let Some(at) = resets_at {
-            if let Some(now) = now {
-                let left = now.seconds_until(at);
-                if left > 0 {
-                    // Under a minute reads as "1 min": the box takes d, h and min, not seconds.
-                    let shown = hub_core::freshness::short_duration(left.max(60));
-                    self.resets_in.set(&shown);
-                }
+            self.show_reset(at, now);
+        }
+    }
+
+    /// Writes how long is left until `at`. Nothing is, once it has passed, and it is dropped then. With
+    /// no hub clock there is no telling, so it is kept.
+    fn show_reset(&mut self, at: Timestamp, now: Option<Timestamp>) {
+        let left = now.map(|n| n.seconds_until(at));
+        let shown = match left {
+            // Under a minute reads as "1 min": the box takes d, h and min, not seconds.
+            Some(left) if left > 0 => hub_core::freshness::short_duration(left.max(60)),
+            _ => String::new(),
+        };
+        if self.resets_in.trimmed() != shown {
+            self.resets_in.set(&shown);
+        }
+        self.kept_reset = left.is_none_or(|left| left > 0).then_some(KeptReset {
+            text: shown,
+            at,
+            edits: self.resets_in.edits,
+        });
+    }
+
+    /// The stored moment, while its box is as it was filled.
+    fn untouched_reset(&self) -> Option<Timestamp> {
+        let kept = self.kept_reset.as_ref()?;
+        (kept.edits == self.resets_in.edits).then_some(kept.at)
+    }
+
+    /// How the box reads, for telling whether it was changed: the same words typed again are a change.
+    fn reset_text(&self) -> String {
+        let text = self.resets_in.trimmed();
+        match &self.kept_reset {
+            Some(kept) if kept.text == text && kept.edits != self.resets_in.edits => {
+                format!("{text}, from now")
             }
-            // Kept while it still means something: a reset already past is just dropped, so it can
-            // be cleared. With no hub clock there is no telling, so it is kept.
-            if now.is_none_or(|n| n.seconds_until(at) > 0) {
-                self.kept_reset = Some((self.resets_in.trimmed().to_string(), at));
-            }
+            _ => text.to_string(),
         }
     }
 
@@ -522,14 +555,9 @@ impl MeterRow {
             )
         })?;
         let resets_at = match parse_duration(self.resets_in.trimmed()) {
-            Ok(_)
-                if self
-                    .kept_reset
-                    .as_ref()
-                    .is_some_and(|(t, _)| t == self.resets_in.trimmed()) =>
-            {
-                self.kept_reset.as_ref().map(|(_, at)| *at)
-            }
+            Ok(_) if self.untouched_reset().is_some() => self
+                .untouched_reset()
+                .filter(|at| now.is_none_or(|n| n.seconds_until(*at) > 0)),
             Ok(None) => None,
             Ok(Some(secs)) => now.map(|n| n.plus_seconds(secs)),
             Err(()) => return Err(problem(
@@ -549,6 +577,8 @@ pub struct SentReset {
     id: String,
     text: String,
     at: Timestamp,
+    /// The box's count of changes then.
+    edits: u32,
 }
 
 /// One list line being edited.
@@ -627,7 +657,7 @@ impl ContentEdit {
     pub fn for_page(page: &PageView, now: Option<Timestamp>) -> Option<ContentEdit> {
         let stored = page.content.as_ref().filter(|c| c.quality == DataQuality::Manual);
         let data = stored.and_then(|c| c.data.as_ref());
-        let mut note = Field::new(MAX_NOTE_LEN);
+        let mut note = Field::new(MAX_NOTE_LEN * 4);
         if let Some(n) = stored.and_then(|c| c.note.as_deref()) {
             note.set(n);
         }
@@ -766,11 +796,21 @@ impl ContentEdit {
     /// nor do added rows with nothing in them, as neither is sent.
     pub fn texts(&self) -> Vec<String> {
         let rows = matches!(self.shape, Shape::Meter { .. } | Shape::List { .. });
-        self.boxes()
+        let mut boxes: Vec<Vec<String>> = self
+            .boxes()
+            .into_iter()
+            .map(|row| row.into_iter().map(|f| f.trimmed().to_string()).collect())
+            .collect();
+        if let Shape::UsageMeter { rows, .. } | Shape::Meter { rows } = &self.shape {
+            for (texts, row) in boxes.iter_mut().skip(1).zip(rows) {
+                texts[2] = row.reset_text();
+            }
+        }
+        boxes
             .into_iter()
             .enumerate()
-            .filter(|(i, row)| *i == 0 || !rows || row.iter().any(|f| !f.trimmed().is_empty()))
-            .flat_map(|(_, row)| row.into_iter().map(|f| f.trimmed().to_string()))
+            .filter(|(i, row)| *i == 0 || !rows || row.iter().any(|t| !t.is_empty()))
+            .flat_map(|(_, row)| row)
             .collect()
     }
 
@@ -796,6 +836,7 @@ impl ContentEdit {
                     id: row.id.clone(),
                     text: row.resets_in.trimmed().to_string(),
                     at: item.resets_at?,
+                    edits: row.resets_in.edits,
                 })
             })
             .collect()
@@ -804,9 +845,22 @@ impl ContentEdit {
     /// The hub has these: a box that still reads as it did then means the same moment.
     pub fn keep_resets(&mut self, sent: &[SentReset]) {
         for row in self.meter_rows_mut().into_iter().flatten() {
-            let same = |s: &&SentReset| s.id == row.id && s.text == row.resets_in.trimmed();
+            let same = |s: &&SentReset| s.id == row.id && s.edits == row.resets_in.edits;
             if let Some(s) = sent.iter().rev().find(same) {
-                row.kept_reset = Some((s.text.clone(), s.at));
+                row.kept_reset = Some(KeptReset {
+                    text: s.text.clone(),
+                    at: s.at,
+                    edits: s.edits,
+                });
+            }
+        }
+    }
+
+    /// Time has passed: the reset boxes that weren't typed in say what is left now.
+    pub fn renew_resets(&mut self, now: Option<Timestamp>) {
+        for row in self.meter_rows_mut().into_iter().flatten() {
+            if let Some(at) = row.untouched_reset().filter(|_| now.is_some()) {
+                row.show_reset(at, now);
             }
         }
     }
@@ -831,6 +885,11 @@ impl ContentEdit {
                 if old.trimmed() == new.trimmed() {
                     std::mem::swap(old, *new);
                 }
+            }
+        }
+        for row in new.meter_rows_mut().into_iter().flatten() {
+            if let Some(kept) = &mut row.kept_reset {
+                kept.edits = row.resets_in.edits;
             }
         }
         *self = new;
@@ -915,10 +974,7 @@ impl ContentEdit {
 
     /// The content to send, checked, or what is wrong with it. `now` is the hub's clock.
     pub fn build(&self, now: Option<Timestamp>) -> Result<PageContentInput, FormError> {
-        let note = match self.note.trimmed() {
-            "" => None,
-            n => clean_note(n),
-        };
+        let note = checked_text(FieldId::EditNote, self.note.trimmed(), MAX_NOTE_LEN, "The note")?;
         let data = match &self.shape {
             Shape::UsageMeter { service, rows } => {
                 let mut metrics = Vec::new();
@@ -988,7 +1044,13 @@ fn meter_data(rows: &[MeterRow], now: Option<Timestamp>) -> Result<Value, FormEr
             })?;
         let (percent, resets_at) = row.read(i, now)?;
         let id = if row.id.is_empty() {
-            fresh_id(&label, &items)
+            let taken = items.iter().map(|it| it.id.as_str());
+            fresh_id(
+                &label,
+                &taken
+                    .chain(rows.iter().map(|r| r.id.as_str()))
+                    .collect::<Vec<_>>(),
+            )
         } else {
             row.id.clone()
         };
@@ -1005,7 +1067,7 @@ fn meter_data(rows: &[MeterRow], now: Option<Timestamp>) -> Result<Value, FormEr
 }
 
 /// An id for a new bar from its name, not used by another bar.
-fn fresh_id(label: &str, taken: &[MeterItem]) -> String {
+fn fresh_id(label: &str, taken: &[&str]) -> String {
     let mut slug = String::new();
     for c in label.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() {
@@ -1023,7 +1085,7 @@ fn fresh_id(label: &str, taken: &[MeterItem]) -> String {
     let base = base.trim_end_matches('-').to_string();
     let mut id = base.clone();
     let mut n = 2;
-    while taken.iter().any(|it| it.id == id) {
+    while taken.contains(&id.as_str()) {
         id = format!("{base}-{n}");
         n += 1;
     }
@@ -1042,26 +1104,19 @@ fn big_number_data(
     } else if let Some((_, v, places)) = kept.filter(|(text, ..)| text == typed) {
         (Some(*v), *places)
     } else {
-        if typed.contains(['e', 'E']) {
-            return Err(problem(
-                FieldId::BigValue,
-                "Write the number out in full",
-                "Enter it with digits only, such as 1500 or 0.25, without an e.",
-            ));
-        }
         let n = typed
             .parse::<f64>()
             .ok()
-            .filter(|n| n.is_finite() && n.abs() <= MAX_BIG_NUMBER_ABS)
+            // "1.5e3" reads as a number too, but not to everyone.
+            .filter(|n| n.is_finite() && n.abs() <= MAX_BIG_NUMBER_ABS && !typed.contains(['e', 'E']))
             .ok_or_else(|| {
-                problem(
-                    FieldId::BigValue,
-                    "The value isn't a number",
-                    "Enter a number such as 21 or 21.5, or leave it empty if you don't know. An empty box shows as a \
-                     dash, never as zero.",
+                // The line under the boxes says what to do without one.
+                FormError::new(
+                    Some(FieldId::BigValue),
+                    "Enter the number in digits, such as 11 or 3.5.",
                 )
             })?;
-        // Plain notation only (exponents are refused above), so what follows the point is the places.
+        // Plain notation only (an exponent is refused above), so what follows the point is the places.
         let places = typed.split_once('.').map_or(0, |(_, frac)| frac.len());
         (Some(n), Some(places.min(3) as u8))
     };
@@ -1442,7 +1497,7 @@ mod tests {
         let mut e = ContentEdit::for_page(&page("big_number", None, None), None).unwrap();
         e.big_number_mut().unwrap().0.set("1.5e3");
         let err = e.build(None).unwrap_err();
-        assert!(err.words.contains("in full"), "{}", err.words);
+        assert!(err.words.contains("in digits, such as"), "{}", err.words);
         e.big_number_mut().unwrap().0.set("1500");
         assert_eq!(e.build(None).unwrap().data.unwrap()["decimals"], 0);
     }
@@ -1574,6 +1629,33 @@ mod tests {
                 data: content.data,
             };
             assert!(page.check().is_ok(), "{kind}: {:?}", page.check());
+        }
+    }
+
+    #[test]
+    fn a_new_bar_never_takes_the_id_of_one_below_it() {
+        let data = json!({"items":[{"id":"bar","label":"庭","percent":1.0}]});
+        let mut e = ContentEdit::for_page(&page("meter", None, Some(data)), None).unwrap();
+        let rows = e.meter_rows_mut().unwrap();
+        let mut above = MeterRow::blank();
+        above.label.set("水");
+        rows.insert(0, above);
+        let items = e.build(None).unwrap().data.unwrap()["items"].clone();
+        assert_eq!(items[1]["id"], "bar", "a saved bar keeps its own");
+        assert_ne!(items[0]["id"], "bar");
+    }
+
+    #[test]
+    fn a_note_is_as_long_as_the_hub_takes_and_never_cut() {
+        for (kind, data) in [("text", json!({"text":"Bins"})), ("list", json!({"items":[]}))] {
+            let mut e = ContentEdit::for_page(&page(kind, None, Some(data)), None).unwrap();
+            let most = "ā".repeat(MAX_NOTE_LEN);
+            e.note.set(&most);
+            assert_eq!(e.build(None).unwrap().note.as_deref(), Some(most.as_str()));
+            e.note.set(&"ā".repeat(MAX_NOTE_LEN + 1));
+            let wrong = e.build(None).unwrap_err();
+            assert_eq!(wrong.at, Some(FieldId::EditNote));
+            assert!(wrong.words.contains("too long"), "{}", wrong.words);
         }
     }
 }

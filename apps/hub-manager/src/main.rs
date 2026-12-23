@@ -172,7 +172,13 @@ fn main() {
                     }),
                     ..Default::default()
                 },
-                move |_, cx| cx.new(|cx| app::Manager::new(model, ctx, smoke_test, start, cx)),
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let manager = app::Manager::new(model, ctx, smoke_test, start, cx);
+                        manager.guard_closing(window, cx);
+                        manager
+                    })
+                },
             );
             if let Err(e) = window {
                 eprintln!("hub-manager: couldn't open a window: {e}");

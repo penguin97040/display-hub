@@ -15,7 +15,8 @@ use crate::kit::{
     fact, fact_mono, fact_under, field_key, heading, list_row, text, Button, Dialog, Notice, TextField, Width,
 };
 use crate::model::{
-    Busy, Confirm, EnrolStage, HubUpdate, InstallStage, PackageRow, PackageSays, PackageSource, Section,
+    Busy, Closing, Confirm, EnrolStage, HubUpdate, InstallStage, PackageRow, PackageSays, PackageSource,
+    Picked, Section,
 };
 
 const PORT_HINT: &str = "Such as COM5, /dev/ttyACM0 or /dev/cu.usbmodem1101.";
@@ -23,23 +24,31 @@ const PORT_HINT: &str = "Such as COM5, /dev/ttyACM0 or /dev/cu.usbmodem1101.";
 impl Manager {
     /// The dialog to show now, if any. A question comes first: it may be about the form under it,
     /// which is still there if the answer is Cancel.
+    // One place for all of a dialog's own problems: a button pressed at the end of a long form that is
+    // refused must be seen to be.
     pub(super) fn dialog(&mut self) -> Option<Dialog<Self>> {
         let working = match &self.model.busy {
             // Its dialog shows each step as it goes.
             Some(Busy::Installing { .. }) => None,
             // Said in the list of ports, while that is empty.
             Some(Busy::Ports) if self.model.enrol.ports.is_empty() => None,
-            Some(busy) if self.model.working() => Some(busy.label()),
+            // A question that asks nothing of the hub doesn't wait for it.
+            Some(_) if matches!(&self.model.confirm, Some(asked) if local(asked)) => None,
+            Some(busy) if self.model.working() => Some(format!("{}…", busy.label())),
             _ => None,
         };
         Some(
             self.dialog_now()?
                 .working(working)
-                .above_buttons(|this, _, _| this.unplaced_error()),
+                .above_buttons(|this, _, _| this.dialog_problem()),
         )
     }
 
     fn dialog_now(&mut self) -> Option<Dialog<Self>> {
+        // Asked wherever the app is.
+        if let Some(confirm @ Confirm::CloseWindow { .. }) = self.model.confirm.clone() {
+            return Some(question(confirm));
+        }
         if !self.model.connected() {
             self.over = None;
             // Every question is about something on the hub.
@@ -70,11 +79,25 @@ impl Manager {
         }
     }
 
-    /// What went wrong with the form in the dialog, in the dialog: the window's own notice is behind
-    /// it. See also `Manager::notice`.
-    pub(super) fn problem_here(&self) -> Option<AnyElement> {
-        let n = self.model.notice.as_ref().filter(|n| n.tone != Said::Done)?;
-        Some(self.said(n).draw("dialog-problem").into_any_element())
+    /// What went wrong with the form in the dialog, in the dialog, as the window's own notice is behind it
+    /// (see `Manager::notice`), and what is wrong with the form that no field of it says.
+    fn dialog_problem(&self) -> Option<AnyElement> {
+        let asking = self.model.confirm.is_some();
+        let n = self
+            .model
+            .notice
+            .as_ref()
+            .filter(|n| n.tone != Said::Done && !asking && self.model.form_in_dialog());
+        let said = n.map(|n| self.said(n).draw("dialog-problem").into_any_element());
+        let out: Vec<AnyElement> = said.into_iter().chain(self.unplaced_error()).collect();
+        (!out.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .children(out)
+                .into_any_element()
+        })
     }
 
     // ---- other versions ----------------------------------------------------------------------------
@@ -317,8 +340,8 @@ impl Manager {
                  carry on by themselves at their next check-in.",
             ))
             .child(text::small(
-                "Update the app and the hub together, to the same version. For a newer version, get the new app \
-                 first: its command here is for that version.",
+                "Keep the app and the hub on the same version. To move to a newer one, update this app first, then come \
+                 back here for that version's command.",
             ))
     }
 
@@ -337,14 +360,18 @@ impl Manager {
             EnrolStage::Joined { name } => format!("{name} is set up"),
         };
         let buttons = stage.clone();
+        let step = match &stage {
+            EnrolStage::Form => 0,
+            EnrolStage::Ready => 1,
+            EnrolStage::Waiting { .. } | EnrolStage::Joined { .. } => 2,
+        };
         Dialog::new("enrol", title)
+            .at(step)
             .width(Width::Wide)
             .start_on(field_key::<Self>(FieldId::EnrolName))
             .on_close(|this: &mut Self, _, _| this.model.escape())
             .body(move |this, window, cx| {
-                let out = column()
-                    .children(this.problem_here())
-                    .children(this.joined_meanwhile());
+                let out = column().children(this.joined_meanwhile());
                 match stage {
                     EnrolStage::Form => this.enrol_form(out, window, cx),
                     EnrolStage::Ready => this.enrol_ready(out, window, cx),
@@ -354,9 +381,11 @@ impl Manager {
                         "It joins Wi-Fi and checks in with the hub. You can close this: its card appears by \
                              itself.",
                     )),
-                    EnrolStage::Joined { .. } => out.child(text::muted(
-                        "It has checked in with the hub, and shows your pages from its next check-in.",
-                    )),
+                    EnrolStage::Joined { .. } => out
+                        .child(text::muted(
+                            "It has checked in with the hub, and shows your pages from its next check-in.",
+                        ))
+                        .children(this.old_card(window, cx)),
                 }
             })
             .buttons(move |this, window, cx| {
@@ -424,22 +453,37 @@ impl Manager {
     fn joined_meanwhile(&self) -> Option<AnyElement> {
         let joined = self.model.joined_meanwhile();
         let port = self.model.pending_keys()?.port.clone();
-        let (lead, rest) = match joined.as_slice() {
-            [] => return None,
-            [one] => (
-                format!("A new display, {one}, has joined the hub since."),
-                format!("If it is the one on {port}, it is set up, and you can close this."),
-            ),
-            _ => (
-                format!(
-                    "New displays have joined the hub since: {}.",
-                    guidance::all_of(&joined)
-                ),
-                format!("If one of them is the display on {port}, it is set up, and you can close this."),
-            ),
-        };
-        let notice = Notice::new(crate::kit::Tone::Good, lead, rest);
+        if joined.is_empty() {
+            return None;
+        }
+        let (lead, if_so) = guidance::joined_since(&joined, &port);
+        let rest = format!("{if_so}, and you can close this.");
+        let notice = Notice::new(crate::kit::Tone::Good, format!("{lead}."), rest);
         Some(notice.draw("joined-meanwhile").into_any_element())
+    }
+
+    /// After a reinstall: the card that is left from before it, and a way to remove that.
+    fn old_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let (_, name) = self.model.old_card()?;
+        let remove = Button::danger("remove-old", format!("Remove the old {name}"))
+            .small()
+            .enabled(self.model.busy.is_none())
+            .on_click(|this: &mut Self, _, _| this.model.ask_remove_old())
+            .draw(self, window, cx);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    text::muted(format!(
+                        "It came back as a new display, so the {name} from before still has a card of its own."
+                    ))
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .child(remove),
+        )
     }
 
     /// Does what Escape does.
@@ -522,9 +566,7 @@ impl Manager {
         on: impl Fn(&mut Self, &str, &mut Context<Self>) + Copy + 'static,
     ) -> Div {
         let idle = self.model.busy.is_none();
-        let again = Button::quiet(format!("{id}-rescan"), "Look again")
-            .small()
-            .flush_end()
+        let again = Button::link(format!("{id}-rescan"), "Look again")
             .enabled(idle)
             .on_click(|this: &mut Self, _, cx| {
                 let op = this.model.list_ports();
@@ -579,9 +621,9 @@ impl Manager {
             (
                 format!("{} will trust keys from {}.", p.name, keys.join("; ")),
                 format!(
-                    "They come from the firmware just installed on {0}, and are sent only to {0} over USB, never in \
-                     a saved file. Set up from a saved file, the display keeps the keys it already trusts, if any. \
-                     With none, it accepts no updates until it gets keys over USB.",
+                    "They come from the firmware just installed on {0}, and go only to {0} over USB. If you set it up \
+                     from a saved file instead, it keeps the keys it already trusts, and with none it accepts no \
+                     updates until it gets keys over USB.",
                     p.port
                 ),
                 "Leave them out",
@@ -645,7 +687,13 @@ impl Manager {
             InstallStage::Running { port } => format!("Installing on {port}"),
             InstallStage::Done { name, .. } => format!("{name} is installed"),
         };
+        let step = match &stage {
+            InstallStage::Choose => 0,
+            InstallStage::Ready => 1,
+            InstallStage::Running { .. } | InstallStage::Done { .. } => 2,
+        };
         let dialog = Dialog::new("install", title)
+            .at(step)
             .width(Width::Wide)
             .start_on("cancel");
         if let InstallStage::Running { .. } = stage {
@@ -673,13 +721,20 @@ impl Manager {
         dialog
             .on_close(|this: &mut Self, _, _| this.model.escape())
             .body(move |this, window, cx| {
-                let out = column().children(this.problem_here());
+                let out = column();
                 match stage {
                     InstallStage::Ready => this.install_ready(out, window, cx),
-                    InstallStage::Done { port, .. } => out.child(text::muted(format!(
-                        "The display on {port} has its new firmware, its setup details and its maker's keys. It \
-                         joins Wi-Fi and checks in with the hub, and then its card appears under Displays."
-                    ))),
+                    InstallStage::Done { port, .. } => {
+                        let next = if matches!(this.model.enrol.stage, EnrolStage::Joined { .. }) {
+                            "It has joined the hub, and its card is under Displays."
+                        } else {
+                            "It joins Wi-Fi and checks in with the hub, and then its card appears under Displays."
+                        };
+                        out.child(text::muted(format!(
+                            "The display on {port} has its new firmware, its setup details and its maker's keys. {next}"
+                        )))
+                        .children(this.old_card(window, cx))
+                    }
                     _ => this.install_choose(out, window, cx),
                 }
             })
@@ -710,8 +765,9 @@ impl Manager {
         let display = self.model.fw.install.display.clone();
         let words = match &display {
             Some(id) => format!(
-                "This puts firmware on {} again from the start. Afterwards it trusts its maker's keys, so it can \
-                 update over Wi-Fi.",
+                "This puts firmware on {0} again from the start. Afterwards it trusts its maker's keys, so it can \
+                 update over Wi-Fi. {0} comes back as a new card with every page ticked, and you can then remove the \
+                 old card.",
                 self.model.display_name(id)
             ),
             None => "For a new display, or one that trusts no firmware keys. Afterwards the display trusts its \
@@ -757,7 +813,7 @@ impl Manager {
         }
         .enabled(idle)
         .on_click(|this: &mut Self, _, cx| {
-            this.prompt_open(cx, |m, path| m.load_package(PackageSource::File(path)));
+            this.prompt_open(cx, Picked::Package);
         })
         .draw(self, window, cx);
         out = out.child(div().flex().child(file));
@@ -856,7 +912,12 @@ impl Manager {
             .hint(format!("{PORT_HINT} Enter goes on."))
             .mono()
             .draw(self, window, cx);
-        out.child(text::small(fits))
+        let warning = self.model.wrong_hardware().map(|words| {
+            let (lead, rest) = guidance::first_sentence(&words);
+            Notice::warning(lead.to_string(), rest.to_string()).draw("wrong-hardware")
+        });
+        out.children(warning)
+            .child(text::small(fits))
             .children(man.summary.clone().map(maker_note))
             .child(who_signed(&signer))
             .children(maker)
@@ -874,6 +935,11 @@ impl Manager {
     }
 }
 
+/// Whether its answer asks nothing of the hub, so that it needn't wait for a save under way.
+fn local(confirm: &Confirm) -> bool {
+    matches!(confirm, Confirm::DiscardEdit { .. } | Confirm::CloseWindow { .. })
+}
+
 /// A question before something is done: Cancel, and the button that does it.
 fn question(confirm: Confirm) -> Dialog<Manager> {
     let (title, detail, action) = confirm.question();
@@ -884,8 +950,20 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         _ => "confirm",
     };
     let update = matches!(confirm, Confirm::Update { .. } | Confirm::UpdateAgain { .. });
-    // The one answer that asks nothing of the hub, so it needn't wait for a save under way.
-    let local = matches!(confirm, Confirm::DiscardEdit { .. });
+    let local = local(&confirm);
+    // What the button that changes nothing says, where Cancel could mean either answer.
+    let stay = match &confirm {
+        Confirm::StopSetup { .. } => "Keep setting up",
+        Confirm::CloseWindow {
+            why: Closing::Installing { .. },
+        } => "Keep installing",
+        Confirm::CloseWindow { .. } => "Keep the app open",
+        _ => "Cancel",
+    };
+    let wrong_hardware = match &confirm {
+        Confirm::Install { wrong_hardware, .. } => wrong_hardware.clone(),
+        _ => None,
+    };
     // An update's question, in order: when it starts, who signed firmware that isn't official, the
     // warning, and what happens if it goes wrong.
     let (fallback, signed) = match &confirm {
@@ -912,6 +990,10 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                 }
             }
             column()
+                .children(wrong_hardware.map(|words| {
+                    let (lead, rest) = guidance::first_sentence(&words);
+                    Notice::warning(lead.to_string(), rest.to_string()).draw("wrong-hardware")
+                }))
                 .child(text::muted(detail))
                 .children(signed.map(|words| {
                     let (lead, rest) = guidance::first_sentence(&words);
@@ -934,13 +1016,17 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                 Button::danger_final("confirm-yes", action)
             };
             vec![
-                Button::secondary("cancel", "Cancel")
+                Button::secondary("cancel", stay)
                     .on_click(|this: &mut Manager, _, _| this.model.confirm_no())
                     .draw(this, window, cx)
                     .into_any_element(),
                 yes.enabled(local || this.model.busy.is_none())
-                    .on_click(|this: &mut Manager, _, cx| {
+                    .on_click(|this: &mut Manager, window, cx| {
                         let op = this.model.confirm_yes();
+                        if this.model.closing {
+                            window.remove_window();
+                            return;
+                        }
                         this.run(op, cx);
                     })
                     .draw(this, window, cx)

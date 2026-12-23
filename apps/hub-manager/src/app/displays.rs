@@ -198,17 +198,17 @@ impl Manager {
                     .children(go),
             );
         }
-        let close = Button::quiet(
+        let close = Button::link(
             "guide-close",
             if all_done { "Finish" } else { "Hide this checklist" },
         )
-        .small()
         .on_click(|this: &mut Self, _, cx| {
             let op = this.model.dismiss_guide();
             this.run(op, cx);
         })
-        .draw(self, window, cx)
-        .into_any_element();
+        .draw(self, window, cx);
+        // The head leaves less room at its right than the rest of the card, for a "…" menu.
+        let close = div().mr(px(6.0)).child(close).into_any_element();
         Some(
             card()
                 .child(card_head(
@@ -555,6 +555,13 @@ impl Manager {
         let out = out.when(!waiting, |out| {
             out.child(warning.draw(format!("updating-{}", d.id)))
         });
+        if self.model.online == Some(false) {
+            // Nor can it be cancelled without the hub.
+            return out.child(
+                text::small("How it is going isn't known until the hub answers.")
+                    .when(!waiting, |d| d.pt(px(10.0))),
+            );
+        }
         if !fw.can_cancel() {
             return out;
         }

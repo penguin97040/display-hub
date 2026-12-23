@@ -15,15 +15,11 @@ use crate::kit::{
     card, card_body, field_key, heading, list_row, pill, section_head, text, Button, Dialog, TextField, Tone,
     Width,
 };
-use crate::model::{KeyRow, Model, Op, PackageRow};
+use crate::model::{KeyRow, PackageRow, Picked};
 
 impl Manager {
     /// Opens the system's file picker, then hands the chosen file to the model.
-    pub(super) fn prompt_open(
-        &mut self,
-        cx: &mut Context<Self>,
-        then: fn(&mut Model, PathBuf) -> Option<Op>,
-    ) {
+    pub(super) fn prompt_open(&mut self, cx: &mut Context<Self>, what: fn(PathBuf) -> Picked) {
         if self.ctx.is_none() {
             return;
         }
@@ -37,7 +33,7 @@ impl Manager {
             if let Ok(Ok(Some(paths))) = answer.await {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = this.update(cx, |this, cx| {
-                        let op = then(&mut this.model, path);
+                        let op = this.model.pick(what(path));
                         this.run(op, cx);
                     });
                 }
@@ -92,7 +88,7 @@ impl Manager {
         let mut list = div().flex().flex_col().pt(px(4.0));
         if rows.is_empty() {
             list = list.child(
-                text::muted(
+                text::small(
                     "No firmware on the hub yet. Add a .dhfw file from your display's maker, or they can add it \
                      themselves as a publisher.",
                 )
@@ -117,7 +113,7 @@ impl Manager {
         let add = Button::secondary("fw-add", "Add a firmware file")
             .icon(Icon::Plus)
             .enabled(idle)
-            .on_click(|this: &mut Self, _, cx| this.prompt_open(cx, Model::upload_firmware))
+            .on_click(|this: &mut Self, _, cx| this.prompt_open(cx, Picked::Upload))
             .draw(self, window, cx);
         // The official firmware that came with the app, until the hub has it.
         let official = self
@@ -170,7 +166,7 @@ impl Manager {
         let mut list = div().flex().flex_col().pt(px(4.0));
         if rows.is_empty() {
             list =
-                list.child(text::muted("No keys yet. They appear with firmware and displays.").py(px(8.0)));
+                list.child(text::small("No keys yet. They appear with firmware and displays.").py(px(8.0)));
         }
         for (i, k) in rows.into_iter().enumerate() {
             list = list.child(self.key_row(i == 0, k, window, cx));
@@ -189,7 +185,7 @@ impl Manager {
         let id = k.signer.key_id.clone();
         let naming = self.model.fw.label_edit.as_ref().is_some_and(|e| e.key_id == id);
         // A name is only given with the fingerprint in sight.
-        let open = naming || self.key_details.as_deref() == Some(id.as_str());
+        let open = naming || self.model.key_details.as_deref() == Some(id.as_str());
         let official = k.signer.kind == SignerKind::Official;
         let title = div()
             .flex()
@@ -222,12 +218,11 @@ impl Manager {
         if !official && !naming {
             let key = id.clone();
             buttons.push(
-                Button::quiet(
+                Button::link(
                     format!("label-{id}"),
                     if k.labelled { "Rename" } else { "Name it" },
                 )
                 .spoken(format!("Name the key {}", k.signer.fingerprint))
-                .small()
                 .enabled(self.model.busy.is_none())
                 .on_click(move |this: &mut Self, _, _| {
                     this.model.begin_label(&key);
@@ -238,15 +233,20 @@ impl Manager {
             );
         }
         if !naming {
-            let details = Self::details_button(&id, open).flush_end();
-            buttons.push(details.draw(self, window, cx).into_any_element());
+            let details = Self::details_button(&id, open).draw(self, window, cx);
+            // Further from "Rename" than buttons with an outline are.
+            buttons.push(details.ml(px(6.0)).into_any_element());
         }
         let row = list_row(first, title, lines, buttons);
         if !naming {
             return row;
         }
         let field = TextField::new(FieldId::SignerLabel, "Your name for this key")
-            .hint("Such as the maker's name. Leave it empty to remove the name.")
+            .hint(if k.labelled {
+                "Such as the maker's name. Leave it empty to remove the name."
+            } else {
+                "Such as the maker's name."
+            })
             .error(self.wrong_with(FieldId::SignerLabel))
             .draw(self, window, cx);
         let cancel = Button::secondary("label-cancel", "Cancel")
@@ -283,9 +283,8 @@ impl Manager {
         } else {
             "Show key details"
         };
-        Button::quiet(format!("key-details-{id}"), label)
-            .small()
-            .on_click(move |this: &mut Self, _, _| this.key_details = (!open).then(|| key.clone()))
+        Button::link(format!("key-details-{id}"), label)
+            .on_click(move |this: &mut Self, _, _| this.model.key_details = (!open).then(|| key.clone()))
     }
 
     fn publishers_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -355,7 +354,7 @@ impl Manager {
             .start_on(start)
             .on_close(|this: &mut Self, _, _| this.model.escape())
             .body(move |this, window, cx| {
-                let out = column().children(this.problem_here());
+                let out = column();
                 let Some(s) = string else {
                     let name = TextField::new(FieldId::PublisherLabel, "Publisher's name")
                         .hint("Such as the maker, or the computer they build firmware on.")
@@ -376,7 +375,10 @@ impl Manager {
                 .child(heading("On the maker's computer", None).mb_0())
                 .child(text::muted("Run this and paste the string:"))
                 .child(this.command("publisher-login", "hub-firmware login", window, cx))
-                .child(text::muted_code("Then `hub-firmware add` sends a package here."))
+                .child(text::muted(
+                    "Then send a package here with this, putting its file's name in place of <file>:",
+                ))
+                .child(this.command("publisher-add-command", "hub-firmware add <file>", window, cx))
             })
             .buttons(move |this, window, cx| {
                 if made {

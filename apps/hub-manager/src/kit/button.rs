@@ -37,7 +37,6 @@ pub struct Button<V: View> {
     icon: Option<Icon>,
     small: bool,
     flush: bool,
-    flush_end: bool,
     enabled: bool,
     on_click: Option<Action<V>>,
 }
@@ -52,7 +51,6 @@ impl<V: View> Button<V> {
             icon: None,
             small: false,
             flush: false,
-            flush_end: false,
             enabled: true,
             on_click: None,
         }
@@ -114,12 +112,6 @@ impl<V: View> Button<V> {
         self
     }
 
-    /// The same at the right-hand edge.
-    pub fn flush_end(mut self) -> Self {
-        self.flush_end = true;
-        self
-    }
-
     /// What a screen reader says instead of the label, where a list has the same button on each row.
     pub fn spoken(mut self, words: impl Into<SharedString>) -> Self {
         self.spoken = Some(words.into());
@@ -164,7 +156,6 @@ impl<V: View> Button<V> {
             .h(px(height))
             .map(|d| if words { d.px(px(pad)) } else { d.w(px(height)) })
             .when(self.flush, |d| d.ml(px(-QUIET_PAD - 1.0)))
-            .when(self.flush_end, |d| d.mr(px(-QUIET_PAD - 1.0)))
             .border_1()
             .border_color(border)
             .bg(bg)

@@ -48,8 +48,8 @@ use gpui::{
 
 pub use button::Button;
 pub use card::{
-    band, card, card_body, card_head, fact, fact_long, fact_mono, fact_under, foot, heading, list_row,
-    section_head, AddTile, Tile,
+    band, card, card_body, card_head, fact, fact_long, fact_mono, fact_under, fact_wide, fact_wide_mono,
+    foot, heading, list_row, section_head, AddTile, Tile,
 };
 pub use choice::{Segmented, Tick};
 pub use command::{command_box, copy_box};
@@ -60,7 +60,7 @@ pub use menu::open as open_menu;
 pub use menu::Menu;
 pub use nav::{screen_head, Tab, TopBar};
 pub use scroll::scroll_area;
-pub use status::{dot, pill, step_strip, Notice, Tone};
+pub use status::{dot, live_pill, pill, step_strip, Notice, Tone};
 #[cfg(feature = "dev-gallery")]
 pub use status::{progress, step_rail};
 
@@ -87,6 +87,12 @@ pub trait View: Render + Sized {
     /// Text was copied or cut from a field.
     fn copied_from_field(&mut self) {}
 
+    /// Whether the clipboard is this window's to read and change. The gallery's windows leave the person's
+    /// alone, which is what a view does until it says otherwise.
+    fn may_use_clipboard(&self) -> bool {
+        false
+    }
+
     /// Enter in a field.
     fn submit(&mut self, _id: Self::Field, _window: &mut Window, _cx: &mut Context<Self>) {}
 
@@ -97,6 +103,22 @@ pub trait View: Render + Sized {
     /// Any other key. Not called while a dialog or a menu is open, nor for the Enter or Space that
     /// uses the control with focus.
     fn key_down(&mut self, _e: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Self>) {}
+}
+
+/// The one way to the clipboard, for the fields and the view alike: nothing happens unless
+/// [`View::may_use_clipboard`] allows it.
+pub mod clipboard {
+    use gpui::{App, ClipboardItem};
+
+    pub fn read(allowed: bool, cx: &App) -> Option<String> {
+        allowed.then(|| cx.read_from_clipboard()?.text()).flatten()
+    }
+
+    pub fn write(allowed: bool, text: String, cx: &App) {
+        if allowed {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
 }
 
 /// Where the control that Tab moved to is, in the window.

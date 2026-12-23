@@ -14,7 +14,7 @@ use hub_protocol::limits::MAX_TITLE_LEN;
 use hub_protocol::{DataQuality, Timestamp};
 use hub_templates::Template;
 
-use super::{Busy, Confirm, LastSave, Model, Op, Refresh, Section};
+use super::{Busy, Confirm, LastSave, Model, Op, Refresh, Section, Unsaved};
 use crate::field::{refill, Field, FieldId};
 use crate::forms::{ContentEdit, FormError, SentReset, TemplateForm};
 use crate::guidance::{Guidance, Next, Tone};
@@ -117,9 +117,21 @@ pub struct Saving {
     page: PageView,
     /// The reset times that went, so that "2 h" goes on meaning the moment it was saved as.
     resets: Vec<SentReset>,
+    /// It failed without the hub refusing it, or after a first request that the hub may have taken.
+    unsure: bool,
+    /// The hub has turned out to have the source, but not the sample figures for it.
+    half: bool,
 }
 
 impl Saving {
+    /// Whether it takes two requests: the page, and then its content or the sample figures.
+    fn in_two(&self) -> bool {
+        if self.units.source && self.page.source == Source::Demo {
+            return true;
+        }
+        self.units.content && (self.units.title || self.units.source || self.units.answers)
+    }
+
     /// Whether the hub has only the first half of this. A change to sample data is two requests, the
     /// source and then the figures, and a page left without its figures gets them by saving again.
     fn half_done(&self, hub: &PageView) -> bool {
@@ -386,7 +398,25 @@ impl EditPage {
     pub fn in_doubt(&self) -> bool {
         self.failed
             .iter()
-            .any(|s| page_differs(&s.page, &self.base).any())
+            .any(|s| s.unsure && page_differs(&s.page, &self.base).any())
+    }
+
+    /// What is known of the changes that a save failed to send, if there are any.
+    fn why_not_saved(&self) -> Option<Unsaved> {
+        self.not_saved().then(|| {
+            if self.failed.iter().any(|s| s.unsure) {
+                Unsaved::Unsure
+            } else if self.failed.iter().any(|s| s.half) {
+                Unsaved::NoSample
+            } else {
+                Unsaved::NotSent
+            }
+        })
+    }
+
+    /// Whether the hub has this page as sample data without the sample figures, which saving again sends.
+    pub fn lacks_sample(&self) -> bool {
+        self.why_not_saved() == Some(Unsaved::NoSample)
     }
 
     /// Where the content will come from once saved: the template's answers decide, when it has a form.
@@ -451,6 +481,8 @@ impl EditPage {
                         ..Units::default()
                     },
                     page: hub.clone(),
+                    unsure: false,
+                    half: true,
                     ..s.clone()
                 });
             }
@@ -535,8 +567,10 @@ impl EditPage {
         let hold = kept.content
             && self.effective_source() == Source::Manual
             && fresh.effective_source() != Source::Manual;
-        // Only when there is something new: reset times read differently as time passes.
-        let renew = page_differs(&self.base, hub).content || (self.touched().content && !kept.content);
+        // An untouched reset time reads differently as time passes, here as in what the hub has.
+        if let Some(content) = &mut self.content {
+            content.renew_resets(hub_now);
+        }
         self.base = fresh.base;
         self.clock = fresh.clock;
         self.failed.clear();
@@ -555,20 +589,21 @@ impl EditPage {
                 (old, new) => *old = new,
             }
         }
-        if renew {
-            self.shown.texts = fresh.shown.texts;
-            if !kept.content || self.state().texts == self.shown.texts {
-                match (&mut self.content, fresh.content) {
-                    (Some(old), Some(new)) => old.take(new),
-                    (old, new) => *old = new,
-                }
+        self.shown.texts = fresh.shown.texts;
+        if !kept.content || self.state().texts == self.shown.texts {
+            match (&mut self.content, fresh.content) {
+                (Some(old), Some(new)) => old.take(new),
+                (old, new) => *old = new,
             }
         }
     }
 
     /// The hub may or may not have what was sent, until it says.
-    fn save_failed(&mut self, tried: &Saving) {
-        self.failed.push(tried.clone());
+    fn save_failed(&mut self, tried: &Saving, unsure: bool) {
+        self.failed.push(Saving {
+            unsure,
+            ..tried.clone()
+        });
         self.not_saved = true;
         self.let_go = false;
     }
@@ -793,12 +828,24 @@ impl Model {
             .find(|e| e.id == id)
     }
 
-    /// Whether a page holds changes that a save failed to send, or that aren't in view and aren't
-    /// being saved.
-    pub(super) fn has_unsaved(&self, id: &str) -> bool {
-        let aside = || self.unsaved.iter().find(|e| e.id == id);
-        self.edit.iter().any(|e| e.id == id && e.not_saved())
-            || aside().is_some_and(|e| e.not_saved() || (e.holds_changes() && self.being_saved(id).is_none()))
+    /// The changes a page holds that a save failed to send, or that aren't in view and aren't being saved.
+    pub(super) fn why_unsaved(&self, id: &str) -> Option<Unsaved> {
+        let aside = || {
+            let e = self.unsaved.iter().find(|e| e.id == id)?;
+            let kept = e.holds_changes() && self.being_saved(id).is_none();
+            e.why_not_saved().or(kept.then_some(Unsaved::NotSent))
+        };
+        let open = self.edit.iter().find(|e| e.id == id);
+        open.and_then(EditPage::why_not_saved).or_else(aside)
+    }
+
+    /// The pages with changes that aren't on the hub yet, by title, in the editor or kept aside.
+    pub(super) fn changed_pages(&self) -> Vec<String> {
+        let editors = self.edit.iter().chain(&self.unsaved);
+        editors
+            .filter(|e| e.holds_changes() || self.being_saved(&e.id).is_some())
+            .map(|e| e.base.title.clone())
+            .collect()
     }
 
     pub(super) fn drop_edit_notice(&mut self, id: &str) {
@@ -961,6 +1008,8 @@ impl Model {
             units: plan.units(),
             page,
             resets,
+            unsure: false,
+            half: false,
         };
         let id = saving.id.clone();
         let done = format!("Saved {}. {}", saving.page.title, self.next_poll_text());
@@ -1001,9 +1050,11 @@ impl Model {
 
     /// A save failed. What it was to send stays in the editor. If another page was opened meanwhile, it
     /// is kept aside for when its own is selected again: someone may be typing in the open one.
-    pub(super) fn edit_failed(&mut self, tried: &Saving, why: &Guidance) {
+    /// `answered` is whether the hub refused it, rather than didn't say.
+    pub(super) fn edit_failed(&mut self, tried: &Saving, why: &Guidance, answered: bool) {
+        let unsure = !answered || tried.in_two();
         if let Some(e) = self.editor(&tried.id) {
-            e.save_failed(tried);
+            e.save_failed(tried, unsure);
         }
         self.reword_leaving();
         let aside = self.unsaved.iter().any(|e| e.id == tried.id);
@@ -1017,7 +1068,11 @@ impl Model {
             &tried.id,
             Guidance {
                 tone: why.tone,
-                title: format!("{} wasn't saved", tried.title),
+                title: if unsure {
+                    format!("{} may not have been saved", tried.title)
+                } else {
+                    format!("{} wasn't saved", tried.title)
+                },
                 detail: format!("{} {kept}", reason.trim_end()),
                 next: match why.next {
                     Next::PairAgain => Next::None,
@@ -1388,8 +1443,8 @@ mod tests {
         m.keep_selected(now);
         // The page that is open stays open: someone may be about to type in it.
         assert_eq!(m.edit.as_ref().unwrap().id, "other");
-        assert!(m.page_rows(now)[0].unsaved);
-        assert_eq!(m.edit_notices[0].words.title, "Bins wasn't saved");
+        assert!(m.page_rows(now)[0].unsaved.is_some());
+        assert_eq!(m.edit_notices[0].words.title, "Bins may not have been saved");
         assert!(m.edit_notices[0].words.detail.contains("select the page"));
         m.select_page("bins", now);
         assert_eq!(words(&m), "Two");
@@ -1403,7 +1458,7 @@ mod tests {
         hub_has(&mut m, two(), now);
         assert_eq!(m.edit.as_ref().unwrap().title.text, "Another");
         assert!(m.edit_notices[0].words.detail.contains("select the page"));
-        assert!(m.page_rows(now)[0].unsaved);
+        assert!(m.page_rows(now)[0].unsaved.is_some());
         m.discard_edit(now);
         m.select_page("bins", now);
         assert_eq!(words(&m), "Two");
@@ -1418,7 +1473,7 @@ mod tests {
             now,
         );
         assert_eq!(m.edit.as_ref().unwrap().id, "other");
-        assert!(!m.page_rows(now)[0].unsaved && m.edit_notices.is_empty());
+        assert!(m.page_rows(now)[0].unsaved.is_none() && m.edit_notices.is_empty());
     }
 
     #[test]
@@ -1476,7 +1531,7 @@ mod tests {
         m.finish(Err(Failure::Client(ClientError::Timeout)), now);
         m.pick_template(0);
         m.close_new_page();
-        assert_eq!(m.edit_notices[0].words.title, "Bins wasn't saved");
+        assert_eq!(m.edit_notices[0].words.title, "Bins may not have been saved");
         // Back in the editor, that says so itself once the hub is there again.
         m.refresh().unwrap();
         hub_has(&mut m, two(), now);
@@ -2131,6 +2186,7 @@ mod tests {
             for _ in 0..2 {
                 hub_has(&mut m, vec![hub("demo")], now);
                 assert!(open(&m).is_changed() && open(&m).not_saved(), "form: {form}");
+                assert!(open(&m).lacks_sample());
                 assert!(!open(&m).changed_elsewhere() && !open(&m).deletes_typing());
                 let (change, _) = sent_whole(m.save_edit(now));
                 assert_eq!(change.source, Some(Source::Demo), "which sends them again");
@@ -2293,11 +2349,11 @@ mod tests {
             assert!(m.confirm.is_none());
             if !at_once {
                 m.finish(Ok(Outcome::Refreshed(None)), now);
-                assert!(!m.page_rows(now)[0].unsaved);
+                assert!(m.page_rows(now)[0].unsaved.is_none());
             }
             hub_has(&mut m, vec![demo(), page("other", Source::Manual)], now);
             assert!(m.edit_notices[0].words.detail.contains("select the page"));
-            assert!(m.page_rows(now)[0].unsaved);
+            assert!(m.page_rows(now)[0].unsaved.is_some());
             m.select_page("bins", now);
             assert_eq!(words(&m), "Four");
         }
@@ -2315,7 +2371,7 @@ mod tests {
         choose(&mut m, Source::Manual);
         hub_has(&mut m, vec![bins(Source::None)], now);
         assert_eq!(m.edit_notices.len(), 1);
-        assert_eq!(m.edit_notices[0].words.title, "Bins wasn't saved");
+        assert_eq!(m.edit_notices[0].words.title, "Bins may not have been saved");
         assert!(open(&m).is_changed() && !open(&m).changed_elsewhere());
         assert_eq!(words(&m), "Four");
     }
@@ -2489,7 +2545,7 @@ mod tests {
             vec![note("Bins", "Two"), page("other", Source::Manual)],
             now,
         );
-        assert!(m.page_rows(now)[0].unsaved);
+        assert!(m.page_rows(now)[0].unsaved.is_some());
         m.select_page("bins", now);
         assert_eq!(words(&m), "Four");
         assert!(open(&m).not_saved() && open(&m).changed_elsewhere());
@@ -2633,7 +2689,7 @@ mod tests {
             );
             m.keep_selected(now);
             assert_eq!(open(&m).title.text, "Another");
-            assert!(m.has_unsaved("bins"));
+            assert!(m.why_unsaved("bins").is_some());
             assert!(!m.pages().is_empty());
             // Asked of a pairing that has ended, like everything else that was under way.
             assert!(m.tick_changes.is_empty() && m.save_due_ticks().is_none());
@@ -2650,7 +2706,7 @@ mod tests {
                 now,
             );
             m.keep_selected(now);
-            assert!(!m.has_unsaved("bins") && m.edit_notices.is_empty());
+            assert!(m.why_unsaved("bins").is_none() && m.edit_notices.is_empty());
             assert!(m.tick_changes.is_empty() && m.save_due_ticks().is_none());
             assert_eq!(m.pages().is_empty(), !read);
             assert!(m.displays().is_empty());
@@ -2684,5 +2740,160 @@ mod tests {
         );
         assert_eq!(pick("Temp 12"), "Temp");
         assert_eq!(pick("Renamed"), "Temp", "else the first, as before");
+    }
+
+    #[test]
+    fn leaving_the_hub_or_closing_the_window_names_the_changes_it_would_lose() {
+        let (mut m, now) = connected(vec![note("Bins", "One"), page("trip", Source::Manual)]);
+        let forget = |m: &mut Model| {
+            m.forget();
+            m.confirm.take().unwrap().question().1
+        };
+        m.begin_edit("bins", now);
+        assert!(!forget(&mut m).contains("Bins"));
+        m.edit.as_mut().unwrap().title.set("Rubbish");
+        assert!(forget(&mut m).contains("Your changes to Bins"));
+        // Kept aside while another page is open, it is still named.
+        m.save_edit(now).unwrap();
+        m.begin_edit("trip", now);
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        assert!(forget(&mut m).contains("Your changes to Bins"));
+        assert!(!m.may_close());
+        let (_, detail, _) = m.confirm.as_ref().unwrap().question();
+        assert!(detail.contains("Bins"), "{detail}");
+        assert!(m.confirm_yes().is_none() && m.closing);
+    }
+
+    #[test]
+    fn a_reset_box_says_the_time_left_as_that_goes_by() {
+        let hour = |n: u64| std::time::Duration::from_secs(n * 3600);
+        let reset = |m: &mut Model| {
+            let c = m.edit.as_mut().unwrap().content.as_mut().unwrap();
+            c.meter_rows_mut().unwrap()[0].resets_in.clone()
+        };
+        // The hub says how long it has been, as well as what it has.
+        let after = |m: &mut Model, start: Instant, hours: u64| {
+            let now = start + hour(hours);
+            let mut r = m.last.clone().unwrap();
+            r.status.now = m.hub_now(now).unwrap();
+            m.refresh().unwrap();
+            m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+            now
+        };
+        let at = |op| sent(op).1.unwrap()["items"][0]["resets_at"].clone();
+        for other in [false, true] {
+            let (mut m, start) = connected(vec![meter(None, None)]);
+            let five = m.hub_now(start).unwrap().plus_seconds(5 * 3600);
+            let five = json!(five);
+            hub_has(&mut m, vec![meter(five.as_str(), None)], start);
+            m.keep_selected(start);
+            assert_eq!(reset(&mut m).text, "5 h");
+            let note = |m: &mut Model, words: &str| {
+                m.edit.as_mut().unwrap().content.as_mut().unwrap().note.set(words);
+            };
+            if other {
+                note(&mut m, "Topped up");
+            }
+            // Its box follows the clock, and keeps its caret while it says the same.
+            m.edit
+                .as_mut()
+                .unwrap()
+                .content
+                .as_mut()
+                .unwrap()
+                .meter_rows_mut()
+                .unwrap()[0]
+                .resets_in
+                .caret = 0;
+            after(&mut m, start, 0);
+            assert_eq!((reset(&mut m).text.as_str(), reset(&mut m).caret), ("5 h", 0));
+            let now = after(&mut m, start, 2);
+            assert_eq!(reset(&mut m).text, "3 h", "another box typed in: {other}");
+            assert_eq!(open(&m).is_changed(), other);
+            if !other {
+                note(&mut m, "Topped up");
+            }
+            assert_eq!(at(m.save_edit(now)), five, "still the same moment");
+            lost(&mut m, now);
+            // Once that has passed there is nothing left to say, and nothing old is sent.
+            let now = after(&mut m, start, 6);
+            assert_eq!(reset(&mut m).text, "");
+            assert!(open(&m).is_changed());
+            assert!(at(m.save_edit(now)).is_null());
+        }
+        // It passes between one refresh and the next.
+        let (mut m, start) = connected(vec![meter(None, None)]);
+        let five = json!(m.hub_now(start).unwrap().plus_seconds(5 * 3600));
+        hub_has(&mut m, vec![meter(five.as_str(), None)], start);
+        m.keep_selected(start);
+        m.edit
+            .as_mut()
+            .unwrap()
+            .content
+            .as_mut()
+            .unwrap()
+            .note
+            .set("Topped up");
+        assert!(at(m.save_edit(start + hour(6))).is_null());
+    }
+
+    #[test]
+    fn a_reset_time_typed_again_is_from_now() {
+        let (mut m, now) = connected(vec![meter(None, None)]);
+        let clock = m.hub_now(now).unwrap();
+        let old = json!(clock.plus_seconds(5 * 3600 + 20));
+        hub_has(&mut m, vec![meter(old.as_str(), None)], now);
+        m.keep_selected(now);
+        assert!(!open(&m).is_changed());
+        let content = m.edit.as_mut().unwrap().content.as_mut().unwrap();
+        content.meter_rows_mut().unwrap()[0].resets_in.set("5 h");
+        assert!(open(&m).is_changed(), "Save is on");
+        // A refresh doesn't take it for the old one.
+        hub_has(&mut m, vec![meter(old.as_str(), None)], now);
+        assert!(open(&m).is_changed());
+        let new = sent(m.save_edit(now)).1.unwrap()["items"][0]["resets_at"].clone();
+        assert_eq!(new, json!(clock.plus_seconds(5 * 3600)));
+        m.finish(Ok(Outcome::Refreshed(None)), now);
+        assert!(!open(&m).is_changed(), "it is the hub's now");
+    }
+
+    #[test]
+    fn a_failed_save_says_no_more_than_the_app_knows() {
+        let refused = || {
+            Failure::Client(ClientError::Status {
+                status: 400,
+                body: None,
+            })
+        };
+        let title = |m: &Model| m.edit_notices[0].words.title.clone();
+        let why = |m: &Model, now| m.page_rows(now)[0].unsaved;
+        let changed = |both: bool| {
+            let (mut m, now) = connected(vec![note("Bins", "One")]);
+            m.keep_selected(now);
+            type_text(&mut m, "Two");
+            if both {
+                m.edit.as_mut().unwrap().title.set("Rubbish");
+            }
+            m.save_edit(now).unwrap();
+            (m, now)
+        };
+        // The hub said no.
+        let (mut m, now) = changed(false);
+        m.finish(Err(refused()), now);
+        assert_eq!(title(&m), "Bins wasn't saved");
+        assert_eq!(why(&m, now), Some(Unsaved::NotSent));
+        assert!(!open(&m).in_doubt());
+        // No answer: it may have it. The next refresh tells.
+        let (mut m, now) = changed(false);
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        assert_eq!(title(&m), "Bins may not have been saved");
+        assert_eq!(why(&m, now), Some(Unsaved::Unsure));
+        assert!(open(&m).in_doubt());
+        hub_has(&mut m, vec![note("Bins", "One")], now);
+        assert_eq!(why(&m, now), Some(Unsaved::NotSent));
+        // The first of two requests may have been taken before the second was refused.
+        let (mut m, now) = changed(true);
+        m.finish(Err(refused()), now);
+        assert_eq!(title(&m), "Bins may not have been saved");
     }
 }

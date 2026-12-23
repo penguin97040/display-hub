@@ -78,6 +78,8 @@ pub struct Field {
     pub secret: bool,
     /// A secret shown as plain text for now. Reset by [`Field::clear`]. Still never copied out.
     pub revealed: bool,
+    /// How many times the text has changed, to tell the same words typed again from ones left alone.
+    pub edits: u32,
 }
 
 /// Puts `new` in a box, unless it says that already: then the caret stays where it is.
@@ -96,6 +98,7 @@ impl Field {
             max_len,
             secret: false,
             revealed: false,
+            edits: 0,
         }
     }
 
@@ -107,6 +110,7 @@ impl Field {
             max_len,
             secret: true,
             revealed: false,
+            edits: 0,
         }
     }
 
@@ -210,6 +214,7 @@ impl Field {
             }
         }
         self.text.replace_range(a..b, &clean);
+        self.edits += 1;
         self.caret = a + clean.len();
         self.anchor = self.caret;
     }
@@ -319,6 +324,7 @@ impl Field {
                         self.prev(self.caret)
                     };
                     self.text.replace_range(p..self.caret, "");
+                    self.edits += 1;
                     self.caret = p;
                     self.anchor = p;
                 } else if key == "delete" && self.caret < self.text.len() {
@@ -328,6 +334,7 @@ impl Field {
                         self.next(self.caret)
                     };
                     self.text.replace_range(self.caret..n, "");
+                    self.edits += 1;
                 }
                 e.changed = true;
             }

@@ -78,14 +78,17 @@ fn with_code(text: &str) -> StyledText {
         .with_font_family_overrides(code.into_iter().map(|at| (at, FONT_MONO.into())))
 }
 
-/// The text without its backticks, and where what was between each pair of them is.
+/// The text without its backticks, and where what was between each pair of them is. A line never breaks
+/// inside a name: an invisible word joiner follows each hyphen in one.
 fn code_in(text: &str) -> (String, Vec<Range<usize>>) {
     let mut out = String::with_capacity(text.len());
     let mut code = Vec::new();
     for (i, part) in text.split('`').enumerate() {
         let start = out.len();
-        out.push_str(part);
-        if i % 2 == 1 {
+        if i % 2 == 0 {
+            out.push_str(part);
+        } else {
+            out.push_str(&part.replace('-', "-\u{2060}"));
             code.push(start..out.len());
         }
     }
@@ -152,9 +155,12 @@ mod tests {
     #[test]
     fn program_names_are_found_between_backticks() {
         let (words, code) = code_in("Run `hub-send` or `usage-helper` there.");
-        assert_eq!(words, "Run hub-send or usage-helper there.");
+        assert_eq!(
+            words.replace('\u{2060}', ""),
+            "Run hub-send or usage-helper there."
+        );
         let names: Vec<&str> = code.into_iter().map(|at| &words[at]).collect();
-        assert_eq!(names, ["hub-send", "usage-helper"]);
+        assert_eq!(names, ["hub-\u{2060}send", "usage-\u{2060}helper"]);
         assert_eq!(code_in("None here."), ("None here.".into(), vec![]));
     }
 }

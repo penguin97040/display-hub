@@ -14,8 +14,8 @@
 //! - It draws a hollow box for a letter that Geist doesn't have. Here another font fills in.
 //! - It moves the picture by up to 3 px every few minutes. Here it stays in the middle.
 //!
-//! Under about half size the small text can't be read, so a small preview is a simpler drawing of
-//! the same page ([`Detail`]).
+//! Under about a third of the size no words can be read, so such a small one draws blocks for them, and
+//! leaves out the smallest ([`Detail`]).
 
 use gpui::accesskit::Role;
 use gpui::{div, font, prelude::*, px, Div, FontWeight, Hsla, SharedString, Stateful, TextRun, Window};
@@ -86,7 +86,7 @@ mod at {
     pub const ROOMY_BARS: usize = 3;
     pub const ROOMY_LINES: usize = 5;
     /// The most lines of a list in a small preview.
-    pub const TILE_LINES: usize = 6;
+    pub const THUMB_LINES: usize = 6;
     pub const LARGE_TEXT_CHARS: usize = 100;
     /// A bar at this many percent or more is amber.
     pub const HIGH_PERCENT: f64 = 90.0;
@@ -194,6 +194,9 @@ pub enum Screen {
     Page(Showing),
     /// A display that has been given no pages.
     NoPages(Option<Status>),
+    /// A page of this title whose kind this app doesn't know, for no display in particular: what draws it
+    /// is the firmware of the displays that do.
+    OwnDesign(SharedString),
     #[cfg_attr(not(feature = "dev-gallery"), allow(dead_code))]
     Planned(Planned),
 }
@@ -203,19 +206,14 @@ pub enum Screen {
 enum Detail {
     /// Exactly what the display draws.
     Full,
-    /// The title and the figures, in larger words.
-    Tile,
-    /// The same with plain blocks for words, apart from a big number.
+    /// The title and the figures, with plain blocks for words, apart from a big number.
     Thumb,
 }
 
 impl Detail {
     fn at(scale: f32) -> Self {
-        if scale >= 0.5 {
+        if scale >= 0.38 {
             Self::Full
-        } else if scale >= 0.38 {
-            // The words are then 10 px or more.
-            Self::Tile
         } else {
             Self::Thumb
         }
@@ -582,7 +580,7 @@ impl Pen<'_> {
         } else {
             (SMALL, 7.0)
         };
-        let most = if self.full() { usize::MAX } else { at::TILE_LINES };
+        let most = if self.full() { usize::MAX } else { at::THUMB_LINES };
         for (i, item) in l.items.iter().take(most).enumerate() {
             if i > 0 {
                 out.y += between;
@@ -651,6 +649,16 @@ impl Pen<'_> {
                 .extend(dots(place.of + 1, place.page, s.status.as_ref()));
         }
         out
+    }
+
+    fn own_design(&self, title: &str) -> Drawing {
+        let lines = [
+            ("No preview here", colour::TEXT),
+            ("The display draws this page itself.", colour::QUIET),
+        ];
+        self.column(None, title, None, None, None, |width, _| {
+            self.lines(&lines, width)
+        })
     }
 
     fn no_pages(&self, status: Option<&Status>) -> Drawing {
@@ -828,6 +836,7 @@ impl Pen<'_> {
     fn screen(&self, screen: &Screen) -> Drawing {
         match screen {
             Screen::Page(s) => self.page(s),
+            Screen::OwnDesign(title) => self.own_design(title),
             Screen::NoPages(status) => self.no_pages(status.as_ref()),
             Screen::Planned(p) => self.planned(p),
         }
@@ -880,6 +889,7 @@ pub fn preview(id: impl Into<SharedString>, screen: &Screen, scale: f32, window:
     let spoken = match screen {
         Screen::Page(s) => format!("Preview of {}", s.page.title),
         Screen::NoPages(_) => "Preview of a display with no pages".to_string(),
+        Screen::OwnDesign(title) => format!("No preview of {title}"),
         Screen::Planned(Planned::Weather { .. }) => "Preview of Weather".to_string(),
         Screen::Planned(Planned::Updating { .. }) => "The display's screen while it updates".to_string(),
     };
@@ -1104,16 +1114,16 @@ mod tests {
             (1.0, Detail::Full),
             (0.62, Detail::Full),
             (0.5, Detail::Full),
-            (0.4, Detail::Tile),
+            (0.38, Detail::Full),
             (0.16, Detail::Thumb),
         ] {
             assert_eq!(Detail::at(scale), detail, "{scale}");
         }
-        let tile = Pen {
+        let thumb = Pen {
             ruler: &Halves,
-            detail: Detail::Tile,
+            detail: Detail::Thumb,
         };
-        let d = tile.page(&meters(6, true));
+        let d = thumb.page(&meters(6, true));
         assert!(!has(&d.marks, "MANUAL") && !has(&d.marks, "Updated just now"));
         assert!(has(&d.figures, "Item 2") && !has(&d.figures, "Item 3"));
     }
@@ -1368,6 +1378,13 @@ mod tests {
         let d = FULL.page(&s);
         assert_eq!(find(&d.figures, "This display can't show this").1, 0.0);
         assert!(!has(&d.figures, "It may need a firmware update."));
+    }
+
+    #[test]
+    fn a_page_the_app_doesnt_know_isnt_said_to_be_one_a_display_cant_show() {
+        let d = FULL.screen(&Screen::OwnDesign("Weather".into()));
+        assert!(has(&d.marks, "Weather") && has(&d.figures, "No preview here"));
+        assert!(!has(&d.figures, "This display can't show this"));
     }
 
     #[test]

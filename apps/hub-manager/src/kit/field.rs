@@ -7,14 +7,14 @@ use std::rc::Rc;
 
 use gpui::accesskit::Role;
 use gpui::{
-    canvas, div, fill, font, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context, CursorStyle,
-    Div, ElementId, FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ShapedLine,
-    SharedString, Stateful, TextRun, Window,
+    canvas, div, fill, font, point, prelude::*, px, size, App, Bounds, Context, CursorStyle, Div, ElementId,
+    FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ShapedLine, SharedString, Stateful,
+    TextRun, Window,
 };
 
 use super::text::{self, sized};
 use super::tokens::*;
-use super::{Control, View, MAC};
+use super::{clipboard, Control, View, MAC};
 use crate::field::Field;
 
 /// A labelled one-line text field for one of the view's [`Field`]s. A secret one gets a Show and
@@ -26,6 +26,7 @@ pub struct TextField<V: View> {
     placeholder: SharedString,
     error: Option<SharedString>,
     mono: bool,
+    enabled: bool,
 }
 
 /// The control id of a field, such as for [`Dialog::start_on`](super::Dialog::start_on).
@@ -42,7 +43,14 @@ impl<V: View> TextField<V> {
             placeholder: SharedString::default(),
             error: None,
             mono: false,
+            enabled: true,
         }
+    }
+
+    /// Turned off, it can be read but not typed in, such as while what it says is being sent.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
@@ -97,7 +105,8 @@ impl<V: View> TextField<V> {
     fn input(self, f: Field, view: &mut V, window: &Window, cx: &mut Context<V>) -> Stateful<Div> {
         let id = self.id;
         let key = field_key::<V>(id);
-        let handle = view.kit().handle(&key, true, cx);
+        let enabled = self.enabled;
+        let handle = view.kit().handle(&key, enabled, cx);
         #[allow(unused_mut)]
         let mut focused = handle.is_focused(window);
         #[cfg(feature = "dev-gallery")]
@@ -106,15 +115,14 @@ impl<V: View> TextField<V> {
         }
         let bounds = view.kit().field_bounds.clone();
         let reached = view.kit().tabbed_to(&handle, window);
-        let reveal = f
-            .secret
-            .then(|| self.reveal(f.revealed, &handle, view, window, cx));
+        let reveal = (f.secret && enabled).then(|| self.reveal(f.revealed, &handle, view, window, cx));
         let about = self.error.clone().unwrap_or(self.hint.clone());
         let (click, own) = (handle.clone(), handle.clone());
         let face = Face {
             mono: self.mono,
             shown: f.shown().into(),
             placeholder: self.placeholder.clone(),
+            faint: !enabled,
         };
         div()
             .id(ElementId::Name(key))
@@ -122,7 +130,7 @@ impl<V: View> TextField<V> {
             .aria_label(self.label.clone())
             .when(!f.masked(), |d| d.aria_value(SharedString::from(f.text.clone())))
             .when(!about.is_empty(), |d| d.aria_description(about))
-            .track_focus(&handle)
+            .when(enabled, |d| d.track_focus(&handle))
             .relative()
             .flex()
             .items_center()
@@ -133,21 +141,26 @@ impl<V: View> TextField<V> {
             .gap(px(8.0))
             .rounded(px(RADIUS_CONTROL))
             .border_1()
-            .border_color(c(if self.error.is_some() { BAD_TEXT } else { LINE_EDGE }))
+            .border_color(c(match (&self.error, enabled) {
+                (Some(_), _) => BAD_TEXT,
+                (None, true) => LINE_EDGE,
+                (None, false) => LINE_RULE,
+            }))
             .bg(c(SURFACE_WELL))
-            .cursor(CursorStyle::IBeam)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.focus(&click, cx);
-                    press(view, id, e, window);
-                    cx.notify();
-                }),
-            )
+            .when(enabled, |d| {
+                d.cursor(CursorStyle::IBeam).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&click, cx);
+                        press(view, id, e, window);
+                        cx.notify();
+                    }),
+                )
+            })
             .on_key_down(cx.listener(move |view, e: &KeyDownEvent, window, cx| {
                 // Keys pressed on the Show button come through here too, and aren't typing.
-                if own.is_focused(window) {
+                if enabled && own.is_focused(window) {
                     type_key(view, id, e, window, cx);
                 }
             }))
@@ -227,16 +240,17 @@ fn type_key<V: View>(view: &mut V, id: V::Field, e: &KeyDownEvent, window: &mut 
     let word = if MAC { m.alt } else { m.control };
     let mut pasted = None;
     let mut copied_out = false;
+    let allowed = view.may_use_clipboard();
     let edit = {
         let Some(f) = view.field_mut(id) else { return };
         let mut clipboard = |copied: Option<String>| match copied {
             Some(t) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(t));
+                clipboard::write(allowed, t, cx);
                 copied_out = true;
                 None
             }
             None => {
-                let t = cx.read_from_clipboard().and_then(|c| c.text());
+                let t = clipboard::read(allowed, cx);
                 pasted = t.clone();
                 t
             }
@@ -269,6 +283,8 @@ struct Face {
     mono: bool,
     shown: SharedString,
     placeholder: SharedString,
+    /// The field is turned off.
+    faint: bool,
 }
 
 fn shape(
@@ -300,9 +316,14 @@ fn shape(
         .shape_line(text.clone(), px(BODY.size), &runs, None)
 }
 
-/// How far a line is scrolled to keep the caret in a box this wide.
-fn scrolled(caret_x: f32, width: f32) -> f32 {
-    (caret_x - width + 2.0).max(0.0)
+/// How far to scroll a line in a box this wide, from how far it was: only as far as brings the caret into
+/// the box, so the text stays still under a pointer that is placing the caret or selecting.
+fn scrolled(was: f32, caret_x: f32, line: f32, width: f32) -> f32 {
+    // Room for the caret itself, after the last letter.
+    let room = (width - 2.0).max(0.0);
+    let most = (line - room).max(0.0);
+    was.clamp((caret_x - room).max(0.0), caret_x.max(0.0))
+        .min(most.max(caret_x - room))
 }
 
 /// The text offset in a field under a window x position, allowing for the field's scroll. A
@@ -341,13 +362,14 @@ fn line<F: Copy + Eq + std::hash::Hash + 'static>(
             let text = shape(
                 &face.shown,
                 face.mono,
-                c(TEXT_BODY),
+                c(if face.faint { TEXT_FAINT } else { TEXT_BODY }),
                 (focused && a < b).then_some((a, b)),
                 window,
             );
             let caret_x = f32::from(text.x_for_index(caret));
             let scroll = if focused {
-                scrolled(caret_x, f32::from(bounds.size.width))
+                let was = drawn.borrow().get(&id).map_or(0.0, |(_, _, scroll)| *scroll);
+                scrolled(was, caret_x, f32::from(text.width), f32::from(bounds.size.width))
             } else {
                 0.0
             };
@@ -380,4 +402,26 @@ fn line<F: Copy + Eq + std::hash::Hash + 'static>(
     )
     .flex_1()
     .h_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_line_moves_only_when_the_caret_leaves_the_box() {
+        // A line 500 wide in a box 102 wide, so 100 of it shows beside the caret.
+        let at = |was, caret| scrolled(was, caret, 500.0, 102.0);
+        assert_eq!(at(0.0, 500.0), 400.0, "typing at the end keeps the end in view");
+        // A click or a drag anywhere in what shows leaves it there.
+        for caret in [400.0, 430.0, 500.0] {
+            assert_eq!(at(400.0, caret), 400.0, "{caret}");
+        }
+        assert_eq!(at(400.0, 390.0), 390.0, "out at the left");
+        assert_eq!(at(200.0, 310.0), 210.0, "out at the right");
+        assert_eq!(at(400.0, 0.0), 0.0, "to the start");
+        // Text that has been taken away leaves no gap after what is left.
+        assert_eq!(scrolled(400.0, 300.0, 300.0, 102.0), 200.0);
+        assert_eq!(scrolled(400.0, 60.0, 60.0, 102.0), 0.0, "it all fits");
+    }
 }

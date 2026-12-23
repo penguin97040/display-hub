@@ -81,6 +81,9 @@ pub fn foot(words: impl Into<SharedString>, button: impl IntoElement) -> Div {
 
 /// How wide a fact's name is, so that facts under each other line up.
 const FACT_NAME: f32 = 144.0;
+/// The same in a list with longer names, and in one whose names are sentences.
+const FACT_NAME_WIDE: f32 = 192.0;
+const FACT_NAME_LONG: f32 = 248.0;
 
 /// One fact in a list of them: what it is, and its value.
 pub fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
@@ -92,16 +95,18 @@ pub fn fact_mono(name: impl Into<SharedString>, value: impl Into<SharedString>) 
     fact_of(name, text::mono(value))
 }
 
-/// A list of facts whose names are sentences: the name takes the room there is, and what is typed or
-/// copied sits at the right.
+/// [`fact`] and [`fact_mono`] in a list where some names are longer: all of its facts use these.
+pub fn fact_wide(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
+    fact_at(FACT_NAME_WIDE, name, text::body(value))
+}
+
+pub fn fact_wide_mono(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
+    fact_at(FACT_NAME_WIDE, name, text::mono(value))
+}
+
+/// The same in a list of facts whose names are sentences, for something typed or copied.
 pub fn fact_long(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .items_start()
-        .gap(px(16.0))
-        .py(px(4.0))
-        .child(text::muted(name).flex_1().min_w_0())
-        .child(text::mono(value).flex_none())
+    fact_at(FACT_NAME_LONG, name, text::mono(value))
 }
 
 /// A second line under a fact's value.
@@ -110,12 +115,16 @@ pub fn fact_under(line: Div) -> Div {
 }
 
 fn fact_of(name: impl Into<SharedString>, value: Div) -> Div {
+    fact_at(FACT_NAME, name, value)
+}
+
+fn fact_at(width: f32, name: impl Into<SharedString>, value: Div) -> Div {
     div()
         .flex()
         .items_start()
         .gap(px(8.0))
         .py(px(4.0))
-        .child(text::muted(name).flex_none().w(px(FACT_NAME)))
+        .child(text::muted(name).flex_none().w(px(width)))
         .child(value.flex_1().min_w_0())
 }
 

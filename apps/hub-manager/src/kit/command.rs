@@ -31,11 +31,16 @@ pub fn copy_box(id: impl Into<SharedString>, what: &str, command: &str) -> State
     for word in command.split(' ') {
         // The pieces of a word sit flush; only its end gets the gap, as a margin rather than a trailing
         // space, which a line end would drop.
-        let pieces = command_pieces(word);
-        let last = pieces.len() - 1;
-        for (i, piece) in pieces.into_iter().enumerate() {
-            let piece = div().whitespace_nowrap().child(piece);
-            words = words.child(if i == last { piece.mr(space) } else { piece });
+        let parts = command_parts(word);
+        let last = parts.len() - 1;
+        for (i, part) in parts.into_iter().enumerate() {
+            // A part goes to the next line whole if it fits there, and only then breaks inside.
+            let part = div().flex().flex_wrap().max_w_full().children(
+                chunks(part)
+                    .into_iter()
+                    .map(|c| div().whitespace_nowrap().child(c)),
+            );
+            words = words.child(if i == last { part.mr(space) } else { part });
         }
     }
     div()
@@ -55,28 +60,32 @@ pub fn copy_box(id: impl Into<SharedString>, what: &str, command: &str) -> State
 /// The most characters a piece of a command shows without a place to break.
 const PIECE_MAX: usize = 24;
 
-/// `word` split after each "/" when it is long enough to need it, then any piece still longer than
-/// [`PIECE_MAX`] (a checksum, say) cut every [`PIECE_MAX`] characters, so a narrow window can
-/// always wrap it. Every character is kept, in order; only how it is shown changes, never what is
-/// copied.
-pub fn command_pieces(word: &str) -> Vec<String> {
+/// `word` split after each "/" when it is long enough to need it. Every character is kept, in order;
+/// only how it is shown changes, never what is copied.
+fn command_parts(word: &str) -> Vec<&str> {
     if word.chars().count() <= PIECE_MAX {
-        return vec![word.to_string()];
+        return vec![word];
     }
-    word.split_inclusive('/')
-        .flat_map(|part| {
-            let chars: Vec<char> = part.chars().collect();
-            chars
-                .chunks(PIECE_MAX)
-                .map(|c| c.iter().collect::<String>())
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    word.split_inclusive('/').collect()
+}
+
+/// A part cut every [`PIECE_MAX`] characters if it is longer than that (a checksum, say), so a narrow
+/// window can always wrap it.
+fn chunks(part: &str) -> Vec<String> {
+    let chars: Vec<char> = part.chars().collect();
+    match chars.len() {
+        0 => vec![String::new()],
+        _ => chars.chunks(PIECE_MAX).map(|c| c.iter().collect()).collect(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command_pieces(word: &str) -> Vec<String> {
+        command_parts(word).into_iter().flat_map(chunks).collect()
+    }
 
     #[test]
     fn a_long_path_breaks_after_slashes_and_keeps_every_character() {
@@ -117,5 +126,10 @@ mod tests {
         assert_eq!(pieces.concat(), url);
         assert!(pieces.iter().all(|p| p.chars().count() <= PIECE_MAX));
         assert!(pieces.contains(&"owner/".to_string()));
+        // The file's name is one part, which breaks inside only where it doesn't fit on a line.
+        assert_eq!(
+            command_parts(url).last(),
+            Some(&"display-hub-pi-arm64-0.1.0.tar.gz'")
+        );
     }
 }

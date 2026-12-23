@@ -92,6 +92,12 @@ impl<V: View> Dialog<V> {
         self
     }
 
+    /// The step a dialog is on, counted from 0, where it doesn't show their names. Each opens at its top.
+    pub fn at(mut self, step: usize) -> Self {
+        self.step = step;
+        self
+    }
+
     /// This is a question about the dialog that is open, if one is. Focus goes back to the control that
     /// had it there once this closes and that dialog is drawn again.
     pub fn over(mut self) -> Self {
@@ -155,7 +161,7 @@ impl<V: View> Dialog<V> {
         let content = self.body.map(|f| f(view, window, cx));
         let above_buttons = self.above_buttons.and_then(|f| f(view, window, cx));
         let buttons = self.buttons.map_or(Vec::new(), |f| f(view, window, cx));
-        let scroll_id: SharedString = format!("dialog-{}-{}", self.id, self.step).into();
+        let scroll_id = scroll_id(&self.id, self.step);
         let inside = div()
             .flex()
             .flex_col()
@@ -235,6 +241,11 @@ impl<V: View> Dialog<V> {
     }
 }
 
+/// Where a dialog's step keeps how far it is scrolled.
+fn scroll_id(dialog: &SharedString, step: usize) -> SharedString {
+    format!("dialog-{dialog}-{step}").into()
+}
+
 /// A wizard's step names in a row, with the current one lit.
 fn step_names(names: Vec<SharedString>, now: usize) -> Div {
     let mut row = sized(div(), META)
@@ -260,6 +271,7 @@ fn step_names(names: Vec<SharedString>, now: usize) -> Div {
 /// The open dialog, as the kit remembers it between frames.
 pub(super) struct Open<V: View> {
     id: SharedString,
+    step: usize,
     over: bool,
     under: Option<Under>,
     pub(super) panel: FocusHandle,
@@ -297,6 +309,13 @@ fn replacing(
     }
 }
 
+/// Whether a dialog's step shows from its top: it has just opened, or been moved on to. One that comes back
+/// after a question about it stays where it was, with the control that has focus again in view.
+/// `open` is the dialog before it, by its id and step, and the one that was asked over.
+fn from_top(open: Option<(&str, usize, Option<&str>)>, id: &str, step: usize) -> bool {
+    open.is_none_or(|(was, was_on, under)| under != Some(id) && (was != id || was_on != step))
+}
+
 /// What this frame's dialog means for focus, to act on once everything is drawn.
 pub(super) enum Moved {
     No,
@@ -313,11 +332,21 @@ pub(super) fn sync<V: View>(
     cx: &mut Context<V>,
 ) -> Moved {
     let kit = view.kit();
+    if let Some(new) = dialog {
+        let open = kit.dialog.as_ref().map(|open| {
+            let under = open.under.as_ref().map(|u| u.dialog.as_ref());
+            (open.id.as_ref(), open.step, under)
+        });
+        if from_top(open, &new.id, new.step) {
+            kit.scrolls.remove(&scroll_id(&new.id, new.step));
+        }
+    }
     match (dialog, &mut kit.dialog) {
         (None, None) => Moved::No,
         (None, Some(_)) => Moved::Closed(kit.dialog.take().and_then(|d| d.back)),
         (Some(new), Some(open)) if open.id == new.id => {
             open.on_close.clone_from(&new.on_close);
+            open.step = new.step;
             Moved::No
         }
         (Some(new), _) => {
@@ -339,6 +368,7 @@ pub(super) fn sync<V: View>(
             };
             kit.dialog = Some(Open {
                 id: new.id.clone(),
+                step: new.step,
                 over: new.over,
                 under,
                 panel: cx.focus_handle(),
@@ -382,6 +412,23 @@ pub(super) fn settle<V: View>(view: &mut V, moved: Moved, window: &mut Window, c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dialog_opens_at_its_top_and_a_question_over_it_leaves_it_where_it_was() {
+        assert!(from_top(None, "install", 0));
+        assert!(
+            !from_top(Some(("install", 0, None)), "install", 0),
+            "it is open already"
+        );
+        assert!(
+            from_top(Some(("install", 0, None)), "install", 1),
+            "its next step"
+        );
+        assert!(from_top(Some(("install", 1, None)), "enrol", 0), "another dialog");
+        // The question itself, and then what was under it.
+        assert!(from_top(Some(("install", 1, None)), "confirm", 0));
+        assert!(!from_top(Some(("confirm", 0, Some("install"))), "install", 1));
+    }
 
     #[test]
     fn a_question_over_a_dialog_gives_focus_back_to_the_control_that_had_it() {

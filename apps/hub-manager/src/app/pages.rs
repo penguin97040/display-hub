@@ -22,7 +22,7 @@ use crate::kit::{
     self, card, card_head, dot, field_key, heading, narrow, pill, scroll_area, text, window_padding, AddTile,
     Button, Dialog, Menu, Segmented, TextField, Tick, Tile, Tone, Width,
 };
-use crate::model::{self, FeedSteps, PageRow, Section, SetupNote, HUB_PAGE_LIMIT};
+use crate::model::{self, FeedSteps, PageRow, Section, SetupNote, Unsaved, HUB_PAGE_LIMIT};
 use crate::shown::kind_label;
 
 /// The screens in the gallery, against a display's real size.
@@ -69,13 +69,17 @@ impl Manager {
         // The scroll bar is drawn in the space between the gallery and the editor.
         let beside = if editor.is_some() { SPACE_GAP } else { pad };
         let taken = match (&editor, narrow(window)) {
-            (None, _) => 0.0,
-            (Some(_), true) => EDITOR_NARROW + pad,
-            (Some(_), false) => EDITOR + pad,
+            // The first page's place is as wide as that page will be, beside its editor.
+            (None, _) if !rows.is_empty() => 0.0,
+            (_, true) => EDITOR_NARROW + pad,
+            (_, false) => EDITOR + pad,
         };
-        let room = f32::from(window.viewport_size().width) - pad - beside - taken;
+        let beside_editor = if rows.is_empty() { SPACE_GAP } else { beside };
+        let room = f32::from(window.viewport_size().width) - pad - beside_editor - taken;
+        let first = rows.is_empty();
         let gallery = self
             .page_gallery(rows, room, window, cx)
+            .when(first, |d| d.w(px(pad + room + beside)))
             .pl(px(pad))
             .pr(px(beside))
             .pt(px(RING))
@@ -135,7 +139,7 @@ impl Manager {
         let mut sent = self.model.sent_pages(Instant::now());
         if n == 0 {
             // The size and shape a page will have.
-            return div().flex().child(
+            return div().grid().grid_cols(across(room, tile)).gap(px(GAP)).child(
                 AddTile::new(
                     "add-page-tile",
                     "Add your first page",
@@ -143,8 +147,7 @@ impl Manager {
                 )
                 .on_click(|this: &mut Self, _, _| this.model.open_new_page())
                 .draw(self, window, cx)
-                .w(px(TILE))
-                .h(px(size_at(SCALE).1 + TILE_WORDS)),
+                .min_h(px(size_at(scale).1 + TILE_WORDS)),
             );
         }
         let mut grid = div().grid().grid_cols(across(room, tile)).gap(px(GAP));
@@ -183,11 +186,7 @@ impl Manager {
             } else {
                 row.freshness.clone()
             },
-            if row.unsaved {
-                NOT_SAVED.into()
-            } else {
-                String::new()
-            },
+            row.unsaved.map_or("", unsaved_words).into(),
             row.shown.words(),
             row.note.clone().unwrap_or_default(),
             row.on_displays.clone().unwrap_or_default(),
@@ -204,6 +203,14 @@ impl Manager {
         };
         let (width, height) = size_at(scale);
         let screen = match page {
+            // Which displays can draw it, and how, only their firmware knows.
+            Some(page) if classify_kind(&page.kind) == KindClass::Custom => preview(
+                format!("page-screen-{}", row.id),
+                &Screen::OwnDesign(page.title.into()),
+                scale,
+                window,
+            )
+            .into_any_element(),
             Some(page) => preview(
                 format!("page-screen-{}", row.id),
                 &Screen::Page(Showing {
@@ -271,7 +278,7 @@ impl Manager {
                             .gap(px(6.0))
                             .children(status_dot(row).map(dot))
                             .child(
-                                text::small(if row.unsaved { NOT_SAVED } else { &row.tag }.to_string())
+                                text::small(row.unsaved.map_or(row.tag.clone(), |u| unsaved_words(u).into()))
                                     .min_w_0()
                                     .truncate(),
                             ),
@@ -289,7 +296,8 @@ impl Manager {
         let (id, changed, holds) = (e.id.clone(), e.is_changed(), e.holds_changes());
         // After Discard changes, until the hub says.
         let in_doubt = e.in_doubt() && !e.not_saved();
-        let not_saved = e.not_saved();
+        // A custom kind's own name, which is for whoever makes what draws it.
+        let code = (classify_kind(e.kind()) != KindClass::Shape).then(|| e.kind().to_string());
         // Beside Save, so it is in view however far down the fields are scrolled.
         let warning = match (e.changed_elsewhere(), e.deletes_typing()) {
             (true, false) => Some("Changed on another computer since you started. Saving replaces it."),
@@ -306,18 +314,22 @@ impl Manager {
             .flex_wrap()
             .justify_between()
             .gap_x(px(12.0))
-            .child(text::meta(format!(
-                "{}, page {} of {}",
-                row.kind,
-                at + 1,
-                rows.len()
-            )))
+            .child(
+                div()
+                    .child(text::meta(format!(
+                        "{}, page {} of {}",
+                        row.kind,
+                        at + 1,
+                        rows.len()
+                    )))
+                    .children(code.map(|code| text::meta(code).font_family(FONT_MONO))),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .children(status_dot(row).filter(|_| !row.unsaved).map(dot))
+                    .children(status_dot(row).filter(|_| row.unsaved.is_none()).map(dot))
                     .child(text::meta(row.freshness.clone())),
             );
         let form = div()
@@ -379,9 +391,11 @@ impl Manager {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
-                                .when(not_saved && !saving, |d| {
-                                    d.child(remark("edit-not-saved", NOT_SAVED))
-                                })
+                                .children(
+                                    row.unsaved
+                                        .filter(|_| !saving)
+                                        .map(|u| remark("edit-not-saved", unsaved_words(u))),
+                                )
                                 .child(
                                     div()
                                         .flex()
@@ -490,7 +504,13 @@ impl Manager {
         if effective == Source::Manual && has_editor {
             out.extend(self.content_fields(window, cx));
         } else {
-            out.push(text::small(nothing_to_type(effective, &kind, feed.as_deref())).into_any_element());
+            let half = self.model.edit.as_ref().is_some_and(|e| e.lacks_sample());
+            let words = if half {
+                NO_SAMPLE.to_string()
+            } else {
+                nothing_to_type(effective, &kind, feed.as_deref())
+            };
+            out.push(text::small_code(&words).into_any_element());
         }
         out
     }
@@ -632,9 +652,7 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // Its words end where the boxes under it do.
-        Button::quiet(format!("{id}-remove-{i}"), label)
-            .small()
-            .flush_end()
+        Button::link(format!("{id}-remove-{i}"), label)
             .enabled(enabled)
             .on_click(move |this: &mut Self, _, _| {
                 if let Some(c) = this.model.edit.as_mut().and_then(|e| e.content.as_mut()) {
@@ -838,10 +856,11 @@ impl Manager {
             return dialog
                 .width(Width::Wide)
                 .body(move |this: &mut Self, window, cx| {
-                    steps_body()
-                        .children(this.problem_here())
-                        .child(text::muted(about))
-                        .children(this.form_fields(FormSlot::Add, window, cx))
+                    steps_body().child(text::muted(about)).children(this.form_fields(
+                        FormSlot::Add,
+                        window,
+                        cx,
+                    ))
                 })
                 .buttons(|this, window, cx| {
                     this.form_buttons(window, cx, |this, cx| {
@@ -919,9 +938,8 @@ impl Manager {
                     .on_click(|this: &mut Self, _, _| this.model.open_helper_page())
                     .draw(this, window, cx);
                 steps_body()
-                    .children(this.problem_here())
                     .child(text::muted(
-                        "Pick a starting point. You can change the answers later.",
+                        "Pick a starting point. You can change everything later.",
                     ))
                     .child(grid)
                     .child(
@@ -1008,7 +1026,6 @@ impl Manager {
             )
             .draw(self, window, cx);
         steps_body()
-            .children(self.problem_here())
             .child(text::muted(
                 "A page your own helper fills. Choose the kind of page it sends, and the feed it sends to. Every \
                  display draws a meter, a big number, short text and a list.",
@@ -1019,9 +1036,13 @@ impl Manager {
             .child(feed)
     }
 
-    /// What was just done, or what went wrong, at the top of the steps after a page is added.
+    /// What was just done, at the top of the steps after a page is added.
     fn said_here(&self) -> Option<AnyElement> {
-        let n = self.model.notice.as_ref()?;
+        let n = self
+            .model
+            .notice
+            .as_ref()
+            .filter(|n| n.tone == crate::guidance::Tone::Done)?;
         Some(self.said(n).draw("dialog-notice").into_any_element())
     }
 
@@ -1075,9 +1096,9 @@ impl Manager {
                 let send = this.copy_command("feed-send-copy", &steps.send_command, window, cx);
                 steps_body()
                     .children(this.said_here())
-                    .child(text::muted(format!(
-                        "The page shows what a helper sends to the feed {}, as {shape} pages. Set the helper up in one \
-                         of these two places.",
+                    .child(text::muted_code(&format!(
+                        "The page shows what a helper sends to the feed `{}`, as {shape} pages. Set the helper up in \
+                         one of these two places.",
                         steps.feed
                     )))
                     .child(heading("On the hub's Raspberry Pi", None).mb_0().mt(px(4.0)))
@@ -1088,8 +1109,8 @@ impl Manager {
                          needs no invite.",
                     ))
                     .child(heading("On another computer", None).mb_0().mt(px(4.0)))
-                    .child(text::muted(format!(
-                        "1. Connect a helper for {}, under Hub, to get its helper string.",
+                    .child(text::muted_code(&format!(
+                        "1. Connect a helper for `{}`, under Hub, to get its helper string.",
                         steps.feed
                     )))
                     .child(div().flex().child(invite))
@@ -1197,7 +1218,7 @@ fn nothing_to_type(source: Source, kind: &str, feed: Option<&str>) -> String {
     };
     match source {
         Source::Helper => {
-            let from = feed.map_or(String::new(), |f| format!(" from the feed {f}"));
+            let from = feed.map_or(String::new(), |f| format!(" from the feed `{f}`"));
             let drawn = if own {
                 ", and the display's own design draws it"
             } else {
@@ -1243,12 +1264,23 @@ fn editor_room(window: &Window) -> f32 {
     width - 2.0 * (SPACE_CARD + 1.0)
 }
 
-const NOT_SAVED: &str = "Not saved";
+/// Where a page's changes stand, on its tile and beside Save.
+fn unsaved_words(why: Unsaved) -> &'static str {
+    match why {
+        Unsaved::NotSent => "Not saved",
+        Unsaved::Unsure => "May not be saved",
+        Unsaved::NoSample => "Sample data not saved",
+    }
+}
+
+const NO_SAMPLE: &str =
+    "This page is set to sample data, but the sample figures didn't reach the hub. Save again to \
+                         send them.";
 const IN_DOUBT: &str = "The hub may already have the last save. The next refresh will show it if so.";
 
 /// The dot beside a page's state, for one that needs a look and one that is live.
 fn status_dot(row: &PageRow) -> Option<Tone> {
-    if row.unsaved || row.stale {
+    if row.unsaved.is_some() || row.stale {
         Some(Tone::Warn)
     } else {
         row.live.then_some(Tone::Good)
@@ -1296,7 +1328,7 @@ mod tests {
     fn a_page_with_nothing_to_type_says_why() {
         assert_eq!(
             nothing_to_type(Source::Helper, "meter", Some("claude-max")),
-            "A helper fills in this page's bars from the feed claude-max, so there's nothing to type here."
+            "A helper fills in this page's bars from the feed `claude-max`, so there's nothing to type here."
         );
         assert!(nothing_to_type(Source::Helper, "weather/1", Some("weather")).contains("own design"));
         assert!(nothing_to_type(Source::Demo, "meter", None).contains("sample data"));

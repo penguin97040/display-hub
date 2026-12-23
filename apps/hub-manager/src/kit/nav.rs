@@ -9,7 +9,7 @@ use super::icon::Icon;
 use super::status::{dot, Tone};
 use super::text::{self, sized};
 use super::tokens::*;
-use super::{window_padding, Control, View};
+use super::{window_padding, Control, View, MAC};
 
 /// One section in the top bar.
 pub struct Tab {
@@ -130,6 +130,7 @@ fn draw_tab<V: View>(
         .role(Role::Tab)
         .aria_label(tab.label.clone())
         .aria_selected(on)
+        .aria_keyshortcuts(shortcut(index))
         .when_some(tab.state.as_ref().map(|s| s.1.clone()), |d, meaning| {
             d.aria_description(meaning)
         })
@@ -144,6 +145,11 @@ fn draw_tab<V: View>(
         .children(tab.icon.map(|i| i.draw(fg)))
         .child(tab.label)
         .children(tab.state.map(|(tone, _)| dot(tone)))
+}
+
+/// The keys that go to a section, counted from 0, as assistive technology names them.
+fn shortcut(index: usize) -> SharedString {
+    format!("{}+{}", if MAC { "Meta" } else { "Control" }, index + 1).into()
 }
 
 /// A small display with one bar on its screen.

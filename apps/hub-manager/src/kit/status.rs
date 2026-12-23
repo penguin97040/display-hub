@@ -30,8 +30,17 @@ pub fn dot(tone: Tone) -> Div {
         }))
 }
 
+/// A pill for whether something is working now, with a dot of its colour.
+pub fn live_pill(tone: Tone, words: impl Into<SharedString>) -> Div {
+    pill_of(tone, true, words)
+}
+
 /// A status pill, such as "Up to date".
 pub fn pill(tone: Tone, words: impl Into<SharedString>) -> Div {
+    pill_of(tone, false, words)
+}
+
+fn pill_of(tone: Tone, dotted: bool, words: impl Into<SharedString>) -> Div {
     let (fg, bg) = match tone {
         Tone::Good => (GOOD_TEXT, GOOD_TINT),
         Tone::Warn => (WARN_TEXT, WARN_TINT),
@@ -48,6 +57,8 @@ pub fn pill(tone: Tone, words: impl Into<SharedString>) -> Div {
         .rounded(px(SIZE_PILL / 2.0))
         .bg(c(bg))
         .text_color(c(fg))
+        .gap(px(6.0))
+        .when(dotted, |d| d.child(dot(tone)))
         .child(div().min_w_0().truncate().child(words.into()))
 }
 

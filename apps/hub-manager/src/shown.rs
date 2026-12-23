@@ -186,7 +186,8 @@ pub fn kind_label(kind: &str) -> String {
         KIND_BIG_NUMBER => "Big number".into(),
         KIND_TEXT => "Short text".into(),
         KIND_LIST => "List".into(),
-        other => format!("Custom: {other}"),
+        // Its code is for its maker: shown apart from this, where it is shown at all.
+        _ => "Custom layout".into(),
     }
 }
 
@@ -212,7 +213,7 @@ mod tests {
         assert_eq!(kind_label("big_number"), "Big number");
         assert_eq!(kind_label("text"), "Short text");
         assert_eq!(kind_label("list"), "List");
-        assert_eq!(kind_label("nearby-flights/1"), "Custom: nearby-flights/1");
+        assert_eq!(kind_label("nearby-flights/1"), "Custom layout");
     }
 
     #[test]
