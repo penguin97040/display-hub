@@ -4,7 +4,7 @@ This is the place to start if you want to make something for Display Hub, by han
 
 - **a helper**: a small program that collects data (the weather, a sensor, a build result) and sends it to a page;
 - **a template**: a small JSON file that offers a set of pages with a short form, such as "Which garden bed?";
-- **display firmware**: the program inside a display, for a screen Display Hub doesn't support yet, or a custom kind of page drawn your own way.
+- **Display firmware**: the software inside a display, for a screen Display Hub doesn't support yet, or a custom kind of page drawn your own way.
 
 Most people only need a helper. Start with [starters/helper/](starters/helper/), which sends one page and can be copied and changed.
 
@@ -17,29 +17,29 @@ Most people only need a helper. Start with [starters/helper/](starters/helper/),
  hubd, the hub ── keeps the pages ──▶ each display polls it over pinned HTTPS
    ▲                                   and draws the pages it is given
    │
- hub-manager, the desktop app: pairs, adds pages and displays, installs firmware
+ hub-manager, the desktop app: connects, adds pages and displays, installs Display firmware
 ```
 
 - **The hub (`hubd`)** runs on an always-on computer, usually a Raspberry Pi. It keeps up to 50 pages in one shared order, and knows which pages each display shows. It never goes on the internet. Helpers do that part.
 - **A display** asks the hub for its pages every few minutes (every five, unless the hub's settings say otherwise) and draws exactly the pages it is given, at most 10, in order. It never listens for connections itself. If the hub goes quiet, it keeps showing the last pages it had, marked with their age.
 - **A helper** sends a page's content to a **feed**: a name such as `garden-weather`. The hub puts it on every page of that feed whose content comes from a helper and whose kind matches. The door it uses is `hub-send`, a command-line tool and Rust library ([docs/helpers.md](docs/helpers.md)).
-- **The desktop app (`hub-manager`)** is for the owner. It pairs with the hub, makes pages from templates, adds displays over USB, and installs and updates firmware.
+- **The desktop app (`hub-manager`)** is for the owner. It connects to the hub, makes pages from templates, adds displays over USB, and installs and updates Display firmware.
 - **`display-simulator`** behaves exactly as a display must, in a terminal. Use it to test anything without hardware.
 
 [docs/architecture.md](docs/architecture.md) has the full picture.
 
-## Pairing and trust, briefly
+## Connecting and trust, briefly
 
-Nothing talks to the hub until it has been paired, and every pairing works the same way. The hub prints a one-time string (it starts with `dh1.`) or a setup file. It works once, within 10 minutes. It carries the hub's address, a fingerprint of the hub's key, and a secret. The other side checks the hub's key against that fingerprint, then swaps the secret for its own long-lived token (a password the hub issues):
+Nothing talks to the hub until it has connected, and every connection starts the same way. The hub prints a one-time pairing code (it starts with `dh1.`) or a setup file. It works once, within 10 minutes. It carries the hub's address, a fingerprint of the hub's key (a short code that identifies it), and a secret. The other side checks the hub's key against that fingerprint, then swaps the secret for its own long-lived token (a password the hub issues):
 
-| Who | How they pair | What their token can do |
+| Who | How they connect | What their token can do |
 |---|---|---|
 | The desktop app | `hubd pair-admin` | Everything an owner can |
 | A display | A setup file (the "provisioning bundle") the app sends over USB | Fetch its own pages, and report on itself |
 | A helper | `hubd pair-helper --feed <feed>`, then `hub-send login` | Send content to its own feeds, and read their pages' settings. Nothing else. |
-| A firmware maker's computer | `hubd pair-publisher`, then `hub-firmware login` | Upload firmware packages and list them. Nothing installs until the owner presses **Update**. |
+| A Display firmware maker's computer | `hubd pair-publisher`, then `hub-firmware login` | Upload Display firmware files and list them. Nothing installs until the owner chooses **Update over Wi-Fi** on a display's card. |
 
-Pairing strings are always read from standard input, never from the command line, so they stay out of shell history. Tokens go in the computer's credential store, or an owner-only file for a headless Linux service. The hub has one self-signed certificate, and displays and the app trust exactly that certificate, never a public authority and never an address on its own. [docs/security.md](docs/security.md) has the details, and [docs/protocol-v1.md](docs/protocol-v1.md) is the exact contract with displays.
+Pairing codes are always read from standard input, never from the command line, so they stay out of shell history. Tokens go in the computer's credential store, or an owner-only file for a headless Linux service. The hub has one self-signed certificate, and displays and the app trust exactly that certificate, never a public authority and never an address on its own. [docs/security.md](docs/security.md) has the details, and [docs/protocol-v1.md](docs/protocol-v1.md) is the exact contract with displays.
 
 ## Describing pages
 
@@ -62,10 +62,10 @@ All text is plain: no line breaks or invisible characters, and no spaces at the 
 
 ### Custom kinds
 
-For anything the shapes don't cover, name your own kind, with a version: `nearby-flights/1`. It is lower-case letters, digits and hyphens, optionally in dot-separated parts (`org.example.board/2`), then `/` and a number from 1 to 9999. The data is any JSON object, nested at most 8 levels deep. The hub doesn't look inside it. Your helper and your firmware agree what it means.
+For anything the shapes don't cover, name your own kind, with a version: `nearby-flights/1`. It is lower-case letters, digits and hyphens, optionally in dot-separated parts (`org.example.board/2`), then `/` and a number from 1 to 9999. The data is any JSON object, nested at most 8 levels deep. The hub doesn't look inside it. Your helper and your Display firmware agree what it means.
 
-- **The version is part of the kind.** If you change what the data means, change the version: `nearby-flights/2` is a different kind, so old firmware never misreads it.
-- A display whose firmware doesn't know a kind shows a **"can't show this" card** for that page: the title, then "This display can't show this page." and "It may need a firmware update." The other pages still show. This is the normal, safe outcome, not an error.
+- **The version is part of the kind.** If you change what the data means, change the version: `nearby-flights/2` is a different kind, so old Display firmware never misreads it.
+- A display whose Display firmware doesn't know a kind shows a **"can't show this" card** for that page: the title, then "This display can't show this page." and "It may need a firmware update." The other pages still show. This is the normal, safe outcome, not an error.
 
 ### Size limits
 
@@ -98,13 +98,13 @@ echo '{"text": "Bins go out tonight."}' | hub-send page my-helper --kind text --
 
 A helper only fills pages that already exist. The page needs its content to come from a helper, the same kind as the helper sends, and the helper's feed.
 
-- The app makes such pages from its built-in templates, such as **Pi status** for the `pi-status` example: **Pages**, then **Add from template**.
-- For a feed of your own, the app makes the page too: **Pages**, then **A page for your own helper**. Give it a title, the kind your helper sends (one of the four shapes, or a kind of your own such as `nearby-flights/1`) and the feed. The app then shows how to feed it, on the Pi or on another computer, with the commands to copy.
+- The app makes such pages from its built-in templates, such as **Pi status** for the `pi-status` example: **Pages**, then **New page**, then **Pi status**.
+- For a feed of your own, the app makes the page too: **Pages**, then **New page**, then **Make a page for it**. Give it a title, the kind your helper sends (one of the four shapes, or a kind of your own such as `nearby-flights/1`) and the feed. The app then shows how to feed it, on the Pi or on another computer, with the commands to copy.
 
 ### Running it on a computer
 
-1. Make an invite for the helper's feeds. In the app, open **Settings**, tick the feed under **Helper** (or type it), untick the usage limits unless the helper sends those, and press **Create helper string**. Or, on the hub: `hubd pair-helper --feed my-helper` (on a Pi: `sudo -u display-hub hubd pair-helper --feed my-helper`). Repeat `--feed` for more feeds.
-2. On the helper's computer, run `hub-send login` and paste the invite when asked.
+1. Make a helper code for the helper's feeds. In the app, open **Hub**, choose **Connect a helper**, tick the feed (or type it under **Other feeds (optional)**), untick the usage limits unless the helper sends those, and choose **Create helper code**. Or, on the hub: `hubd pair-helper --feed my-helper` (on a Pi: `sudo -u display-hub hubd pair-helper --feed my-helper`). Repeat `--feed` for more feeds.
+2. On the helper's computer, run `hub-send login` and paste the helper code when asked.
 3. Run your program, by hand or on a schedule. `hub-send status` shows the hub, the feeds and recent activity.
 
 The token goes in the system's credential store: Windows Credential Manager, or the Secret Service on Linux. A headless Linux service with no keyring uses the file store instead: `hub-send --store file --config-dir <folder> login`, or `HUB_SEND_STORE=file` and `HUB_SEND_DIR=<folder>` (Linux and other Unix systems only).
@@ -115,7 +115,7 @@ The token goes in the system's credential store: Windows Credential Manager, or 
 sudo display-hub-helper add my-helper --run /full/path/to/my-helper --every 15min
 ```
 
-That pairs it, runs it once, then runs it on a timer (5 minutes unless `--every` says otherwise, between once a minute and once a day). Each helper runs as its own throwaway user, in a sandbox that can't see the hub's keys or data. It may reach the internet and your network.
+That connects it, runs it once, then runs it on a timer (5 minutes unless `--every` says otherwise, between once a minute and once a day). Each helper runs as its own throwaway user, in a sandbox that can't see the hub's keys or data. It may reach the internet and your network.
 
 - The name is lower-case letters, digits and single hyphens, 20 characters at most. It is also the feed, unless you add `--feed <feed>` (repeat for more).
 - The program is copied, so run `sudo display-hub-helper update my-helper --run <program>` after changing it. `list`, `run-now`, `logs` and `remove` look after it.
@@ -137,9 +137,9 @@ A template is a JSON file, at most 16 KiB. It has an `id` with a version (`garde
 
 - **Never ask for API keys, passwords or tokens in a template.** Its answers are visible to every helper of the feed and in the app.
 - Give a changed template a new version, so pages made from the old one can still be told apart.
-- **The app offers only its built-in templates for now.** They are in `crates/templates/templates/`, listed in `crates/templates/src/lib.rs`. To offer yours in Display Hub itself, add it there in a pull request. Before then, try its pages out by making them in the app with **A page for your own helper**, with the kinds and feeds the template would give them.
+- **The app offers only its built-in templates for now.** They are in `crates/templates/templates/`, listed in `crates/templates/src/lib.rs`. To offer yours in Display Hub itself, add it there in a pull request. Before then, try its pages out by making them in the app with **New page**, then **Make a page for it**, with the kinds and feeds the template would give them.
 
-## Building display firmware
+## Building Display firmware
 
 A display follows the display protocol, [docs/protocol-v1.md](docs/protocol-v1.md). In short, it:
 
@@ -148,38 +148,38 @@ A display follows the display protocol, [docs/protocol-v1.md](docs/protocol-v1.m
 3. polls the hub over HTTPS, trusting only the hub's own certificate and checking the name `hub.display-hub.internal`;
 4. draws the pages it is given, in order, with their data quality and age, and a "can't show this" card for any page it can't draw;
 5. keeps the last good set of pages, and explains problems in plain words;
-6. if it takes updates, installs only firmware signed by a key it already holds ([docs/firmware-updates.md](docs/firmware-updates.md)).
+6. if it takes updates, installs only Display firmware signed by a key it already holds ([docs/firmware-updates.md](docs/firmware-updates.md)).
 
-**The brief for firmware writers is [docs/firmware-handoff.md](docs/firmware-handoff.md).** It covers the board, the first install and partition layout, storage, TLS settings, the display's side of signed updates and what to copy from here, and is the document to follow.
+**The brief for Display firmware writers is [docs/firmware-handoff.md](docs/firmware-handoff.md).** It covers the board, the first install and partition layout, storage, TLS settings, the display's side of signed updates and what to copy from here, and is the document to follow.
 
-**Start from the official firmware.** The official firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 is in [firmware/](firmware/README.md): C with ESP-IDF 5.5.6, tested on real boards. It is the starter project for a new display. Its protocol and signed-update core, [firmware/components/dh_core](firmware/components/dh_core/README.md), is plain C with no hardware, and passes every vector below as host tests. Its README says where it differs from the reference display, and why.
+**Start from the official Display firmware.** The official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 is in [firmware/](firmware/README.md): C with ESP-IDF 5.5.6, tested on real boards. It is the starter project for a new display. Its protocol and signed-update core, [firmware/components/dh_core](firmware/components/dh_core/README.md), is plain C with no hardware, and passes every vector below as host tests. Its README says where it differs from the reference display, and why.
 
 What to test against, all in this repository:
 
-- `protocol/v1/`: JSON Schemas for every message, valid and invalid examples, and language-neutral **conformance vectors** (`protocol/v1/vectors/` for pages, `protocol/v1/firmware/` for signed updates). Port the vectors to your firmware's unit tests.
+- `protocol/v1/`: JSON Schemas for every message, valid and invalid examples, and language-neutral **conformance vectors** (`protocol/v1/vectors/` for pages, `protocol/v1/firmware/` for signed updates). Port the vectors to your Display firmware's unit tests.
 - `tools/display-simulator`: the reference display. Run it beside your board and compare.
-- `tools/mbedtls-interop/client.c`: an mbedTLS client configured as an ESP32 firmware's should be, tested against the real hub.
+- `tools/mbedtls-interop/client.c`: an mbedTLS client configured as ESP32 Display firmware should be, tested against the real hub.
 
-## Signing and shipping firmware
+## Signing and shipping Display firmware
 
-Firmware updates are signed by their maker and delivered through the hub. The hub stores and passes packages on, and never signs. The display checks the signature with its own keys before it writes anything. The signing tool is `hub-firmware`:
+Display firmware updates are signed by their maker and delivered through the hub. The hub stores and passes the Display firmware files on, and never signs. The display checks the signature with its own keys before it writes anything. The signing tool is `hub-firmware`:
 
 | Step | Command |
 |---|---|
 | Make a key, protected by a passphrase of at least 12 characters | `hub-firmware keygen --out my-displays.dhkey` |
-| Sign a release into a package (`.dhfw`) | `hub-firmware sign --key my-displays.dhkey --image app.bin --device-type my-display --hardware my-board-v1 --version 1.0.0 --security-counter 1 --key-set my-displays.dhkey --key-set recovery.dhkey --out my-display-1.0.0.dhfw` |
-| Check a package and see who signed it | `hub-firmware inspect my-display-1.0.0.dhfw` |
-| Pair with a hub as a publisher | `hub-firmware login`, then paste the string from `hubd pair-publisher` (or from the app) |
-| Put a package on the hub's shelf | `hub-firmware add my-display-1.0.0.dhfw`, or `hub-firmware publish` to sign and add in one step |
+| Sign a release into a Display firmware file (`.dhfw`) | `hub-firmware sign --key my-displays.dhkey --image app.bin --device-type my-display --hardware my-board-v1 --version 1.0.0 --security-counter 1 --key-set my-displays.dhkey --key-set recovery.dhkey --out my-display-1.0.0.dhfw` |
+| Check a Display firmware file and see who signed it | `hub-firmware inspect my-display-1.0.0.dhfw` |
+| Connect to a hub as a publisher | `hub-firmware login`, then paste the publisher code from `hubd pair-publisher` (or from the app: **Settings**, **Advanced**, **Add a publisher**) |
+| Put a Display firmware file on the hub's shelf | `hub-firmware add my-display-1.0.0.dhfw`, or `hub-firmware publish` to sign and add in one step |
 
-A first install goes over USB from the app (**Install firmware**), which needs a package made with the USB-install options (`--usb-part`, `--app-offset`, `--chip` and `--min-flash`). Later updates go through the hub when the owner presses **Update**.
+A first install goes over USB from the app (**Add a display**, or **Reinstall firmware over USB…** in a display's menu), which needs a Display firmware file made with the USB-install options (`--usb-part`, `--app-offset`, `--chip` and `--min-flash`). Later updates go through the hub when the owner chooses **Update over Wi-Fi**.
 
 - **Keep two keys.** One for everyday signing, and a recovery key kept offline in two places and never used. Name both with `--key-set` from your very first release, so every display trusts both.
 - **Publish the fingerprint** that `keygen` prints, where your users will see it. It is how they check a first install.
 - **Raise `--security-counter`** in any release that fixes a security hole or retires a key. Displays refuse anything below the highest counter they have installed and confirmed.
 - Never commit a key file, and never send it anywhere.
 
-[docs/firmware-updates.md](docs/firmware-updates.md) is the full design, including what to do if a key is lost or leaked. [docs/windows-testing.md](docs/windows-testing.md#7-firmware-update-then-install-firmware) rehearses an update with a throwaway key and the simulator.
+[docs/firmware-updates.md](docs/firmware-updates.md) is the full design, including what to do if a key is lost or leaked. [docs/windows-testing.md](docs/windows-testing.md) rehearses an update with a throwaway key and the simulator.
 
 ## The rules not to break
 
@@ -187,14 +187,14 @@ These keep owners safe. They come from [docs/security.md](docs/security.md), [do
 
 **Secrets**
 
-1. Never log, print, display or send anywhere a token, a pairing string, a setup file's secret, a Wi-Fi password or a signing key. Tokens start with `dha_`, `dhd_`, `dhc_` or `dhp_`.
-2. Never put one on a command line, in a URL, in a template's settings, in a test file or in Git. Pairing strings go in on standard input. Keep a helper's own API keys on the helper's computer.
+1. Never log, print, display or send anywhere a token, a pairing code, a setup file's secret, a Wi-Fi password or a signing key. Tokens start with `dha_`, `dhd_`, `dhc_` or `dhp_`.
+2. Never put one on a command line, in a URL, in a template's settings, in a test file or in Git. Pairing codes go in on standard input. Keep a helper's own API keys on the helper's computer.
 
 **Trust**
 
 3. Never skip a certificate check. A display trusts only the certificate in its setup file and checks the name `hub.display-hub.internal`. Never use a bundle of public authorities, and never trust an address or `.local` name on its own.
-4. Firmware installs only packages signed by a key it already holds, using its own stored copy of the key. It checks the signature before it reads the package's manifest, and it checks everything before it writes anything to flash. There is no unsigned or development mode.
-5. Firmware refuses packages for another device type or board, and anything below its security floor. A factory reset keeps its trusted keys and floor.
+4. Display firmware installs only Display firmware files signed by a key it already holds, using its own stored copy of the key. It checks the signature before it reads the file's manifest (its list of details), and it checks everything before it writes anything to flash. There is no unsigned or development mode.
+5. Display firmware refuses files for another device type or board, and anything below its security floor. A factory reset keeps its trusted keys and floor.
 
 **Pages**
 
@@ -208,7 +208,7 @@ These keep owners safe. They come from [docs/security.md](docs/security.md), [do
 10. A helper writes only to its own feeds. Don't try to reach the hub's data, other helpers' feeds or the admin routes.
 11. The hub never touches the internet, and has no inbound internet service. Fetching from the internet is a helper's job. Never forward the hub's port on your router.
 12. A display only makes outbound connections. It never listens on a port.
-13. `hubd dev` is plain HTTP with no security, for trying things on one computer. Never deploy it, and never point firmware at it.
+13. `hubd dev` is plain HTTP with no security, for trying things on one computer. Never deploy it, and never point Display firmware at it.
 
 ## The finish line
 
@@ -228,7 +228,7 @@ In a second terminal, build `hub-send` and put it on your `PATH`:
 cargo build --release --locked -p hub-send
 ```
 
-It is then in `target/release/` (or under `$CARGO_TARGET_DIR` if you set it). Then pair the helper, using the file store so the test token stays in the scratch folder:
+It is then in `target/release/` (or under `$CARGO_TARGET_DIR` if you set it). Then connect the helper, using the file store so the test token stays in the scratch folder:
 
 ```sh
 cargo run -p hubd -- pair-helper --data-dir /tmp/dh-test/hub --listen 127.0.0.1:8443 --host 127.0.0.1 --feed my-helper
@@ -236,7 +236,7 @@ mkdir -p -m 700 /tmp/dh-test/helper
 hub-send --store file --config-dir /tmp/dh-test/helper login
 ```
 
-Make the page your helper fills in the app. Pair the app with the test hub using a string from `pair-admin`, then open **Pages**, **A page for your own helper**, with the feed `my-helper` and the kind your helper sends (**Short text** for the starter):
+Make the page your helper fills in the app. Connect the app to the test hub using a pairing code from `pair-admin`, then open **Pages**, **New page**, **Make a page for it**, with the feed `my-helper` and the kind your helper sends (**Short text** for the starter):
 
 ```sh
 cargo run -p hubd -- pair-admin --data-dir /tmp/dh-test/hub --listen 127.0.0.1:8443 --host 127.0.0.1
@@ -260,14 +260,14 @@ cargo run -p display-simulator -- once --state /tmp/dh-test/display
 
 ### A template
 
-Its pages, made in the app with **A page for your own helper** as the template would make them, must fill and show as above. To add it to the app's built-in templates, `cargo test -p hub-templates` must pass, with your template in the list that test checks.
+Its pages, made in the app with **New page**, **Make a page for it**, as the template would make them, must fill and show as above. To add it to the app's built-in templates, `cargo test -p hub-templates` must pass, with your template in the list that test checks.
 
 ### Display firmware
 
-- Your firmware's unit tests pass every case in `protocol/v1/vectors/` and, if it takes updates, `protocol/v1/firmware/`.
+- Your Display firmware's unit tests pass every case in `protocol/v1/vectors/` and, if it takes updates, `protocol/v1/firmware/`.
 - Beside `display-simulator`, against the same hub, your display shows the same pages, cards, ages and problems.
 - The vectors still match the reference display: `cargo run -p display-simulator -- conform check` prints that every vector matches.
-- Your package passes `hub-firmware inspect`, and shows the fingerprint you publish.
+- Your Display firmware file passes `hub-firmware inspect`, and shows the fingerprint you publish.
 
 ### Anything changed in this repository
 
@@ -283,12 +283,12 @@ cargo test --workspace --locked
 
 | Document | For |
 |---|---|
-| [docs/helpers.md](docs/helpers.md) | Sending data: pairing, sending, settings, the file store |
+| [docs/helpers.md](docs/helpers.md) | Sending data: connecting, sending, settings, the file store |
 | [docs/templates.md](docs/templates.md) | The template format |
 | [docs/protocol-v1.md](docs/protocol-v1.md) | The contract between the hub and a display |
-| [docs/firmware-handoff.md](docs/firmware-handoff.md) | The brief for display firmware |
-| [firmware/README.md](firmware/README.md) | The official firmware, and the starter project for your own |
-| [docs/firmware-updates.md](docs/firmware-updates.md) | Signed firmware updates |
+| [docs/firmware-handoff.md](docs/firmware-handoff.md) | The brief for Display firmware |
+| [firmware/README.md](firmware/README.md) | The official Display firmware, and the starter project for your own |
+| [docs/firmware-updates.md](docs/firmware-updates.md) | Signed Display firmware updates |
 | [docs/security.md](docs/security.md) | How it is kept safe |
 | [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md) | Running the hub and helpers on a Pi |
 | [docs/architecture.md](docs/architecture.md) | How it all fits, and the hub's admin API |

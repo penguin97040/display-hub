@@ -62,7 +62,7 @@ With no stored bundle, the display shows that it needs setting up from the deskt
    3. The bundle breaks a rule: answer `invalid_bundle`. Check the same rules as `Bundle::problems()` in `crates/hub-protocol/src/provisioning.rs`: format and version, 1 to 4 hosts, a port, the fixed server name, 1 or 2 PEM certificates under 4 KiB with their 64-digit `spki_sha256`, a secret of 1 to 64 characters, an SSID of 1 to 32 bytes and a password that is empty or 8 to 63 characters, the `firmware` member's rules, and 12 KiB at most in all.
    4. The bundle's `firmware.trusted_keys` holds a key that isn't a valid P-256 point: `invalid_bundle`, storing nothing.
    5. The display already trusts firmware keys, and the bundle names a different set: `firmware_keys_locked`. The same set in any order, or no `firmware` member, is fine and changes no keys.
-   6. Otherwise store the bundle. A display with no keys takes the bundle's keys, and its `security_counter` as the floor. Accepting any bundle refills the attempt budget to 5. Answer `provisioned`, or `storage_failed` if a write failed. Write the setup itself **last**, after the keys and the update record, so a failed write never leaves a display that reads as set up. The cost: after a failed later write, the display already trusts that bundle's keys, so the same bundle sent again is taken and one naming other keys gets `firmware_keys_locked` until **Install firmware** erases it. (The reference writes the bundle first, so a later failed write leaves it set up although it answered `storage_failed`.)
+   6. Otherwise store the bundle. A display with no keys takes the bundle's keys, and its `security_counter` as the floor. Accepting any bundle refills the attempt budget to 5. Answer `provisioned`, or `storage_failed` if a write failed. Write the setup itself **last**, after the keys and the update record, so a failed write never leaves a display that reads as set up. The cost: after a failed later write, the display already trusts that bundle's keys, so the same bundle sent again is taken and one naming other keys gets `firmware_keys_locked` until a USB install from the app erases it. (The reference writes the bundle first, so a later failed write leaves it set up although it answered `storage_failed`.)
 
    A line that isn't a readable `hello` or `provision` (a member missing, repeated or of the wrong type) gets no answer at all, whatever the display holds. The official firmware also ignores a line that isn't valid UTF-8, where the reference reads on with the bad bytes replaced, and its error `message` is one fixed sentence of at most 200 characters, where the reference's `invalid_bundle` message lists every problem. [dh_core's README](../firmware/components/dh_core/README.md#setup-over-usb) has the details.
 3. **Ignore any line that doesn't start with `{`,** and drop any line over 16 KiB. Boot logs on the same port are harmless.
@@ -187,7 +187,7 @@ A write of the keys or the record that fails may still have reached flash, so do
 - [ ] Starts at 5. Saved in NVS with the update record.
 - [ ] **Spent before each download request:** with at least one attempt left, save the reduced budget **and** the `offer_id` in a single write, then request. With none left, request nothing, report nothing, and leave the offer open.
 - [ ] **Earned back by running time only:** while below 5, count running time with `esp_timer_get_time` (it starts at zero at every start). Save one credit hour for each full hour; at 4 credit hours, add one attempt and go back to 0. Time not yet saved is lost at a restart. At 5, count and write nothing.
-- [ ] **Nothing else changes it:** not an attempt's result, a restart, the date, or anything from the hub. It goes back to 5 only when a bundle is accepted over USB, or the flash is erased by the app's **Install firmware**.
+- [ ] **Nothing else changes it:** not an attempt's result, a restart, the date, or anything from the hub. It goes back to 5 only when a bundle is accepted over USB, or the flash is erased by a USB install from the app.
 - [ ] Never act on the `offer_id` you last acted on. A refusal from the offer alone (`no_trusted_keys`, `too_large`) spends nothing, writes nothing, and is remembered only until the next start.
 
 ### Acting on an offer
@@ -250,7 +250,7 @@ Anything else leaves it waiting: no answer, a `5xx`, `rate_limited`, `unavailabl
 
 ### What the app does
 
-**Install firmware** in the desktop app (`apps/hub-manager/src/firmware.rs` and `flasher.rs`):
+A USB install from the app (**Add a display**, or **Reinstall firmware over USB** in a display's menu; `apps/hub-manager/src/firmware.rs` and `flasher.rs`):
 
 1. Checks the package in full. It must have `usb_install`.
 2. Shows who signed it, and every key in its `key_set`, with fingerprints, before writing anything.
@@ -264,7 +264,7 @@ So after a first install the display starts with blank NVS, a full attempt budge
 
 ### The partition layout
 
-The app writes only what the package lists, after erasing everything. An over-the-air update only ever writes the spare app partition, never the bootloader or the partition table. **So the layout a first install sets is the layout for good:** changing it later needs another **Install firmware**, which erases the keys too.
+The app writes only what the package lists, after erasing everything. An over-the-air update only ever writes the spare app partition, never the bootloader or the partition table. **So the layout a first install sets is the layout for good:** changing it later needs another USB install, which erases the keys too.
 
 **Required:**
 
@@ -388,7 +388,7 @@ The enrolment secret is never stored past enrolment, and no provider credential 
 
 **Checked on a real board.** Espressif's pages don't say either of these, so both were tried on a V2 board with the official firmware, and both passed:
 
-1. the burnt HMAC key doesn't stop normal reflashing and erasing over USB: after the burn, the app's **Install firmware** erased and reflashed the board, and the firmware started cleanly, as after any erase;
+1. the burnt HMAC key doesn't stop normal reflashing and erasing over USB: after the burn, a USB install from the app erased and reflashed the board, and the firmware started cleanly, as after any erase;
 2. the generated key is read- and write-protected: it reads back as all zeros, so it can't be read out of the eFuses, and it can't be changed.
 
 So NVS encryption stays on. Flash encryption and Secure Boot stay off. A maker whose own checks, on another chip or ESP-IDF release, fail should ship **plain NVS** instead and say so plainly in the firmware's documentation.
@@ -412,7 +412,7 @@ ESP-IDF's `nvs_flash_init()` burns a key into an empty block whatever state the 
 A deliberate action on the device itself, such as holding a button during start-up: your choice, but document it. The official firmware's is holding **BOOT** for 10 seconds while it runs, with a countdown on screen ([firmware/README.md](../firmware/README.md#factory-reset)).
 
 - **It erases:** the Wi-Fi settings, the hub hosts, port and trust anchors, the device ID and token, any stored bundle, and the saved snapshot. Then the display goes back to waiting for setup.
-- **It keeps:** the trusted firmware keys, the security floor and the update record, with its attempt budget. Those belong to the firmware's maker, not to the hub the display was paired with. So never erase the partition they are in.
+- **It keeps:** the trusted firmware keys, the security floor and the update record, with its attempt budget. Those belong to the firmware's maker, not to the hub the display was connected to. So never erase the partition they are in.
 - **Erase the flash, not just the entries.** `nvs_erase_key()` and `nvs_erase_all()` only mark entries as erased: the bytes stay in flash until NVS reclaims the page, which may be never. With NVS encryption but no flash encryption, someone holding the board can run their own program on the chip and have its HMAC unit work the NVS keys out, so the "erased" Wi-Fi password and token could still be read. The official firmware keeps everything a reset must remove in an NVS partition of its own (`nvs_setup`), and a reset stops NVS on it (`nvs_flash_deinit_partition`), erases every sector (`esp_partition_erase_range`), reads each back as 0xFF, and starts NVS on it again. A mark written in the other partition before the erase, and taken out after it, makes a start after a power cut finish the job before reading anything (and if the mark can't be written, the reset doesn't begin); without it NVS starts on a half-erased partition without complaint, and the rest of the old setup stays in flash.
 - A display must never accept a new bundle without a factory reset, so someone with a cable can't silently point it at another hub. A factory reset followed by a cable can point it at another hub, but can't change whose firmware it accepts (`firmware_keys_locked`).
 - A maker MAY add a physical button action that refills the attempt budget, as a USB bundle does.
@@ -437,14 +437,14 @@ From a checkout of this repository, with Rust installed (see `docs/developer-set
 
 1. **Unit tests, on the host:** port `protocol/v1/vectors` (57) and `protocol/v1/firmware` (79), and parse every example. Keep the protocol core in plain C (or whatever you use) with no hardware, so these run in CI.
 2. **Check the reference still agrees:** `cargo run -p display-simulator -- conform check` runs every vector through the reference display.
-3. **A real hub on a PC:**
+3. **A real hub on a computer:**
    - `cargo run -p hubd -- serve --data-dir dev-data/hub --listen 0.0.0.0:8443`
-   - The board and the PC must share a network: the hub accepts only local addresses.
-   - Make a setup file with `cargo run -p hubd -- display-bundle --data-dir dev-data/hub --name Desk --host <the PC's address> --out bundle.json`, or use the desktop app's **Displays**, **Add a display**, which sends the bundle over USB.
+   - The board and the computer must share a network: the hub accepts only local addresses.
+   - Make a setup file with `cargo run -p hubd -- display-bundle --data-dir dev-data/hub --name Desk --host <the computer's address> --out bundle.json`, or use the desktop app's **Displays**, **Add a display**: name it, give it Wi-Fi, then **Set up display**, which sends the bundle over USB.
    - `hubd dev` (plain HTTP, sample figures, no authentication) is for the simulator only. Firmware never talks to it.
 4. **USB setup:** the desktop app sends the bundle to the board's port. To watch the app's side first, `display-simulator usb --state <folder>` answers the same exchange on a pseudo-terminal (Linux only: on macOS the app can't open a pseudo-terminal as a serial port).
 5. **Side by side:** `display-simulator enrol --bundle bundle.json --state <folder>`, then `display-simulator poll --state <folder>`, with a second bundle, shows what the board should show.
-6. **Updates:** sign two versions with `hub-firmware`, upload them in the app, and press **Update**. `display-simulator firmware show --state <folder>` prints the simulator's keys, floor, slots and update record, and `display-simulator firmware set` sets test switches (a trial boot that never reaches the hub, a power cut part-way through) to try the failures by hand.
+6. **Updates:** sign two versions with `hub-firmware`, add them in the app under **Settings**, **Advanced**, **Add a Display firmware file**, then choose **Update over Wi-Fi** on the display's card. `display-simulator firmware show --state <folder>` prints the simulator's keys, floor, slots and update record, and `display-simulator firmware set` sets test switches (a trial boot that never reaches the hub, a power cut part-way through) to try the failures by hand.
 
 ## A prompt for your own firmware
 

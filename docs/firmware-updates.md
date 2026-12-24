@@ -17,7 +17,7 @@ This document is for makers who write display firmware, and for anyone reviewing
 |---|---|---|---|
 | Maker | The private signing key | Sign a release for their own device type | Reach anyone's display directly |
 | Hub | Packages, offers, results. No signing key, ever | Store a package, offer it to one display, serve it, record the result | Make a display accept an unsigned, wrongly signed, wrong-board or downgraded package |
-| App | An admin token | Upload a package, show who signed it, press **Update**, do the first USB install | Sign anything; change a display's trusted keys over the network |
+| App | An admin token | Upload a package, show who signed it, start an update (**Update over Wi-Fi**), do the first USB install | Sign anything; change a display's trusted keys over the network |
 | Display | Trusted public keys, a security floor | Verify and install; roll back; report | — |
 
 ## Terms
@@ -31,7 +31,7 @@ This document is for makers who write display firmware, and for anyone reviewing
 | Fingerprint | The first 32 hex digits of the key id, shown in groups of four (`3f9a-01c2-…`). This is what people compare. |
 | Security counter | A whole number in every manifest. A maker raises it when a release fixes a security hole, or retires a key. |
 | Security floor | The highest security counter a display has confirmed. It refuses any package below it. |
-| Offer | The hub telling one display "install this package". Made when the owner presses **Update**. |
+| Offer | The hub telling one display "install this package". Made when the owner chooses **Update over Wi-Fi** (or **Install another version…**) and confirms. |
 | Trial boot | The first start of newly installed firmware, before it has proved itself. |
 | Attempt budget | How many more downloads a display will try (0 to 5), and the hours of running it has counted towards the next (0 to 3). See [Limits on trying](#limits-on-trying). |
 
@@ -206,14 +206,14 @@ Every attempt can erase and rewrite the spare app partition, and flash wears out
 - **Spending it.** An attempt is any request for a download. Before it requests one, a display MUST have at least one attempt left, and MUST save the reduced budget and the `offer_id` in a single write. With none left, it MUST NOT request the download; it leaves the offer open and reports nothing.
 - **The offer last acted on.** A display MUST NOT act on the `offer_id` it last acted on. A refusal made before any request (`no_trusted_keys`, `too_large`) spends nothing, and is remembered only until the display restarts.
 - **Earning it back.** While the budget is below 5, the display MUST count the time it has been running with a monotonic timer that starts at zero on every start (`esp_timer_get_time`). For each full hour counted, it adds one credit hour and saves it. At 4 credit hours, it adds one attempt and returns the credit hours to 0. Time not yet saved is lost at a restart, so a restart can only lengthen a wait. While the budget is 5, nothing is counted or written.
-- **Nothing else changes it.** The budget MUST NOT be changed by the result of an attempt, by a restart, by the display's idea of the date, or by anything received from the hub or the network. It returns to 5 only when the display accepts a provisioning bundle over USB, or is erased by **Install firmware**. A maker MAY add a physical button action that does the same.
+- **Nothing else changes it.** The budget MUST NOT be changed by the result of an attempt, by a restart, by the display's idea of the date, or by anything received from the hub or the network. It returns to 5 only when the display accepts a provisioning bundle over USB, or is erased by a USB install from the app. A maker MAY add a physical button action that does the same.
 - **Time limits.** A display MUST give up on a download that sends nothing for 30 seconds, or takes more than 15 minutes in all (`download`), measured with the same monotonic timer. Downloads are not resumed: the next attempt starts again from the beginning.
 - A display SHOULD report `attempts_left` in its `firmware` object (see [What a display reports](#what-a-display-reports)), so the app can say why an update is waiting, and SHOULD send a heartbeat as soon as the number changes (not on its trial boot), so the app doesn't show a pause late or keep showing it after the display has recovered. If the hub doesn't take that heartbeat, the display tries again no more often than every five minutes until it does. That is a handful of heartbeats a day while the hub is reachable.
 - It SHOULD show that it is updating, and SHOULD keep showing its pages until the restart.
 
 There is no list of recent offer ids to keep: the budget bounds the wear whatever ids a hub invents. Offers A, B, A cost one attempt each.
 
-**Why a budget, not waits between attempts (judgement call).** An earlier draft had at most one attempt per offer and 10 minutes between attempts, 6 hours after three failures. That left a hole: a hostile hub can make as many offers as it likes, and by offering a genuine release (which installs, so never counts as a failure) it could force a partition rewrite every 10 minutes, for good. Espressif's FAQ gives about 100,000 erase cycles as typical for the flash on its modules, which at that pace is under two years. The budget gives at most five attempts at once and then one every four hours of running: at most 6 a day sustained, so the same flash lasts decades. Counting running time on the display's own timer, rather than dates, means nothing the hub says (its time in the snapshot, or a date it serves) can make the budget refill faster. The cost is that an owner who presses **Update** more than five times in a few hours waits for the next attempt; the app shows `attempts_left`, and a USB bundle refills it at once.
+**Why a budget, not waits between attempts (judgement call).** An earlier draft had at most one attempt per offer and 10 minutes between attempts, 6 hours after three failures. That left a hole: a hostile hub can make as many offers as it likes, and by offering a genuine release (which installs, so never counts as a failure) it could force a partition rewrite every 10 minutes, for good. Espressif's FAQ gives about 100,000 erase cycles as typical for the flash on its modules, which at that pace is under two years. The budget gives at most five attempts at once and then one every four hours of running: at most 6 a day sustained, so the same flash lasts decades. Counting running time on the display's own timer, rather than dates, means nothing the hub says (its time in the snapshot, or a date it serves) can make the budget refill faster. The cost is that an owner who starts more than five updates in a few hours waits for the next attempt; the app says the display is pausing, and a USB bundle refills it at once.
 
 ### The trial boot, and when new firmware counts as good
 
@@ -229,7 +229,7 @@ New firmware, on its trial boot (`esp_ota_get_state_partition` reports `ESP_OTA_
 
 The previous firmware, when it finds itself running again with an update record it didn't finish, MUST drop the pending `key_set`, leave the floor alone, and report `rolled_back`.
 
-**Judgement call: "good" means "reached the hub".** ESP-IDF only asks for a self-test. This design asks for a real check-in, because firmware that can't reach the hub can never be updated again, and that is exactly the failure a display can't recover from without a cable. The cost is that an update fails, harmlessly, if the hub or Wi-Fi is down for those five minutes, or the power is cut during them: the display rolls back and the owner presses **Update** again. Five minutes is short on purpose: ESP-IDF advises finishing the self-test quickly, since a power cut before it finishes causes a rollback.
+**Judgement call: "good" means "reached the hub".** ESP-IDF only asks for a self-test. This design asks for a real check-in, because firmware that can't reach the hub can never be updated again, and that is exactly the failure a display can't recover from without a cable. The cost is that an update fails, harmlessly, if the hub or Wi-Fi is down for those five minutes, or the power is cut during them: the display rolls back and the owner starts the update again. Five minutes is short on purpose: ESP-IDF advises finishing the self-test quickly, since a power cut before it finishes causes a rollback.
 
 ### Downgrades and replays
 
@@ -300,36 +300,38 @@ Nothing else changes them: not the hub, not the app over the network, not a fact
 
 ## The first install, and what a cable may do
 
-### Install firmware, in the app
+### Installing over USB, in the app
 
-1. The owner plugs the display in and chooses **Install firmware**. The official package comes with the app and is offered first, as **Use official firmware** with its version; the owner can still choose a file from another maker instead.
-2. The app checks the package as [above](#checking-a-package-hub-app-and-tool). It needs `usb_install`.
-3. **The app shows who signed it, before writing anything:**
+1. The owner chooses **Add a display** and plugs the display in, or chooses **Reinstall firmware over USB…** in a display's menu. The app lists the USB ports and asks what is on each. A display that already runs Display Hub firmware and has no hub yet can be set up as it is, with nothing erased; the steps below are for installing.
+2. The owner chooses what to install. The official package comes with the app and is offered first, as **Use official Display firmware** with its version. The owner can instead choose a file from another maker (**Choose a file…**) or a package the hub holds (**Use this**). The app checks the package as [above](#checking-a-package-hub-app-and-tool). It needs `usb_install`.
+3. The owner gives the display a name and its Wi-Fi details, as installing erases the ones it had.
+4. **The app shows who signed it, before writing anything:**
    - *Official Display Hub firmware*, when the key is one built into the app itself; or
-   - *Signed by a maker this app doesn't know*, with the fingerprint, and the instruction to compare it with the fingerprint the maker publishes. The owner must confirm.
+   - *a maker this app doesn't know*, with the fingerprint, and the instruction to compare it with the fingerprint the maker publishes; or
+   - the name the hub keeps for that key, worded as the hub's name for it, with the fingerprint and the same instruction.
 
-   The name comes from the app or from the owner, never from the package: a package can't name itself. The app also lists **every key in the package's `key_set`**, each with its fingerprint, not only the signer's, because those are the keys the display will trust. It shows the package's `device_type` and `summary` only as the maker's own text, set apart (in quotes, in a box headed "What the package says about itself", with the `summary` under "The maker's note"), and never in the app's own voice.
-4. The app connects to the chip's built-in loader, checks the chip is the one in `usb_install.chip` and that the flash is at least `min_flash_bytes`, **erases the whole flash**, and writes each part and the app image at its offset, as raw bytes.
-5. The display restarts. The app sends the provisioning bundle, which now carries the trusted keys: the package's `key_set` if it has one, otherwise the one key that signed it. It also carries the package's security counter as the starting floor.
-6. The display enrols with the hub as usual.
+   The app then asks before it erases the display, and the owner must confirm with **Erase and install**. The name comes from the app or from the owner, never from the package: a package can't name itself. The question also lists **every key in the package's `key_set`**, each with its fingerprint, not only the signer's, because those are the keys the display will trust. It shows the package's `device_type` and `summary` only as the maker's own text, set apart (in a box of its own, with the `summary` under **The maker's note**), and never in the app's own voice.
+5. The app connects to the chip's built-in loader, checks the chip is the one in `usb_install.chip` and that the flash is at least `min_flash_bytes`, **erases the whole flash**, and writes each part and the app image at its offset, as raw bytes. It says not to unplug or turn off the display, and to leave the app open, until it finishes.
+6. The display restarts. The app sends the provisioning bundle, which now carries the trusted keys: the package's `key_set` if it has one, otherwise the one key that signed it. It also carries the package's security counter as the starting floor.
+7. The display enrols with the hub as usual, and the app says when it has checked in.
 
-**Who chooses the key?** The package the owner chose, through the app. The hub has no part in it: the bundle's firmware section is built by the app from the package, and the hub never sees or supplies it. The owner's confirmation in step 3 is the one moment of trust in the whole design ("trust on first install"), which is why the app makes the fingerprint hard to miss.
+**Who chooses the key?** The package the owner chose, through the app. The hub has no part in it: the bundle's firmware section is built by the app from the package, and the hub never sees or supplies it. The owner's confirmation in step 4 is the one moment of trust in the whole design ("trust on first install"), which is why the app makes the fingerprint hard to miss.
 
 ### What each action may change
 
 | Action | Hub details, Wi-Fi, token | Trusted keys | Security floor | Attempt budget |
 |---|---|---|---|---|
-| **Install firmware** from the app (USB, erases everything) | Erased, then set by the bundle | Erased, then set from the package | Erased, then set from the package | Full (the record is erased) |
+| **A USB install** from the app (**Add a display** or **Reinstall firmware over USB…**; erases everything) | Erased, then set by the bundle | Erased, then set from the package | Erased, then set from the package | Full (the record is erased) |
 | **Factory reset** on the device | Erased | Kept | Kept | Kept |
 | **Provisioning bundle** over USB to a reset display that has keys | Set | Unchanged. A bundle naming a different set of keys is refused (`firmware_keys_locked`). A bundle naming the same set, or none, is accepted. | Unchanged | Refilled to 5 |
 | **Provisioning bundle** to a display with no keys | Set | Set from the bundle, if it has any | Set from the bundle | Refilled to 5 |
 | A signed update over Wi-Fi | Unchanged | Replaced by its `key_set`, if it has one, once marked good | Raised, once marked good | Unchanged (an attempt's result never changes it) |
 
-**If setup stops part-way.** The official firmware saves the keys first and the setup itself last, so a failed write never leaves a display that reads as set up. The cost of that order: if a later write fails (`storage_failed`), the display isn't set up but already trusts that bundle's keys, as if it had been set up and factory-reset. Sending the same bundle again works, since its keys match. A bundle naming other keys is refused (`firmware_keys_locked`) until **Install firmware** erases the board. The order is on purpose: the other way round could leave a display that is set up and polling with no trusted keys.
+**If setup stops part-way.** The official firmware saves the keys first and the setup itself last, so a failed write never leaves a display that reads as set up. The cost of that order: if a later write fails (`storage_failed`), the display isn't set up but already trusts that bundle's keys, as if it had been set up and factory-reset. Sending the same bundle again works, since its keys match. A bundle naming other keys is refused (`firmware_keys_locked`) until a USB install from the app erases the board. The order is on purpose: the other way round could leave a display that is set up and polling with no trusted keys.
 
-So a display that is already set up can be given new keys only by wiping it with **Install firmware**, and a factory reset followed by a cable can point a display at another hub (as today) but can't change whose firmware it accepts. Someone with a cable can always wipe the display and install their own firmware; that is physical access, and it is outside what this design defends (see [Secure Boot](#secure-boot-flash-encryption-and-efuse-anti-rollback)).
+So a display that is already set up can be given new keys only by wiping it with a USB install from the app, and a factory reset followed by a cable can point a display at another hub (as today) but can't change whose firmware it accepts. Someone with a cable can always wipe the display and install their own firmware; that is physical access, and it is outside what this design defends (see [Secure Boot](#secure-boot-flash-encryption-and-efuse-anti-rollback)).
 
-A display with no trusted keys (set up by an older app, or from a bundle without them) works normally and refuses every update. The app says so, and offers **Install firmware**.
+A display with no trusted keys (set up by an older app, or from a bundle without them) works normally and refuses every update. The app says so, and points to **Reinstall firmware over USB…** in the display's menu.
 
 ## The hub's part
 
@@ -348,13 +350,13 @@ The hub stores, offers and serves. It holds no signing key, never signs, never a
 ### Who may upload
 
 - **An admin** (the app).
-- **A publisher**: a new, narrow kind of pairing for the maker's `hub-firmware` tool, invited from the app or with `hubd pair-publisher`, in the same way as a helper. A publisher token (`dhp_…`) can upload packages and list them. It cannot make an offer, delete a package another uploader added, or do anything else.
+- **A publisher**: a new, narrow kind of pairing for the maker's `hub-firmware` tool, connected with a publisher code made in the app or with `hubd pair-publisher`, in the same way as a helper. A publisher token (`dhp_…`) can upload packages and list them. It cannot make an offer, delete a package another uploader added, or do anything else.
 
-**Judgement call: a publisher role instead of giving the tool an admin token.** It means one more token type, but a maker's build machine then holds a token that can only add a package to the shelf. Installing still takes the owner pressing **Update**, and the display's own checks.
+**Judgement call: a publisher role instead of giving the tool an admin token.** It means one more token type, but a maker's build machine then holds a token that can only add a package to the shelf. Installing still takes the owner starting the update, and the display's own checks.
 
 ### Offering an update to one display
 
-- An offer is made only by an admin, for one display and one package: the **Update** button.
+- An offer is made only by an admin, for one display and one package: the app's **Update over Wi-Fi** and **Install another version…**.
 - The hub refuses to make an offer (`conflict`, with a plain message) when, by the display's own last report, the package's `device_type` or hardware revisions don't match, the display doesn't trust the signer, the package is below the display's security floor, its `key_set` leaves out a key the display trusts without a security counter above the floor (the rule in step 7 of [Checks before installing](#checks-before-installing)), or the image is too big for its spare partition. These checks save a pointless download, and an attempt from the display's budget, and give the owner a clear message. They are a courtesy: the display repeats every one of them. The app makes the same checks before it offers a package as an update, so it doesn't offer one the hub would refuse.
 - A display has at most one open offer. An offer ends when the display reports a final result, when an admin cancels it, when the display is removed, or **24 hours** after it was made, so a display that has been in a drawer doesn't update weeks later on a forgotten press.
 - **Room for "install automatically":** each display has an `auto_update` setting, stored from the start and always off for now. When it is built, the hub will make the offer itself when a newer package arrives from a signer the display already trusts. Nothing changes for displays: an automatic offer looks the same and passes the same checks.
@@ -374,14 +376,16 @@ The hub records what each display reports about an offer and shows it to admins.
 
 ## The app's part
 
-- **Upload:** choose a package file, or drop it on the window. The app checks it first, then sends it to the hub.
-- **Who signed it:** every package and every display shows a signer as a name and a fingerprint. The name is *Official Display Hub firmware* for keys built into the app, or the label the owner gave that key at a first install, or *Unknown maker*. Labels come from the hub, so the app words them as the hub's name for the key ("your hub calls this key …"), never as a fact; they are only as trustworthy as the hub. The hub refuses a label that claims to be the official firmware. The fingerprint is what counts, and the display's own keys are what decide.
-- **The maker's own words:** a package's `device_type` and `summary` are written by whoever signed it. The app shows them set apart as the maker's text, never in its own voice, and at a first install lists every key in `key_set` with its fingerprint.
-- **Update available:** shown for a display when the hub holds a package for its device type and hardware revision, signed by a key the display reports trusting, with a higher version. Versions are compared as three numbers; with the numbers equal, a version with a pre-release tag is older than one without. The headline is the newest full release; a pre-release is the headline only when the display already runs one or no newer full release exists. Other choices are listed below it.
-- **Update:** the button names the version, the signer and the summary. Going to an older version, or to a pre-release, asks for a second confirmation and says why.
-- **Progress and results:** *Waiting for the display to check in* (it acts at its next poll, within five minutes by default), *Downloading*, *Restarting*, then *Updated to 1.2.0*; or a plain sentence for each failure. When the display reports `attempts_left` of 0, the app says the update will wait until the display has earned another attempt (up to four hours of running), or until it is set up again over USB. A rollback reads: *The update didn't start properly, so the display went back to 1.1.0. Nothing was lost.*
-- **Install firmware:** the first install over USB, as [above](#install-firmware-in-the-app). If the official package came with the app, **Use official firmware** *version* is the first choice, and **Or firmware from another maker** leads to **Choose a file**.
-- **Add official firmware:** in the *Firmware on the hub* panel, the app offers **Add official firmware** *version* ("Included with the app · So displays can update over Wi-Fi"), which puts it on the hub's shelf. It stops offering it once the hub holds a copy it can read of the bundled package, or of any official package for the same device type at the same or a newer version (added from a newer app on another computer, say). Only the device type is compared, not the hardware revisions.
+- **Upload:** in **Settings**, **Advanced**, under **Display firmware for Wi-Fi updates**, **Add a Display firmware file** takes a package file. The app checks it first, then sends it to the hub. That installs nothing on any display.
+- **Who signed it:** the app shows a signer as a name, with its fingerprint wherever the owner has something to decide. The name is *Official Display Hub firmware* for keys built into the app, or the name the owner gave that key, or *a maker this app doesn't know*. The keys are listed under **Trusted firmware keys** in **Settings**, **Advanced**, where the owner can name one, and **Show key details** shows its fingerprint. Names are kept on the hub, so the app words them as the hub's name for the key ("the key the hub calls …"), never as a fact; they are only as trustworthy as the hub. The hub refuses a name that claims to be the official firmware. The fingerprint is what counts, and the display's own keys are what decide.
+- **The maker's own words:** a package's `device_type` and `summary` are written by whoever signed it. The app shows them set apart as the maker's text, never in its own voice, and at a USB install lists every key in `key_set` with its fingerprint.
+- **Update available:** a display's card says **Update available**, with the installed and available versions, when the hub holds a package for its device type and hardware revision, signed by a key the display reports trusting, with a higher version. Versions are compared as three numbers; with the numbers equal, a version with a pre-release tag is older than one without. The version offered is the newest full release; a pre-release is offered there only when the display already runs one or no newer full release exists. Other choices are under **Install another version…** in the display's menu.
+- **Starting an update:** **Update over Wi-Fi** asks first. The question names the version and the signer, shows the summary under **The maker's note**, and says not to unplug the display or turn it off once the update starts. **Update display** confirms it. Going to an older version, or to a pre-release, asks a second question and says why.
+- **While it runs:** the card shows **Waiting for its next check-in** (the display acts at its next poll, within five minutes by default), then that it is downloading and installing, with the warning not to unplug the display or turn it off. The display restarts by itself when it is done. When it reports `attempts_left` of 0, the app says the display is pausing to protect its memory, that it will try again after about four hours switched on, and that **Reinstall firmware over USB…** updates it now.
+- **Cancelling:** **Cancel update** is offered only while the update is waiting. The display may have started since the hub last heard from it, so the app says a cancelled update may still finish, and to leave the display plugged in until it shows its pages again. If the display has been downloading and installing for 20 minutes with no result, the app offers **Stop waiting** instead, which doesn't stop the display either.
+- **Results:** when an update is installed, the card shows the new version and the date it was updated over Wi-Fi. Otherwise it has a plain sentence for each failure. After a rollback, it says that the update didn't work, and that the display went back to the version it had, with its pages and settings kept.
+- **USB install:** the first install, or a reinstall, as [above](#installing-over-usb-in-the-app).
+- **Official Display firmware:** the app copies the official package that came with it to the hub by itself, so displays can update over Wi-Fi. That installs nothing: the owner still starts each update. It leaves the hub alone if the hub already holds a copy it can read of that package, or of any official package for the same device type at the same or a newer version (added from a newer app on another computer, say). Only the device type is compared, not the hardware revisions. It never puts back a version it copied before that has since been removed, and by itself it makes room only by replacing an older official package that isn't on offer to any display. While the hub lacks it, **Settings**, **Advanced** has a button that copies it, which asks first if another package would be removed.
 - **A bundled package is trusted only if it earns it:** the app uses the package that came with it only if it passes the same checks as a chosen file, is signed by a key built into the app, can do a first install over USB, and is for the board the app has official firmware for (its device type, with that board's hardware revision among its revisions). Otherwise (no package, more than one, a damaged or changed one, one signed by anyone else, or one for another board) the app ignores it, and looks as if none came with it. The app names that board, and its revision, when it offers the package.
 
 The app never holds a signing key. Signing is done with `hub-firmware`, by whoever makes the firmware.
@@ -395,7 +399,7 @@ The app never holds a signing key. Signing is done with `hub-firmware`, by whoev
 | `hub-firmware keygen --out <file>` | Makes a key file and prints its fingerprint. |
 | `hub-firmware sign --key <file> --image app.bin --device-type … --hardware … --version … --security-counter … [--key-set <public key file> …] [--usb-part name@offset=file … --app-offset … --chip … --min-flash …] --out <package>` | Builds and signs a package, then checks its own output. |
 | `hub-firmware inspect <package>` | Checks a package and prints its manifest, signer fingerprint and package id. Needs no key. |
-| `hub-firmware login` | Pairs with a hub as a publisher: paste the publisher string when asked. The token goes in the OS credential store. |
+| `hub-firmware login` | Pairs with a hub as a publisher: paste the publisher code when asked. The token goes in the OS credential store. |
 | `hub-firmware add <package>` | Uploads a package to the paired hub. |
 | `hub-firmware publish …` | `sign`, then `add`, in one step: the "simple command". |
 
@@ -467,7 +471,7 @@ The bundle gains one optional member:
 }
 ```
 
-`trusted_keys` holds 1 to 3 public keys, with no repeats. A display MUST check that each one is a valid P-256 point before storing anything, and refuse the whole bundle (`invalid_bundle`) otherwise. It then follows the table in [What each action may change](#what-each-action-may-change). Accepting any bundle over USB refills the attempt budget. The USB exchange gains one error code, `firmware_keys_locked`: the display already trusts a different set of keys, and only **Install firmware** can change them. An older manager reads it as an unrecognised error and shows the message.
+`trusted_keys` holds 1 to 3 public keys, with no repeats. A display MUST check that each one is a valid P-256 point before storing anything, and refuse the whole bundle (`invalid_bundle`) otherwise. It then follows the table in [What each action may change](#what-each-action-may-change). Accepting any bundle over USB refills the attempt budget. The USB exchange gains one error code, `firmware_keys_locked`: the display already trusts a different set of keys, and only a USB install from the app can change them. An older app reads it as an unrecognised error and shows the message.
 
 ### Admin and publisher routes
 
@@ -477,11 +481,11 @@ The bundle gains one optional member:
 | `GET /v1/admin/firmware` | Admin | Every package: id, device type, hardware revisions, version, security counter, summary, signer key id and label, size, whether it can be used for a USB install, the key ids of its `key_set` (`key_set`, `null` without one), `damaged: true` if the hub can't read what it holds about it (it is never offered then; uploading the same file again repairs it, keeping its offers), when and by whom it was uploaded, and which displays it is on offer to. |
 | `GET /v1/admin/firmware/{package_id}/file` | Admin | The whole package, so the app can do a USB install from a package the hub holds. |
 | `DELETE /v1/admin/firmware/{package_id}` | Admin | Removes a package and cancels its open offers. |
-| `PUT /v1/admin/devices/{id}/firmware-update` | Admin | `{"package_id": …}`: makes the offer (the **Update** button). `DELETE` cancels it. |
+| `PUT /v1/admin/devices/{id}/firmware-update` | Admin | `{"package_id": …}`: makes the offer (the app's **Update over Wi-Fi** and **Install another version…**). `DELETE` cancels it. |
 | `GET /v1/admin/devices` | Admin | Each display gains `firmware`: what it reported, its open or last offer with its state, reason and times, the best package available for it, and `auto_update`. |
 | `GET /v1/admin/firmware/signers`, `PUT`, `DELETE …/signers/{key_id}` | Admin | The owner's labels for signing keys. A label claiming to be the official firmware is refused (`bad_request`). |
-| `GET`, `POST /v1/admin/publishers`, `DELETE /v1/admin/publishers/{id}` | Admin | Publishers: list, invite, revoke. |
-| `POST /v1/publisher/pair` | — | Exchanges a publisher string's secret for a publisher token. |
+| `GET`, `POST /v1/admin/publishers`, `DELETE /v1/admin/publishers/{id}` | Admin | Publishers: list, make a publisher code, revoke. |
+| `POST /v1/publisher/pair` | — | Exchanges a publisher code's secret for a publisher token. |
 | `POST`, `GET /v1/publisher/firmware` | Publisher | Upload and list, as the admin routes. An upload may make room only by removing the publisher's own packages, and each publisher's packages are capped at 64 MiB. |
 
 ## Threat model
@@ -489,10 +493,10 @@ The bundle gains one optional member:
 | Threat | What the attacker can do | What stops them, and what is left |
 |---|---|---|
 | **A compromised hub** (root on the Pi, or a stolen hub key) | Offer anything to any display at any time; serve any bytes; lie to the app about results. | A display installs only what verifies against its own stored keys, for its own board, at or above its floor. **Left over:** the hub can hold updates back, offer a genuine release the owner didn't ask for (including an older one with the same security counter), and force a rollback by not answering a trial boot. It cannot install anything the maker didn't sign. |
-| **A compromised PC or app** (a stolen admin token, or malware on the PC) | Upload packages, press Update, relabel signers. | The same display checks. **Left over:** everything above, plus a hostile app can lie on screen. And the app is trusted at a **first USB install**: it writes the firmware and chooses the keys, so a hostile app at that moment owns that display. Downloads of the app are not code-signed, so owners should get it from the project's own releases page. |
-| **A stolen publisher token** | Upload well-formed packages to the hub. | Nothing installs without the owner's Update and the display's checks. Revoke the publisher. |
+| **A compromised computer or app** (a stolen admin token, or malware on the computer) | Upload packages, start updates, rename signers. | The same display checks. **Left over:** everything above, plus a hostile app can lie on screen. And the app is trusted at a **first USB install**: it writes the firmware and chooses the keys, so a hostile app at that moment owns that display. Downloads of the app are not code-signed, so owners should get it from the project's own releases page. |
+| **A stolen publisher token** | Upload well-formed packages to the hub. | Nothing installs without the owner starting an update, and the display's checks. Revoke the publisher. |
 | **A stolen display** | Read its flash: Wi-Fi password, hub details, token, public keys. Flash anything onto it. | There is no signing secret on a display. Revoke it in the app, as today. Reflashing by cable is not defended (optional Secure Boot, above). |
-| **A leaked maker key** | Sign firmware that displays trusting that key accept. | The attacker must still deliver it: through a compromised hub or app on that household's network, or by tricking the owner into uploading a package and pressing Update. The maker's next release retires the key and raises the counter; displays that install it are safe from then on. A recovery key means this needs no cable. |
+| **A leaked maker key** | Sign firmware that displays trusting that key accept. | The attacker must still deliver it: through a compromised hub or app on that household's network, or by tricking the owner into uploading a package and starting an update. The maker's next release retires the key and raises the counter; displays that install it are safe from then on. A recovery key means this needs no cable. |
 | **A network attacker** (same Wi-Fi, spoofed names or addresses) | Intercept, replay or alter traffic. | Pinned TLS, as for all display traffic: nothing reaches the display. Even without TLS, the signature and image hash would catch any change. |
 | **A malicious package** (aimed at a parser) | Send crafted bytes to the hub, app, tool or display. | Fixed-size header, hard length limits checked before reading, exact total length, streaming with nothing large held in memory. Hub, app and tool parse in Rust with every bound checked, and never interpret the image. A display parses a manifest only after its signature verified against a trusted key, and writes to flash only after every manifest check. The app writes USB parts as raw bytes at checked, non-overlapping offsets. |
 | **An interrupted download or a power cut** | — | The image goes to the spare partition; the running firmware is untouched until the image is complete and its hash matches. A power cut while writing leaves the old firmware booting. A power cut during the trial boot rolls back. The next attempt starts from the beginning. |

@@ -2,20 +2,20 @@
 
 A **helper** is anything that collects a number or a line of text somewhere and sends it to your hub: a script on a Raspberry Pi reading a soil sensor, a weather job, a build checker. The hub keeps the page and the displays show it. The hub doesn't care where the data came from.
 
-A helper is invited to one or more **feeds**. A feed is just a name, such as `garden-weather`. A page is fed by a feed when its source is a helper and it names the feed. Whatever a helper sends to a feed goes to every page of that feed whose kind matches.
+A helper is allowed to send to one or more **feeds**. A feed is just a name, such as `garden-weather`. A page is fed by a feed when its source is a helper and it names the feed. Whatever a helper sends to a feed goes to every page of that feed whose kind matches.
 
 ### Pages for a helper
 
-The manager makes helper pages from **templates** ([templates.md](templates.md)), such as usage limits and `pi-status/1`: in the manager, open **Pages**, then **Add from template**. The manager makes a page for a feed of your own too: open **Pages**, then **A page for your own helper**, and give it a title, a kind (one of the four shapes, or a custom kind such as `nearby-flights/1`) and the feed. It then shows how to feed it, on the hub's Pi or on another computer, with the commands to copy. The hub's admin API can make any page as well: `POST /v1/admin/pages` with, for example, `{"title": "Pi status", "kind": "big_number", "source": "helper", "feed": "pi-status"}`. `tools/pi-container-test/run.sh` shows a complete example. [`starters/helper/`](../starters/helper/) is a helper to copy, and [BUILDING-A-DISPLAY.md](../BUILDING-A-DISPLAY.md) is the place to start.
+The app makes helper pages from **templates** ([templates.md](templates.md)), such as usage limits and `pi-status/1`: in the app, open **Pages**, choose **New page**, then pick a template. The app makes a page for a feed of your own too: choose **New page**, then **Make a page for it**, and give it a title, a kind (one of the four shapes, or a custom kind such as `nearby-flights/1`) and the feed. It then shows how to feed it, on the hub's Pi or on another computer, with the commands to copy. The hub's admin API can make any page as well: `POST /v1/admin/pages` with, for example, `{"title": "Pi status", "kind": "big_number", "source": "helper", "feed": "pi-status"}`. `tools/pi-container-test/run.sh` shows a complete example. [`starters/helper/`](../starters/helper/) is a helper to copy, and [BUILDING-A-DISPLAY.md](../BUILDING-A-DISPLAY.md) is the place to start.
 
-## Pairing
+## Connecting a helper
 
-1. Make a helper string: on the hub, run `hubd pair-helper --feed garden-weather` (repeat `--feed` for more feeds). The manager's Settings makes one too, for the usage feeds or any other: tick the feeds (or type them), then **Create helper string**.
-2. On the helper's computer, run `hub-send login` and paste the string when asked. It is read from standard input, never from the command line, and works once, within 10 minutes.
+1. Make a helper code: on the hub, run `hubd pair-helper --feed garden-weather` (repeat `--feed` for more feeds). The app makes one too, for the usage feeds or any other: open **Hub**, choose **Connect a helper**, tick the feeds (or type them), then **Create helper code**.
+2. On the helper's computer, run `hub-send login` and paste the helper code when asked. It is read from standard input, never from the command line, and works once, within 10 minutes.
 
-`hub-send status` shows the hub, the feeds this helper may send to and recent activity. `hub-send logout` forgets the hub. Remove the helper in the manager's Settings to cut it off at the hub, or on the hub run `hubd helper list`, then `hubd helper revoke <id>`.
+`hub-send status` shows the hub, the feeds this helper may send to and recent activity. `hub-send logout` forgets the hub. To cut the helper off at the hub, remove it in the app under **Hub**, **Helpers**, or on the hub run `hubd helper list`, then `hubd helper revoke <id>`.
 
-**A helper on the hub's own Raspberry Pi** needs none of these steps: `sudo display-hub-helper add <name> --run <program>` pairs it, runs it on a timer and keeps it in a sandbox of its own, away from the hub's keys and data. See [Helpers on the Pi](deploy-raspberry-pi.md#helpers-on-the-pi).
+**A helper on the hub's own Raspberry Pi** needs none of these steps: `sudo display-hub-helper add <name> --run <program>` connects it, runs it on a timer and keeps it in a sandbox of its own, away from the hub's keys and data. See [Helpers on the Pi](deploy-raspberry-pi.md#helpers-on-the-pi).
 
 ## Sending
 
@@ -62,7 +62,7 @@ Settings are not secret: every helper of the feed can read them. Keep API keys a
 
 ## Own feeds only
 
-A helper's token can write only to the feeds it was invited for, and only to pages whose source is a helper and whose kind matches what it sent. The only thing it can read is the settings of those pages, as above. It can't read pages' content, change pages, or act as an admin or a display. A feed it wasn't invited for is refused with a 403, for reading and for sending.
+A helper's token can write only to the feeds it is allowed to send to, and only to pages whose source is a helper and whose kind matches what it sent. The only thing it can read is the settings of those pages, as above. It can't read pages' content, change pages, or act as an admin or a display. A feed it isn't allowed to send to is refused with a 403, for reading and for sending.
 
 ## Headless services: the file store
 

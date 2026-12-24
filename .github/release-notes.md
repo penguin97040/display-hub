@@ -1,5 +1,5 @@
-{{PREVIEW}}**Display Hub {{VERSION}}**, a preview. It works, but it's young: expect rough edges. The installer backs your hub up before an upgrade. The downloads include the official firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) display: the app offers it in **Install firmware**.
-{{STABLE}}**Display Hub {{VERSION}}**. The installer backs your hub up before an upgrade. The downloads include the official firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) display: the app offers it in **Install firmware**.
+{{PREVIEW}}**Display Hub {{VERSION}}**, a preview. It works, but it's young: expect rough edges. The installer backs your hub up before an upgrade. The downloads include the official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) display: the app offers it when you choose **Add a display**.
+{{STABLE}}**Display Hub {{VERSION}}**. The installer backs your hub up before an upgrade. The downloads include the official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) display: the app offers it when you choose **Add a display**.
 
 <!-- Write what's new in this release here, then publish. -->
 
@@ -18,7 +18,7 @@ The apps aren't signed (that costs money every year), so Windows and macOS warn 
 
 ## Set up or upgrade the hub on the Pi
 
-In a terminal on the Pi, run this one line. The desktop app's first-run guide shows the same line, with a Copy button.
+In a terminal on the Pi, run this one line. The desktop app's first-time setup shows the same line, with a **Copy command** button.
 
 ```sh
 d=$(mktemp -d) && cd "$d" && curl -fsSL -o '{{PI_TARBALL}}' '{{PI_URL}}' && echo '{{PI_SHA256}}  {{PI_TARBALL}}' | sha256sum -c - && tar -xzf '{{PI_TARBALL}}' && sudo bash display-hub-pi/install.sh

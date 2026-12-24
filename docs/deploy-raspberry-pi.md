@@ -1,13 +1,13 @@
 # Running the hub on a Raspberry Pi
 
-`hubd` runs on a Raspberry Pi 5 (a Pi 4 works too) as a systemd service, around the clock. Displays and the desktop manager reach it over HTTPS on port 8443 on your local network.
+`hubd` runs on a Raspberry Pi 5 (a Pi 4 works too) as a systemd service, around the clock. Displays and the desktop app reach it over HTTPS on port 8443 on your local network.
 
 **What has been tested:** the installer, the service, restarts, a crash, a network cut, a reboot, a bad setting, backup and restore, helpers in their sandboxes, an upgrade and an uninstall. They ran in Debian Bookworm and Trixie containers with systemd (`tools/pi-container-test/run.sh`, also in CI). The ARM64 binaries were also run under emulation against Bookworm's and Trixie's own C libraries. It has also been installed and upgraded several times on a real Raspberry Pi 5 running Trixie. The last section lists what to watch for.
 
 ## What you need
 
 - A Raspberry Pi running **Raspberry Pi OS Lite (64-bit)**, Bookworm or Trixie, with SSH turned on. In Raspberry Pi Imager, choose the OS, then **Edit settings**: set a host name (`raspberrypi` is assumed below), a user, Wi-Fi or Ethernet, and **Enable SSH** with a password or your public key.
-- The Pi and your PC on the same network.
+- The Pi and your computer on the same network.
 - **Recommended:** a fixed address for the Pi. In your router's settings, reserve its current address for it (often called a "DHCP reservation" or "static lease").
 
 ## 1. Connect over SSH, and check the Pi's key
@@ -18,11 +18,11 @@ From PowerShell on Windows (OpenSSH is built in), or a terminal elsewhere:
 ssh <user>@raspberrypi.local
 ```
 
-The first time, SSH shows the Pi's key fingerprint and asks whether to trust it. **This check matters:** the pairing string you'll copy over this connection carries the hub's key, so the pairing is only as trustworthy as this SSH connection. If you can, compare it with the fingerprint shown on the Pi's own screen and keyboard: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+The first time, SSH shows the Pi's key fingerprint (a short code that identifies the key) and asks whether to trust it. **This check matters:** the pairing code you'll copy over this connection carries the hub's key, so connecting is only as trustworthy as this SSH connection. If you can, compare it with the fingerprint shown on the Pi's own screen and keyboard: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 
 ## 2. Install with one line
 
-The desktop app from a [release](https://github.com/penguin97040/display-hub/releases) shows one line in its first-run guide, with a **Copy** button. The notes on the release page show the same line. Paste it into the Pi's terminal, over the SSH connection from step 1. For version 0.1.0 it looks like this, with the real checksum where `<checksum>` is:
+The desktop app from a [release](https://github.com/penguin97040/display-hub/releases) shows one line in first-time setup (**Install the hub**), with a **Copy command** button. The notes on the release page show the same line. Paste it into the Pi's terminal, over the SSH connection from step 1. For version 0.1.0 it looks like this, with the real checksum (a short code that proves the download is the right file) where `<checksum>` is:
 
 ```sh
 d=$(mktemp -d) && cd "$d" && curl -fsSL -o 'display-hub-pi-arm64-0.1.0.tar.gz' 'https://github.com/penguin97040/display-hub/releases/download/v0.1.0/display-hub-pi-arm64-0.1.0.tar.gz' && echo '<checksum>  display-hub-pi-arm64-0.1.0.tar.gz' | sha256sum -c - && tar -xzf 'display-hub-pi-arm64-0.1.0.tar.gz' && sudo bash display-hub-pi/install.sh
@@ -39,7 +39,7 @@ It downloads that release's `display-hub-pi` folder into a new, private folder u
 5. Keeps a copy of itself and of the optional firewall rule in `/usr/local/share/display-hub/`, so the folder it ran from can be deleted (see [Removing](#removing) and [the firewall](#5-optional-settings-and-firewall)).
 6. On first start, the hub makes its identity: an ECDSA key and certificate in `/var/lib/display-hub/identity/`, readable only by the service.
 7. Prints `hubd check`. An unsynchronised clock is normal for a minute after boot.
-8. On a first install only, ends by printing a pairing string (the `dh1.…` line), ready for step 4. It is shown on the terminal only: the installer doesn't save it or send it to the log. An upgrade doesn't print one.
+8. On a first install only, ends by printing a pairing code (the `dh1.…` line), ready for step 4. It is shown on the terminal only: the installer doesn't save it or send it to the log. An upgrade doesn't print one.
 
 ## 3. Or copy the files over yourself
 
@@ -59,7 +59,7 @@ You need a folder holding the two ARM64 programs, `hubd` (the hub) and `hub-send
 
   The `.2.36` suffix builds against the C library of Raspberry Pi OS Bookworm, so one build runs on Bookworm and Trixie. A program built on the Pi itself, or by a newer distribution, may not run on Bookworm.
 
-Copy it over from a terminal on your PC (not the one connected to the Pi), then connect again:
+Copy it over from a terminal on your computer (not the one connected to the Pi), then connect again:
 
 ```powershell
 scp -r dist\display-hub-pi <user>@raspberrypi.local:
@@ -74,17 +74,17 @@ sudo bash display-hub-pi/install.sh
 
 It does what step 2's installer does ([above](#what-the-installer-does)).
 
-## 4. Pair the desktop manager
+## 4. Connect the desktop app
 
-After a first install, the installer has just printed a pairing string: skip to the copying below. If it has run out (it lasts 10 minutes), or you are pairing another PC, make a new one on the Pi:
+After a first install, the installer has just printed a pairing code: skip to the copying below. If it has run out (it lasts 10 minutes), or you are connecting another computer, make a new one on the Pi:
 
 ```sh
 sudo -u display-hub hubd pair-admin
 ```
 
-Copy the `dh1.…` line, paste it into the desktop manager and choose **Pair**. It works once, within 10 minutes. The manager then remembers the hub, and connects to it by the address in the string (`raspberrypi.local` by default).
+Copy the `dh1.…` line, paste it into the app (step 3 of setup, **Connect this app**) and choose **Connect to hub**. It works once, within 10 minutes. The app then remembers the hub, and connects to it by the address in the code (`raspberrypi.local` by default).
 
-Some PCs can't look up `.local` names, especially Windows with a VPN connected, or a PC on two networks at once (for example Ethernet and Wi-Fi). If the manager says it can't find the hub's name, make a string with the Pi's address instead (`hostname -I` on the Pi shows it): `sudo -u display-hub hubd pair-admin --host 192.168.1.20`. `pair-admin` prints this command for you when the hub knows its address (see `advertise_hosts` below).
+Some computers can't look up `.local` names, especially Windows with a VPN connected, or a computer on two networks at once (for example Ethernet and Wi-Fi). If the app says it can't find the hub's name, make a pairing code with the Pi's address instead (`hostname -I` on the Pi shows it): `sudo -u display-hub hubd pair-admin --host 192.168.1.20`. `pair-admin` prints this command for you when the hub knows its address (see `advertise_hosts` below).
 
 ## 5. Optional: settings and firewall
 
@@ -119,11 +119,11 @@ The example helper sends the Pi's CPU temperature as a "big number" page. On the
 sudo display-hub-helper add pi-status --run /usr/local/share/display-hub/helpers/pi-status
 ```
 
-It pairs the helper with the hub, runs it once and shows what happened. From then on it runs every 5 minutes, and after every restart.
+It connects the helper to the hub, runs it once and shows what happened. From then on it runs every 5 minutes, and after every restart.
 
-The hub shows what a helper sends on pages of the same kind whose content comes from a helper ("Filled by a helper" in the manager) and whose feed is the helper's, here `pi-status`. "Updated 1 page: pi-status" means such a page exists and now has the temperature.
+The hub shows what a helper sends on pages of the same kind whose content comes from a helper (**A helper** under **Where the data comes from** in the app) and whose feed is the helper's, here `pi-status`. "Updated 1 page: pi-status" means such a page exists and now has the temperature.
 
-**Making the page:** in the desktop manager, open **Pages**, choose **Add from template**, then **Pi status**. The manager adds the page, then shows the command above with a **Copy** button. Run it once on the Pi. Until it has run, the page says it is waiting for the helper's first update. (For developers: `POST /v1/admin/pages` with `{"title": "Pi status", "kind": "big_number", "source": "helper", "feed": "pi-status"}` makes the same page; `tools/pi-container-test/run.sh` does this.)
+**Making the page:** in the desktop app, open **Pages**, choose **New page**, then **Pi status**, then **Add page**. The app then shows the command above with a **Copy command** button. Run it once on the Pi. Until it has run, the page says "Waiting for its helper". (For developers: `POST /v1/admin/pages` with `{"title": "Pi status", "kind": "big_number", "source": "helper", "feed": "pi-status"}` makes the same page; `tools/pi-container-test/run.sh` does this.)
 
 ### Your own helper
 
@@ -141,7 +141,7 @@ sudo display-hub-helper add garden-weather --run /home/<user>/garden-weather --e
 
 - **The name** (here `garden-weather`) is lower case, with letters, digits and single hyphens, 20 characters at most. It is also the feed the helper sends to. To send to other feeds, add `--feed <feed>` for each.
 - **`--every`** is how often it runs: 5 minutes unless you say, between once a minute and once a day (`1min`, `15min`, `2h`, `1d`).
-- **The program is copied**, so changing your file later changes nothing until you run `sudo display-hub-helper update garden-weather --run /home/<user>/garden-weather`. It keeps its pairing.
+- **The program is copied**, so changing your file later changes nothing until you run `sudo display-hub-helper update garden-weather --run /home/<user>/garden-weather`. It stays connected to the hub.
 - **What it gets:** `DISPLAY_HUB_HELPER` (its name), `DISPLAY_HUB_FEEDS` (its feeds, separated by spaces) and its own folder, `HUB_SEND_DIR`, where it may keep files between runs.
 - **Limits:** each run has 2 minutes, 128 MB of memory and half of one processor. It can't read `/home`, and most of `/proc` is hidden (for example `/proc/loadavg`). It may reach other devices on your network as well as the internet.
 - **A program that needs a password or key of its own**, such as a weather service's API key, isn't covered by `display-hub-helper` yet.
@@ -156,7 +156,7 @@ sudo display-hub-helper add garden-weather --run /home/<user>/garden-weather --e
 | Read its log | `sudo display-hub-helper logs pi-status` (add `--follow` to keep watching; Ctrl+C stops) |
 | Replace its program | `sudo display-hub-helper update pi-status --run <program>` |
 | Remove it | `sudo display-hub-helper remove pi-status` |
-| See every helper the hub knows, including PCs | `sudo -u display-hub hubd helper list` |
+| See every helper the hub knows, including computers | `sudo -u display-hub hubd helper list` |
 
 `remove` stops the helper, cuts it off at the hub (its token stops working at once) and deletes its program, folder and token. Its pages keep their last figures until they go stale. To pause a helper instead: `sudo systemctl disable --now display-hub-helper@pi-status.timer`, and `enable --now` to carry on.
 
@@ -167,24 +167,24 @@ sudo display-hub-helper add garden-weather --run /home/<user>/garden-weather --e
 | See whether it's running | `systemctl status display-hub` |
 | Read its log | `journalctl -u display-hub -f` (Ctrl+C to stop) |
 | Check the setup | `sudo -u display-hub hubd check` |
-| See the key fingerprint, to compare with the manager's Settings | `sudo -u display-hub hubd fingerprint` |
-| List or cut off paired PCs | `sudo -u display-hub hubd admin list`, then `sudo -u display-hub hubd admin revoke <id>` |
+| See the key fingerprint, to compare with the app: **Settings**, **General**, **Show key details** | `sudo -u display-hub hubd fingerprint` |
+| List or cut off connected computers | `sudo -u display-hub hubd admin list`, then `sudo -u display-hub hubd admin revoke <id>` |
 | Check on helpers | `sudo display-hub-helper list` (see [Helpers on the Pi](#helpers-on-the-pi)) |
-| Let a firmware maker's computer upload packages, without the app | `sudo -u display-hub hubd pair-publisher` (see [Firmware packages](#firmware-packages)) |
+| Let a Display firmware maker's computer upload Display firmware files, without the app | `sudo -u display-hub hubd pair-publisher` (see [Display firmware files](#display-firmware-files)) |
 | Restart | `sudo systemctl restart display-hub` |
 
-## Firmware packages
+## Display firmware files
 
-Signed firmware updates reach displays through the hub ([firmware-updates.md](firmware-updates.md)). The hub keeps the packages it is given in `/var/lib/display-hub/firmware/`, one owner-only file per package, named by its SHA-256. The service already may write there: it is inside its state folder, so the unit needs nothing extra.
+Signed Display firmware updates reach displays through the hub ([firmware-updates.md](firmware-updates.md)). The hub keeps the Display firmware files it is given in `/var/lib/display-hub/firmware/`, readable by their owner only, each named by its SHA-256 (a checksum worked out from the file's contents). The service already may write there: it is inside its state folder, so the unit needs nothing extra.
 
-- **Limits:** 3 packages for each kind of display (a fourth replaces that kind's lowest version that isn't on offer), 256 MiB in all, and the hub refuses an upload that would leave less than 64 MiB free on the SD card.
-- **Memory:** uploads and downloads stream through a 64 KiB buffer, so a 16 MiB package never sits in the hub's memory, and the service's `MemoryMax=256M` is plenty. Files written pass through the kernel's page cache, which counts towards that limit but is given back under pressure.
-- **Who can add one:** the app, or a maker's `hub-firmware` tool paired as a *publisher*. To make a publisher string on the Pi: `sudo -u display-hub hubd pair-publisher`, with `--host <address>` if the maker's computer can't find the Pi's `.local` name. It works once, within 10 minutes, and the publisher can only add and list packages. Revoke publishers in the app.
-- **Nothing installs by itself:** an update goes to a display only when you press **Update** for it, and the display checks the signature with its own keys before it writes anything.
+- **Limits:** 3 files for each kind of display (a fourth replaces that kind's lowest version that isn't on offer), 256 MiB in all, and the hub refuses an upload that would leave less than 64 MiB free on the SD card.
+- **Memory:** uploads and downloads stream through a 64 KiB buffer, so a 16 MiB file never sits in the hub's memory, and the service's `MemoryMax=256M` is plenty. Data written passes through the kernel's page cache, which counts towards that limit but is given back under pressure.
+- **Who can add one:** the app, or a maker's `hub-firmware` tool connected as a *publisher*. To make a publisher code on the Pi: `sudo -u display-hub hubd pair-publisher`, with `--host <address>` if the maker's computer can't find the Pi's `.local` name. It works once, within 10 minutes, and the publisher can only add and list Display firmware files. Remove publishers in the app under **Settings**, **Advanced**.
+- **Nothing installs by itself:** an update goes to a display only when you choose **Update over Wi-Fi** on its card (or **Install another version…** in its menu), and the display checks the signature with its own keys before it writes anything.
 
 ## Backups
 
-The hub's identity is what every display and PC trusts. If it's lost, each of them has to be set up again. So back it up, and keep the backup as safe as the Pi: **it contains the private key**.
+The hub's identity is what every display and computer trusts. If it's lost, each of them has to be set up again. So back it up, and keep the backup as safe as the Pi: **it contains the private key**.
 
 ```sh
 sudo install -d -m 0700 -o display-hub -g display-hub /var/backups/display-hub
@@ -200,7 +200,7 @@ sudo chown "$USER" ~/display-hub-backup.tgz
 
 `umask 077` makes the copy readable by you alone; a plain `sudo tar` would leave it readable by everyone on the Pi.
 
-Then, from your PC:
+Then, from your computer:
 
 ```powershell
 scp <user>@raspberrypi.local:display-hub-backup.tgz .
@@ -227,9 +227,9 @@ The installer also backs up automatically before every upgrade, into `/var/backu
 
 `--replace` moves the empty hub aside into `/var/lib/display-hub/replaced-<time>/` rather than deleting it.
 
-Firmware packages aren't in the backup either: they are large, and can be uploaded again. After a restore, the hub forgets any package whose file is missing.
+Display firmware files aren't in the backup either: they are large, and can be uploaded again. After a restore, the hub forgets any Display firmware file that is missing.
 
-Helpers on the Pi aren't in the backup. On a new SD card or Pi, set them up again with `display-hub-helper add`. The old ones are still listed by `sudo -u display-hub hubd helper list`; cut them off with `sudo -u display-hub hubd helper revoke <id>`. Displays and the manager carry on as before, because the key is the same. If the Pi's address changed, they find it through the other addresses they know, or you can pair the manager again.
+Helpers on the Pi aren't in the backup. On a new SD card or Pi, set them up again with `display-hub-helper add`. The old ones are still listed by `sudo -u display-hub hubd helper list`; cut them off with `sudo -u display-hub hubd helper revoke <id>`. Displays and the app carry on as before, because the key is the same. If the Pi's address changed, they find it through the other addresses they know, or you can connect the app again.
 
 ## Upgrading
 
@@ -265,7 +265,7 @@ These couldn't be tested without one. They're also in `USER_INSTRUCTIONS.md`.
 - `install.sh` finishes with "Display Hub is running", and `hubd check` shows no problems except perhaps the clock in the first minute.
 - `systemd-analyze security display-hub` reports about 1.0 ("OK").
 - The example helper (see [Try the example](#try-the-example)): `sudo display-hub-helper run-now pi-status` succeeds, and `sudo cat /sys/class/thermal/thermal_zone0/temp` shows a number (the temperature in thousandths of a degree), so its page shows a real temperature rather than "No temperature sensor". `systemd-analyze security display-hub-helper@pi-status` reports about 1.1 ("OK").
-- `hubd check` says the clock is synchronised once the Pi is online. The service can't make the system call it prefers for this, so it relies on systemd-timesyncd, which Raspberry Pi OS uses by default. If you've swapped in chrony or ntpd, the manager shows the clock as "Unknown". That's harmless.
-- After `sudo reboot`, the service is back within a minute, and the manager reconnects.
+- `hubd check` says the clock is synchronised once the Pi is online. The service can't make the system call it prefers for this, so it relies on systemd-timesyncd, which Raspberry Pi OS uses by default. If you've swapped in chrony or ntpd, the app shows the clock as "Not known". That's harmless.
+- After `sudo reboot`, the service is back within a minute, and the app reconnects.
 - Pull the power while it runs, then power it back on. It starts again with its data intact. SQLite runs with full synchronous writes and the identity is written atomically, but only a real power cut proves it.
 - Memory, with the service running: `systemctl status display-hub` shows its memory use, which should be well under the 256 MB limit, likely under 20 MB.

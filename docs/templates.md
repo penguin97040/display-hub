@@ -1,12 +1,12 @@
 # Templates: ready-made pages with a short form
 
-A **template** describes a kind of page someone might want, such as "usage limits" or "Pi status", as a small JSON file. It has a short **settings form** (the questions to ask, such as "Which service?") and a list of the **pages** the answers make. The desktop manager shows the form, checks the answers and adds the pages: in **Pages**, choose **Add from template**. For now the manager offers only its built-in templates; loading one from a file comes later. [`starters/helper/template.json`](../starters/helper/template.json) is a small example.
+A **template** describes a kind of page someone might want, such as "usage limits" or "Pi status", as a small JSON file. It has a short **settings form** (the questions to ask, such as "Which service?") and a list of the **pages** the answers make. The desktop app shows the form, checks the answers and adds the pages: in **Pages**, choose **New page**. For now the app offers only its built-in templates; loading one from a file comes later. [`starters/helper/template.json`](../starters/helper/template.json) is a small example.
 
 A template holds no code. It is only fields, options, simple conditions and `{key}` placeholders, so a template from anywhere can't run anything on your computer or the hub.
 
 Each page made from a template remembers the template's id and the answers (its **settings**). The page's helper can read them back, so one helper program can serve pages set up in different ways (see [helpers.md](helpers.md#reading-the-pages-settings)).
 
-**Settings are not secret.** Every helper invited for a page's feed can read them, and they show in the manager. Never ask for API keys, passwords or tokens in a template. A helper that needs one keeps it on its own computer.
+**Settings are not secret.** Every helper allowed to send to a page's feed can read them, and they show in the app. Never ask for API keys, passwords or tokens in a template. A helper that needs one keeps it on its own computer.
 
 ## The templates that come with Display Hub
 
@@ -14,7 +14,7 @@ They are in `crates/templates/templates/`:
 
 | Id | Makes |
 |---|---|
-| `usage-limits/1` | A usage-limit meter for Claude Max, ChatGPT Plus or OpenCode Go Plus, exactly as the manager's "Add page" does today. "Helper" is offered only for Claude Max and ChatGPT Plus. |
+| `usage-limits/1` | A usage-limit meter for Claude Max, ChatGPT Plus or OpenCode Go Plus. **A helper** is offered only for Claude Max and ChatGPT Plus. |
 | `pi-status/1` | A big number page for the `pi-status` helper on the hub's Pi, with the one command that starts that helper. |
 | `big-number/1`, `short-text/1`, `list/1`, `meter/1` | One typed-in page of each ready-made shape. |
 
@@ -68,9 +68,9 @@ Unknown fields are refused, so a typing mistake is caught rather than ignored. A
 | Field | Required | What it is |
 |---|---|---|
 | `id` | yes | A name and a version, written like a custom kind: lower-case letters, digits and hyphens, then `/` and a number from 1, such as `usage-limits/1`. Give a changed template a new version, so pages made from the old one can still be told apart. |
-| `name` | yes | What the manager calls it, up to 48 characters. |
+| `name` | yes | What the app calls it, up to 48 characters. |
 | `description` | yes | One or two plain sentences saying what the pages show, up to 280 characters. |
-| `setup` | no | One step the owner takes once by hand, such as starting a helper: `help` (where and why, up to 280 characters) and `command` (exactly what to type, up to 500 characters). The manager will show the command with a Copy button. |
+| `setup` | no | One step the owner takes once by hand, such as starting a helper: `help` (where and why, up to 280 characters) and `command` (exactly what to type, up to 500 characters). The app shows the command with a Copy button after adding the page. |
 | `settings` | no | The form: up to 20 settings, in the order shown. |
 | `pages` | yes | The pages the answers make: 1 to 10, in order. |
 
@@ -133,7 +133,7 @@ A `when` (on an option or a page) names one or more settings, each with a value 
 
 It matches when every setting named has one of the values listed. A multi-choice setting matches when any of its chosen options is listed. Only choice, multi-choice and yes/no settings can be tested, and only with values they can have. An option can't depend on its own setting.
 
-When an answer picks an option whose condition doesn't match, the form refuses it with a sentence such as "Helper isn't available when Service is OpenCode Go Plus." If the answers make no pages at all, the form says so.
+When an answer picks an option whose condition doesn't match, the form refuses it with a sentence such as "A helper isn't available when Service is OpenCode Go Plus." If the answers make no pages at all, the form says so.
 
 ## In code
 

@@ -4,7 +4,7 @@ Little screens around the house that show what you care about: the weather, a bu
 
 - **A hub** runs on a small computer that stays on, such as a Raspberry Pi. It keeps the pages and hands them out.
 - **Displays** are small ESP32 screens (an ESP32 is a cheap Wi-Fi chip). Each one fetches its pages from the hub over your home Wi-Fi, and swipes between them.
-- **The desktop app** (`hub-manager`) sets everything up: it pairs with the hub, adds displays over a USB cable, chooses which pages each one shows, and installs firmware (the program inside a display) and its updates.
+- **The desktop app** (`hub-manager`) sets everything up: it connects to the hub, adds displays over a USB cable, chooses which pages each one shows, and installs Display firmware (the software inside a display) and updates it over Wi-Fi.
 - **Helpers** are small programs that collect data and send it to the hub through one simple door (`hub-send`). Anyone can write one.
 
 Everything stays on your own network. The hub never goes on the internet, nothing goes through a cloud service, and each display trusts only your hub. Every figure on a screen says where it came from: typed in, reported, estimated or demo.
@@ -23,7 +23,7 @@ The app doesn't need to stay open. When your computer is off, the displays keep 
 ## What you need
 
 - **An always-on computer for the hub.** A Raspberry Pi is recommended: the hub is tested on a Raspberry Pi 5 with Raspberry Pi OS Lite (64-bit).
-- **A display.** The first supported one is the Waveshare ESP32-S3-Touch-AMOLED-1.8, the V2 board (the revision is marked on the back), with a USB-C cable to set it up. The desktop app installs its official firmware, which is in [firmware/](firmware/README.md). Without a board, the display simulator stands in for one.
+- **A display.** The first supported one is the Waveshare ESP32-S3-Touch-AMOLED-1.8, the V2 board (the revision is marked on the back), with a USB-C cable to set it up. The desktop app installs its official Display firmware, which is in [firmware/](firmware/README.md). Without a board, the display simulator stands in for one.
 - **A computer for the app.** Windows and Linux work today. macOS support is being added.
 - **Wi-Fi** on 2.4 GHz, which ESP32 displays need, with the hub and the displays on the same network.
 
@@ -46,14 +46,14 @@ You need [Rust](https://rustup.rs). `rust-toolchain.toml` pins the version, and 
 
 2. **Put the hub on a Raspberry Pi.** [docs/deploy-raspberry-pi.md](docs/deploy-raspberry-pi.md) walks through it, from building the files to backups.
 
-3. **Run the desktop app** and pair it with the hub. [docs/developer-setup.md](docs/developer-setup.md) has what Linux and Windows need to build it, and [docs/windows-testing.md](docs/windows-testing.md) is a step-by-step tour of the app with a simulated display.
+3. **Run the desktop app** and connect it to the hub. [docs/developer-setup.md](docs/developer-setup.md) has what Linux and Windows need to build it, and [docs/windows-testing.md](docs/windows-testing.md) is a step-by-step tour of the app with a simulated display.
 
 ## Pages
 
 A page is what a display shows on one screen. Each page has a title and a **kind**:
 
 - one of four ready-made shapes: a **meter** (up to six bars), a **big number**, a **short text** or a **list**; or
-- a **custom** kind of your own, such as `nearby-flights/1`, drawn by firmware that knows it.
+- a **custom** kind of your own, such as `nearby-flights/1`, drawn by Display firmware that knows it.
 
 A page's content can be typed in from the app, sent by a helper, or sample content for trying things out. The app adds pages from **templates**: ready-made page sets with a short form, such as "Pi status" or "Usage limits". It also makes a page for a helper of your own: you give the kind and the feed, and it shows how to feed it.
 
@@ -61,7 +61,7 @@ Each display can show any of the hub's pages. They all share one page order toda
 
 ## For makers
 
-You can build on Display Hub without changing it: a **helper** that sends your own data, a **template** that offers pages with a short form, or **firmware** for a new kind of display. Start with [BUILDING-A-DISPLAY.md](BUILDING-A-DISPLAY.md). There is a starter helper to copy in [starters/helper/](starters/helper/).
+You can build on Display Hub without changing it: a **helper** that sends your own data, a **template** that offers pages with a short form, or **Display firmware** for a new kind of display. Start with [BUILDING-A-DISPLAY.md](BUILDING-A-DISPLAY.md). There is a starter helper to copy in [starters/helper/](starters/helper/).
 
 ### Using an AI agent
 
@@ -74,24 +74,24 @@ https://github.com/penguin97040/display-hub
 Read the repository first, in this order: README.md, then BUILDING-A-DISPLAY.md, then the
 documents it points to for what I am making (docs/helpers.md for a helper, docs/templates.md
 for a template, and docs/protocol-v1.md, docs/firmware-handoff.md and docs/firmware-updates.md
-for display firmware). docs/protocol-v1.md is the contract between the hub and a display.
+for Display firmware). docs/protocol-v1.md is the contract between the hub and a display.
 Follow "The rules not to break" in BUILDING-A-DISPLAY.md exactly.
 
 Then build what fits what I describe:
 - a helper: a small program that collects data and sends it to a page with hub-send
   (start from starters/helper/);
 - a template: a JSON file that describes pages and a short settings form;
-- firmware for a display that Display Hub doesn't support yet, signed with hub-firmware
-  (start from the official firmware in firmware/, and read firmware/README.md).
+- Display firmware for a display that Display Hub doesn't support yet, signed with hub-firmware
+  (start from the official Display firmware in firmware/, and read firmware/README.md).
 
 Before writing code, ask me what I want to see and on which display. Keep it simple and
-explain things in plain words. Never ask me to paste a token, pairing string or password into
+explain things in plain words. Never ask me to paste a token, pairing code or password into
 this chat: I will paste those into the terminal myself when a command asks for one.
 
 You are done when the checks in "The finish line" of BUILDING-A-DISPLAY.md pass for what you
 built. For a helper: it sends to a real hub (hubd serve with a scratch data folder) through
-hub-send, and the page shows in display-simulator. For firmware: it passes the conformance
-vectors in protocol/v1, behaves like display-simulator, and its package passes
+hub-send, and the page shows in display-simulator. For Display firmware: it passes the conformance
+vectors in protocol/v1, behaves like display-simulator, and its Display firmware file passes
 hub-firmware inspect. If you changed anything in the Display Hub repository itself, cargo test
 must pass too. Then tell me exactly what you ran and what happened.
 
@@ -104,17 +104,17 @@ This is under active development. The first releases are previews: they work, bu
 
 | Part | Where it stands |
 |---|---|
-| The hub, `hubd` | Working: HTTPS with a pinned identity, pairing, displays, pages, helpers and firmware packages. Tested on a Raspberry Pi 5, in Raspberry Pi OS containers, and with an mbedTLS client (the TLS library ESP32 firmware uses). |
-| The desktop app, `hub-manager` | Working on Windows and Linux: pairing, pages from templates and for your own helpers, typed-in content, which pages each display shows, adding displays over USB, and installing and updating firmware. Adding a display and updating it have been tried with the simulator and with real displays running the official firmware. macOS is being added. |
+| The hub, `hubd` | Working: HTTPS with a pinned identity, pairing codes, displays, pages, helpers and Display firmware files. Tested on a Raspberry Pi 5, in Raspberry Pi OS containers, and with an mbedTLS client (the TLS library ESP32 Display firmware uses). |
+| The desktop app, `hub-manager` | Working on Windows and Linux: connecting to the hub, pages from templates and for your own helpers, typed-in content, which pages each display shows, adding displays over USB, and installing and updating Display firmware. Adding a display and updating it have been tried with the simulator and with real displays running the official Display firmware. macOS is being added. |
 | Display protocol v1 (`docs/protocol-v1.md`, `protocol/v1`) | Written, with JSON Schemas, examples and conformance vectors. `display-simulator` is the reference display. |
 | Helpers: `hub-send` and helpers on the Pi | Working, tested against a real hub. Helpers on the Pi each run in a sandbox of their own: [docs/helpers.md](docs/helpers.md). |
 | Templates | The format and the built-in templates work in the app. The app can't yet load a template from a file: [docs/templates.md](docs/templates.md). |
-| Signed firmware updates | The hub, the app, the signing tool (`hub-firmware`) and the simulator are done: [docs/firmware-updates.md](docs/firmware-updates.md). An update has been delivered to the simulator through a real Pi, and to real displays running the official firmware, including going back by itself after a failed trial boot. |
-| Official firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 | Working, on the V2 board: [firmware/README.md](firmware/README.md). Tested on real boards: setup over USB, encrypted storage, Wi-Fi, enrolment, pages, factory reset and signed updates with rollback. It comes with the app downloads. |
+| Signed Display firmware updates | The hub, the app, the signing tool (`hub-firmware`) and the simulator are done: [docs/firmware-updates.md](docs/firmware-updates.md). An update has been delivered to the simulator through a real Pi, and to real displays running the official Display firmware, including going back by itself after a failed trial boot. |
+| Official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 | Working, on the V2 board: [firmware/README.md](firmware/README.md). Tested on real boards: setup over USB, encrypted storage, Wi-Fi, enrolment, pages, factory reset and signed updates with rollback. It comes with the app downloads. |
 | The usage-limits example (`apps/usage-helper`, `crates/usage`) | Forwards subscription usage figures that tools on your computer already report. Tested against stand-ins, not yet with the live tools: [docs/providers.md](docs/providers.md). |
 
 [docs/developer-setup.md](docs/developer-setup.md) covers building, testing and the platform details, and [docs/security.md](docs/security.md) how it is kept safe. To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-MIT, in [LICENSE](LICENSE). The Geist fonts in `assets/fonts` are under the SIL Open Font License (`assets/fonts/OFL-Geist.txt`). `vendor/gpui-pre-windows` is Apache-2.0, as described in [vendor/README.md](vendor/README.md). Every download also carries [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), with the licences and copyright notices of the other people's work in it: the fonts, the parts of the official firmware and the Rust crates.
+MIT, in [LICENSE](LICENSE). The Geist fonts in `assets/fonts` are under the SIL Open Font License (`assets/fonts/OFL-Geist.txt`). `vendor/gpui-pre-windows` is Apache-2.0, as described in [vendor/README.md](vendor/README.md). Every download also carries [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), with the licences and copyright notices of the other people's work in it: the fonts, the parts of the official Display firmware and the Rust crates.

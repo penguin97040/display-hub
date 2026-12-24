@@ -51,7 +51,7 @@ Schemas: `enrol-request.schema.json` and `enrol-response.schema.json`.
 
 ## `POST /v1/device/heartbeat`
 
-This is optional and authenticated. Its body has the same four `device` fields as enrolment (`heartbeat.schema.json`). The hub records at most one a minute, keeping only these fields and the time last seen, which the desktop manager shows. Send one after start-up and then hourly. The answer is `204`.
+This is optional and authenticated. Its body has the same four `device` fields as enrolment (`heartbeat.schema.json`). The hub records at most one a minute, keeping only these fields and the time last seen, which the desktop app shows. Send one after start-up and then hourly. The answer is `204`.
 
 Firmware that supports signed updates adds an optional `firmware` member to the `device` object, in enrolment, every heartbeat and the USB `hello`: its trusted key ids, security floor, spare partition size and, optionally, what is left of its attempt budget (see [Signed firmware updates](#signed-firmware-updates)). A hub that finds the member malformed ignores it and keeps the rest of the report. A heartbeat naming the version a display has been offered also tells the hub the update installed, if the display's own report was lost, unless a `rolled_back` or `failed` report for that offer arrives later. So new firmware on its trial boot sends no heartbeat until it is marked good.
 
@@ -61,7 +61,7 @@ No authentication. It returns `{"status": "ok", "protocol_versions": [1]}` and n
 
 ## `GET /v1/device/snapshot`
 
-Returns the display's dashboard. It requires the display's token, and the hub takes the display's identity from that token only, never from anything the request names. Without a valid token the answer is `401` with `unauthorised`, or `token_revoked` once the display has been removed in the manager.
+Returns the display's dashboard. It requires the display's token, and the hub takes the display's identity from that token only, never from anything the request names. Without a valid token the answer is `401` with `unauthorised`, or `token_revoked` once the display has been removed in the app.
 
 ```json
 {
@@ -95,7 +95,7 @@ Returns the display's dashboard. It requires the display's token, and the hub ta
 |---|---|
 | `generated_at` | When the hub built the snapshot, by the hub's clock. All ages are measured from it. |
 | `refresh_after_seconds` | How long to wait before the next poll (30-3600). Add jitter of ±10%. |
-| `pages` | Exactly the pages to show, in order. There are at most 10. An empty list means "no pages yet". Each display gets its own list: the pages ticked for it in the manager, in the hub's one shared order, up to the first 10. |
+| `pages` | Exactly the pages to show, in order. There are at most 10. An empty list means "no pages yet". Each display gets its own list: the pages ticked for it in the app, in the hub's one shared order, up to the first 10. |
 | `firmware_update` | Optional, and present only while the display has an open firmware offer: `{"offer_id", "package_id", "size"}`. A display that doesn't support signed updates ignores it; one that can't make sense of it reads it as absent. See [Signed firmware updates](#signed-firmware-updates). |
 
 ### A page
@@ -258,7 +258,7 @@ Errors are JSON: `{"error": {"code": "...", "message": "..."}}`. The `message` i
 
 | Codes | Display action |
 |---|---|
-| `token_revoked`, `unknown_device`, `enrolment_used`, `enrolment_expired` | Stop polling (retry hourly). Show that the display needs setting up again from the desktop manager. |
+| `token_revoked`, `unknown_device`, `enrolment_used`, `enrolment_expired` | Stop polling (retry hourly). Show that the display needs setting up again from the desktop app. |
 | `incompatible_version` | Show that the hub and display software don't match. Retry hourly. |
 | `rate_limited`, `unavailable`, and any code you don't recognise | Keep the last good data, and retry with backoff. |
 | `unauthorised`, `forbidden`, `bad_request`, `payload_too_large`, `not_found`, `conflict` | Treat as a fault. Keep the last good data, retry with the same backoff (up to 15 minutes), and log the code. |
@@ -288,7 +288,7 @@ An error with no JSON body, such as a proxy's page, counts as `unavailable` for 
 
 ## Provisioning bundle
 
-The desktop manager gives a display everything it needs in one JSON document (`provisioning.schema.json`; example in `examples/device/provisioning-bundle.json`):
+The desktop app gives a display everything it needs in one JSON document (`provisioning.schema.json`; example in `examples/device/provisioning-bundle.json`):
 
 | Field | Meaning |
 |---|---|
@@ -297,16 +297,16 @@ The desktop manager gives a display everything it needs in one JSON document (`p
 | `hub.server_name` | Always `hub.display-hub.internal`. |
 | `hub.trust_anchors` | One or two `{certificate_pem, spki_sha256}`. |
 | `enrolment.secret`, `enrolment.expires_at` | The one-time secret for `/v1/device/enrol`, valid for 10 minutes. |
-| `wifi` | `{ssid, password}` or `null`. A 2.4 GHz network; the password is empty for an open network. The manager always sends the member; a display reads a bundle that leaves it out as `null`. |
+| `wifi` | `{ssid, password}` or `null`. A 2.4 GHz network; the password is empty for an open network. The app always sends the member; a display reads a bundle that leaves it out as `null`. |
 | `firmware` | Optional: `{"trusted_keys": [1 to 3 public keys], "security_counter": n}`, from the package the app just installed over USB. A display checks each key is a valid P-256 point before storing anything, and refuses the bundle (`invalid_bundle`) otherwise. A display with no keys takes them; one that already has keys accepts the bundle only if it names the same set or leaves the member out. Accepting a bundle refills the display's attempt budget. See [Signed firmware updates](#signed-firmware-updates). |
 
 The bundle is secret while it's valid. Keep the hub details and Wi-Fi settings, use the secret once, then discard it. **Never store provider credentials on a display.** None are ever sent.
 
 ### Over USB (serial)
 
-The manager talks to the display over its USB serial port (CDC-ACM or USB-Serial-JTAG) at 115200 baud, using UTF-8 JSON, one object per line ending in `\n`, with each line at most 16 KiB. Lines that don't start with `{` are ignored by both sides, so boot logs on the same port are harmless.
+The app talks to the display over its USB serial port (CDC-ACM or USB-Serial-JTAG) at 115200 baud, using UTF-8 JSON, one object per line ending in `\n`, with each line at most 16 KiB. Lines that don't start with `{` are ignored by both sides, so boot logs on the same port are harmless.
 
-| Step | Manager sends | Display answers |
+| Step | App sends | Display answers |
 |---|---|---|
 | 1 | `{"type":"hello","protocol_version":1}` | `{"type":"hello","device_type":"llm-usage-display","firmware_version":"…","hardware_revision":"…","protocol_version":1,"provisioned":false}` |
 | 2 | `{"type":"provision","bundle":{…}}` | `{"type":"provisioned"}`, or `{"type":"error","code":"invalid_bundle"\|"already_provisioned"\|"storage_failed"\|"firmware_keys_locked","message":"…"}` |
@@ -314,15 +314,15 @@ The manager talks to the display over its USB serial port (CDC-ACM or USB-Serial
 Rules:
 
 - Each answer must arrive within 10 seconds.
-- A display answers every line it can read as a `hello` or a `provision`. A line it can't read as either, such as a `provision` whose bundle is missing a member or has one of the wrong type, gets no answer, like a line of boot log, and the manager gives up after those 10 seconds.
+- A display answers every line it can read as a `hello` or a `provision`. A line it can't read as either, such as a `provision` whose bundle is missing a member or has one of the wrong type, gets no answer, like a line of boot log, and the app gives up after those 10 seconds.
 - An error's `message` is plain English for people, at most 200 characters. Act on the `code`. (The reference display's message for `invalid_bundle` lists every problem, and can be longer.)
-- The manager repeats `hello` every 2 seconds until it gets an answer, in case the board restarted when the port opened. Answer every `hello`.
-- The manager opens the port with DTR set and RTS clear. Through a USB serial bridge chip, that doesn't reset an ESP32. On a chip's own USB-Serial-JTAG it may: on an ESP32-S3 board, opening the port with DTR set restarted the chip, and console output flowed only while DTR was set. That restart is why `hello` is repeated.
+- The app repeats `hello` every 2 seconds until it gets an answer, in case the board restarted when the port opened. Answer every `hello`.
+- The app opens the port with DTR set and RTS clear. Through a USB serial bridge chip, that doesn't reset an ESP32. On a chip's own USB-Serial-JTAG it may: on an ESP32-S3 board, opening the port with DTR set restarted the chip, and console output flowed only while DTR was set. That restart is why `hello` is repeated.
 - A display that is already provisioned answers `already_provisioned`, and keeps its settings, until the owner factory-resets it on the device itself. Someone who plugs a cable in can't silently point it at another hub.
 - A factory reset erases the Wi-Fi settings, trust anchors and token. It keeps the firmware keys and security floor.
-- `firmware_keys_locked` means the display already trusts a different set of firmware keys, and only **Install firmware** (a USB install that erases it) can change them. An older manager shows it as an unrecognised error, with the message.
-- The official firmware saves a bundle's firmware keys before the setup itself. So a display that answered `storage_failed` may already trust that bundle's keys without being set up: the same bundle sent again is taken, and one naming other keys gets `firmware_keys_locked` until **Install firmware** erases it ([firmware-updates.md](firmware-updates.md#what-each-action-may-change)).
-- After `provisioned`, the display joins the Wi-Fi network and enrols. The manager then watches for it to appear in the hub's list of displays.
+- `firmware_keys_locked` means the display already trusts a different set of firmware keys, and only a USB install from the app (which erases it) can change them. An older app shows it as an unrecognised error, with the message.
+- The official firmware saves a bundle's firmware keys before the setup itself. So a display that answered `storage_failed` may already trust that bundle's keys without being set up: the same bundle sent again is taken, and one naming other keys gets `firmware_keys_locked` until a USB install from the app erases it ([firmware-updates.md](firmware-updates.md#what-each-action-may-change)).
+- After `provisioned`, the display joins the Wi-Fi network and enrols. The app then watches for it to appear in the hub's list of displays.
 
 `tools/display-simulator` stands in for the display at both stages: it enrols from a bundle file, and answers the serial exchange on a pseudo-terminal.
 
@@ -338,7 +338,7 @@ The full design, with the package format, what a display must check and the thre
 
 `key_ids` (0 to 3, no repeats) are the SHA-256 of each trusted public key, `security_floor` the highest security counter it has confirmed, and `slot_bytes` the size of its spare app partition. `attempts_left` is optional, and worth sending: what is left of the display's attempt budget, 0 to 5. The hub uses them only to warn the owner before an offer the display would refuse, and to show what the display trusts and whether an update will have to wait. It never refuses an offer because `attempts_left` is 0.
 
-**The attempt budget.** A display tries at most five downloads at once, and earns one back for each four hours of its own running time, measured with a monotonic timer that starts at zero at every start (never a date, and never the hub's time). An attempt's result, a restart and anything from the network leave the budget alone; only a provisioning bundle accepted over USB, or **Install firmware**, refills it. With no attempts left, a display doesn't request the download and doesn't report: the offer stays open. A display never acts on the offer it last acted on, and a refusal from the offer alone (`no_trusted_keys`, `too_large`) costs nothing. [docs/firmware-updates.md](firmware-updates.md), "Limits on trying", has the exact rules.
+**The attempt budget.** A display tries at most five downloads at once, and earns one back for each four hours of its own running time, measured with a monotonic timer that starts at zero at every start (never a date, and never the hub's time). An attempt's result, a restart and anything from the network leave the budget alone; only a provisioning bundle accepted over USB, or a USB install from the app, refills it. With no attempts left, a display doesn't request the download and doesn't report: the offer stays open. A display never acts on the offer it last acted on, and a refusal from the offer alone (`no_trusted_keys`, `too_large`) costs nothing. [docs/firmware-updates.md](firmware-updates.md), "Limits on trying", has the exact rules.
 
 **The offer.** `firmware_update` in the snapshot (above). `size` is the length of the *update form*, at most 137 + 4096 + 8 MiB bytes. An offer lasts at most 24 hours, and a display has at most one.
 
