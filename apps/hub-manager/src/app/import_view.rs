@@ -13,8 +13,8 @@ use hub_core::Source;
 use hub_protocol::shapes::{classify_kind, KindClass};
 use hub_protocol::{DataQuality, Page, Timestamp};
 use hub_templates::{
-    number_text, quoted, FieldKind, Imported, Refusal, Settings, Template, DEFAULT_TEXT_SETTING_LEN,
-    MAX_TEMPLATE_BYTES, MAX_TEMPLATE_PAGES,
+    exported_from, number_text, quoted, ExportPage, FieldKind, Imported, Refusal, Settings, Template,
+    DEFAULT_TEXT_SETTING_LEN, MAX_TEMPLATE_BYTES, MAX_TEMPLATE_PAGES,
 };
 use serde_json::Value;
 
@@ -186,21 +186,13 @@ impl Manager {
 
     /// "Export Weather as a template file?", for the page with this id.
     pub(super) fn export_dialog(&mut self, id: &str) -> Option<Dialog<Self>> {
-        let Some(page) = self.model.pages().iter().find(|p| p.id == id) else {
+        let Some((page, template)) = self.model.export_of(id) else {
             self.over = None;
             return None;
         };
-        let (title, id) = (page.title.clone(), page.id.clone());
-        // What goes in the file is the template, where this computer has it: not the page's own title, nor a
-        // feed's name made from an answer.
-        let made_from = page.template.as_deref();
-        let template = self
-            .model
-            .add
-            .templates
-            .iter()
-            .find(|t| Some(t.id.as_str()) == made_from);
-        let [holds, check] = export_words(page.feed.as_deref(), template);
+        let (title, id) = (page.title.to_string(), id.to_string());
+        let words = export_words(&page, template);
+        let [holds, check] = words.clone();
         Some(
             Dialog::new("export", format!("Export {title} as a template file?"))
                 .start_on("cancel")
@@ -208,7 +200,7 @@ impl Manager {
                 .body(move |_, _, _| column().child(text::muted(holds)).child(text::muted(check)))
                 .buttons(move |this, window, cx| {
                     let save = Button::main("export-save", "Save file…")
-                        .on_click(move |this: &mut Self, _, cx| this.save_export(&id, &title, cx))
+                        .on_click(move |this: &mut Self, _, cx| this.save_export(&id, &title, &words, cx))
                         .draw(this, window, cx)
                         .into_any_element();
                     vec![this.over_button("Cancel", window, cx), save]
@@ -217,8 +209,14 @@ impl Manager {
     }
 
     /// Asks where the page's template file goes, unless it can't be made.
-    fn save_export(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
-        if let Err(why) = self.model.export_json(id) {
+    fn save_export(&mut self, id: &str, title: &str, said: &[String; 2], cx: &mut Context<Self>) {
+        let now = self.model.export_of(id);
+        if now.is_some_and(|(page, template)| export_words(&page, template) != *said) {
+            // Changed since the dialog was drawn: it says what the file holds now, to be read first.
+            return cx.notify();
+        }
+        // From here the model saves this file or none.
+        if let Err(why) = self.model.describe_export(id) {
             // The window says it, which the dialog would be in front of.
             self.close_over();
             self.model.notice = Some(why);
@@ -606,12 +604,18 @@ fn listed(names: &[String]) -> String {
 // ---- exporting ------------------------------------------------------------------------------------------
 
 /// What an exported file holds and what it doesn't, then what to look at before sharing it. `template` is
-/// the one the page was made from.
-fn export_words(feed: Option<&str>, template: Option<&Template>) -> [String; 2] {
-    let feed = feed.filter(|f| template.is_none_or(|t| t.pages.iter().any(|p| p.feed.as_deref() == Some(f))));
+/// the one with the id the page has, which isn't always what the file is made from.
+fn export_words(page: &ExportPage<'_>, template: Option<&Template>) -> [String; 2] {
+    let made_from = exported_from(page, template);
+    let feed = match made_from {
+        // A feed's name made from an answer isn't in the file, only how to make it.
+        Some((_, recipe)) => recipe.feed.as_deref().filter(|f| !f.contains('{')),
+        None => page.feed,
+    };
     let feed_name = feed.map_or(String::new(), |f| format!(", its feed name ({f})"));
     let and_feed = if feed.is_some() { " and feed name" } else { "" };
-    match template {
+    match made_from {
+        // The page's own title and feed, which may be made from answers: nothing is said of those.
         None => [
             format!(
                 "The file holds the page's title{feed_name}, its design and sample figures. It doesn't hold your live \
@@ -619,7 +623,7 @@ fn export_words(feed: Option<&str>, template: Option<&Template>) -> [String; 2] 
             ),
             format!("Check the title{and_feed} before you share it."),
         ],
-        Some(t) => {
+        Some((t, _)) => {
             let (what, answers) = if t.settings.is_empty() {
                 ("design", "")
             } else {
@@ -943,26 +947,38 @@ mod tests {
 
     #[test]
     fn an_export_says_what_is_in_the_file() {
-        assert_eq!(
-            export_words(Some("weather"), None),
-            [
-                "The file holds the page's title, its feed name (weather), its design and sample figures. It doesn't \
-                 hold your live figures.",
-                "Check the title and feed name before you share it."
-            ]
-        );
-        let [holds, check] = export_words(None, None);
+        let page = |title, kind, feed| ExportPage {
+            title,
+            kind,
+            source: Source::Helper,
+            feed,
+        };
+        let own = [
+            "The file holds the page's title, its feed name (weather), its design and sample figures. It doesn't hold \
+             your live figures.",
+            "Check the title and feed name before you share it.",
+        ];
+        let oamaru = page("Oamaru", "big_number", Some("weather"));
+        assert_eq!(export_words(&oamaru, None), own);
+        let [holds, check] = export_words(&page("Note", "text", None), None);
         assert!(!holds.contains("feed") && !check.contains("feed"));
         assert_eq!(
-            export_words(Some("weather"), Some(&weather())),
+            export_words(&oamaru, Some(&weather())),
             [
                 "The file holds the template's questions and design, its feed name (weather), and sample figures. It \
                  doesn't hold your live figures or your answers to the template's questions.",
                 "Check its words and feed name before you share it."
             ]
         );
+        // A template with the page's id that makes no page of its kind isn't what the file is made from, so
+        // the title, which is an answer, is in it.
+        let mut replaced = weather();
+        replaced.pages.remove(0);
+        assert_eq!(export_words(&oamaru, Some(&replaced)), own);
         // A feed's name made from an answer isn't in the file.
-        let [holds, check] = export_words(Some("weather-home"), Some(&weather()));
+        let mut asks = weather();
+        asks.pages[0].feed = Some("weather-{town}".into());
+        let [holds, check] = export_words(&page("Oamaru", "big_number", Some("weather-home")), Some(&asks));
         assert!(holds.contains("design and sample figures") && !holds.contains("home"));
         assert_eq!(check, "Check its words before you share it.");
     }

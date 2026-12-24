@@ -30,6 +30,8 @@ pub struct Keeping {
     replaced: Option<Box<Template>>,
     /// The id of one to remove.
     removing: Option<String>,
+    /// The file each page's export dialog described, by the page's id, as it was when a place was asked for.
+    described: HashMap<String, String>,
 }
 
 /// The imported templates, as they go from one model to the next.
@@ -335,26 +337,51 @@ impl Model {
             detail,
             next: Next::None,
         };
-        let Some(p) = self.pages().iter().find(|p| p.id == page) else {
+        let Some((page, template)) = self.export_of(page) else {
             return Err(cant("It isn't on the hub any more.".into()));
         };
+        // Made up by the app, for a template that has no sample of its own.
+        let sample = example_data(page.kind).and_then(|e| serde_json::from_str(e).ok());
+        hub_templates::export(page, template, sample).map_err(cant)
+    }
+
+    /// The page with this id as an export takes it, and the template it was made from, if it is here.
+    pub fn export_of(&self, page: &str) -> Option<(ExportPage<'_>, Option<&Template>)> {
+        let p = self.pages().iter().find(|p| p.id == page)?;
         let template = p
             .template
             .as_deref()
             .and_then(|id| self.add.templates.iter().find(|t| t.id == id));
-        // Made up by the app, for a template that has no sample of its own.
-        let sample = example_data(&p.kind).and_then(|e| serde_json::from_str(e).ok());
         let page = ExportPage {
             title: &p.title,
             kind: &p.kind,
             source: p.source,
             feed: p.feed.as_deref(),
         };
-        hub_templates::export(page, template, sample).map_err(cant)
+        Some((page, template))
+    }
+
+    /// Before asking where a page's file goes: remembers the file, so that only the one just described is
+    /// saved. The error says why there can't be one.
+    pub fn describe_export(&mut self, page: &str) -> Result<(), Guidance> {
+        let json = self.export_json(page)?;
+        self.add.keeping.described.insert(page.to_string(), json);
+        Ok(())
     }
 
     pub(super) fn save_export(&mut self, path: PathBuf, page: &str) -> Option<Op> {
         match self.export_json(page) {
+            // Its template was replaced or removed, or the page changed, after the dialog said what it holds.
+            Ok(json) if self.add.keeping.described.get(page).is_some_and(|d| *d != json) => {
+                self.problem(Guidance {
+                    tone: Tone::Problem,
+                    title: "The template file wasn't saved".into(),
+                    detail: "The page or its template has changed since you were told what the file holds. To see what \
+                             it holds now, choose Export as a file… on the page again."
+                        .into(),
+                    next: Next::None,
+                })
+            }
             Ok(json) => self.start_asked(Busy::Exporting, Op::SaveExport { path, json }),
             Err(g) => self.problem(g),
         }
@@ -1023,6 +1050,25 @@ pub(super) mod tests {
         m.finish(Ok(Outcome::Exported("w.json".into())), now);
         let n = m.notice.as_ref().unwrap();
         assert_eq!((n.tone, n.title.as_str()), (Tone::Done, "Template file saved"));
+    }
+
+    #[test]
+    fn a_file_that_isnt_as_it_was_described_isnt_saved() {
+        let (mut m, now) = keeps(vec![weather()]);
+        m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![private_page()])))), now);
+        m.describe_export("w").unwrap();
+        // Something else is running when the place is chosen, and the template is replaced meanwhile by one
+        // that makes no page of this kind: the file would hold the page's own title.
+        m.busy = Some(Busy::Refreshing);
+        assert!(m.pick(Picked::Export("w.json".into(), "w".into())).is_none());
+        let mine = m.add.templates.iter_mut().find(|t| t.id == "weather/1").unwrap();
+        mine.pages[0].kind = "list".into();
+        m.busy = None;
+        assert!(m.take_picked().is_none() && m.busy.is_none());
+        assert_eq!(m.notice.as_ref().unwrap().title, "The template file wasn't saved");
+        // Described again as it is now, it is.
+        m.describe_export("w").unwrap();
+        assert!(m.pick(Picked::Export("w.json".into(), "w".into())).is_some());
     }
 
     #[test]

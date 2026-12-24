@@ -29,8 +29,7 @@ pub fn export(
     template: Option<&Template>,
     sample: Option<Value>,
 ) -> Result<String, String> {
-    let made_from = template.and_then(|t| Some((t, recipe_of(&page, t)?)));
-    let mut out = match made_from {
+    let mut out = match exported_from(&page, template) {
         Some((t, recipe)) => from_template(t, recipe),
         None => from_page(&page),
     };
@@ -51,6 +50,15 @@ pub fn export(
         }
         Err(_) => Err("This page can't be written as a template file.".into()),
     }
+}
+
+/// What [`export`] writes this page from: its template and the page in it that made this one. With `None` it
+/// writes the page's own title and feed instead, and either may be made from an answer.
+pub fn exported_from<'t>(
+    page: &ExportPage<'_>,
+    template: Option<&'t Template>,
+) -> Option<(&'t Template, &'t PageRecipe)> {
+    template.and_then(|t| Some((t, recipe_of(page, t)?)))
 }
 
 /// Laid out to be read, or on one line when only that fits.

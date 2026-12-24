@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use export::{export, ExportPage};
+pub use export::{export, exported_from, ExportPage};
 pub use fill::number_text;
 pub use hub_core::Settings;
 pub use import::{import, quoted, Imported, Refusal};

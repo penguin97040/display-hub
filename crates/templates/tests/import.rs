@@ -2,8 +2,8 @@
 
 use hub_core::{Settings, Source};
 use hub_templates::{
-    built_in, built_in_template, export, import, quoted, ExportPage, Imported, Refusal, Template,
-    MAX_TEMPLATE_BYTES,
+    built_in, built_in_template, export, exported_from, import, quoted, ExportPage, Imported, Refusal,
+    Template, MAX_TEMPLATE_BYTES,
 };
 use serde_json::{json, Value};
 use unicode_normalization::char::is_combining_mark;
@@ -871,6 +871,26 @@ fn an_export_keeps_the_form_and_only_the_page_it_made() {
     // A template that makes no page of this kind didn't make it.
     let file = export(page("Note", "text", Source::Manual, None), Some(&t), None).unwrap();
     assert!(import(file.as_bytes()).unwrap().template.settings.is_empty());
+}
+
+#[test]
+fn what_an_export_is_made_from_is_what_it_holds() {
+    let t = Template::parse(
+        r#"{"id": "weather/1", "name": "Weather", "description": "A town's weather.",
+            "settings": [{"key": "town", "label": "Town", "type": "text", "default": "Hall"}],
+            "pages": [{"title": "{town}", "kind": "list", "source": "helper", "feed": "weather"}]}"#,
+    )
+    .unwrap();
+    for (kind, from_template) in [("list", true), ("big_number", false)] {
+        let from = page("Oamaru", kind, Source::Helper, Some("weather"));
+        assert_eq!(exported_from(&from, Some(&t)).is_some(), from_template, "{kind}");
+        assert!(exported_from(&from, None).is_none());
+        let file = export(from, Some(&t), None).unwrap();
+        // The template's questions, or the answer in the page's title: never both.
+        assert_eq!(!file.contains("Oamaru"), from_template, "{file}");
+        let got = import(file.as_bytes()).unwrap().template;
+        assert_eq!(!got.settings.is_empty(), from_template, "{file}");
+    }
 }
 
 #[test]
