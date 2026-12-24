@@ -20,8 +20,10 @@ use serde::Serialize;
 use url::Url;
 use usage::{ManualFigures, NewSubscription, SubscriptionChange, SubscriptionView};
 
-/// The largest response body the client reads from any endpoint but a firmware file.
-pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+/// The largest response body the client reads from any endpoint but a firmware file. The biggest
+/// honest one is the list of pages: 50 pages, each with a design, its figures and its settings at
+/// their limits, come to about 460 KB.
+pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// The time allowed for a firmware upload or download, which can be megabytes over Wi-Fi.
 pub const FIRMWARE_TIMEOUT: Duration =
     Duration::from_secs(hub_protocol::limits::FIRMWARE_DOWNLOAD_TIMEOUT_SECONDS);

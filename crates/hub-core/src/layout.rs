@@ -12,7 +12,8 @@ use std::collections::BTreeSet;
 
 use hub_protocol::layout::{read_strict, DASH};
 use hub_protocol::limits::{
-    MAX_BIG_NUMBER_ABS, MAX_DESIGN_BYTES, MAX_FIGURES, MAX_FIGURE_NAME_LEN, MAX_LAYOUT_BYTES, MAX_TEXT_LEN,
+    MAX_BIG_NUMBER_ABS, MAX_DESIGN_BYTES, MAX_FIGURES, MAX_FIGURES_BYTES, MAX_FIGURE_NAME_LEN,
+    MAX_LAYOUT_BYTES, MAX_TEXT_LEN,
 };
 use hub_protocol::text::{check_text, TextProblem};
 use serde_json::{Map, Value};
@@ -81,9 +82,10 @@ impl Design {
     }
 }
 
-/// Checks a report's figures on their own: a flat object of words, numbers and nulls. The error is a
-/// sentence that names the figure.
+/// Checks a report's figures on their own: a flat object of words, numbers and nulls, and not too big to
+/// store. The error is a sentence that names the figure, or is about them all.
 pub fn check_figures(figures: &Value) -> Result<&Map<String, Value>, String> {
+    let size = bytes(figures);
     let Some(figures) = figures.as_object() else {
         return Err("Send the figures as one object, such as {\"rain\": 40}.".into());
     };
@@ -115,6 +117,14 @@ pub fn check_figures(figures: &Value) -> Result<&Map<String, Value>, String> {
             Value::Object(_) => "an object can't be used here. Send words, a number or null".into(),
         };
         return Err(format!("{name}: {why}."));
+    }
+    // Counted whether a design uses them or not, because the hub stores them all.
+    if size > MAX_FIGURES_BYTES {
+        return Err(format!(
+            "The figures are {} bytes; the most is {}.",
+            grouped(size),
+            grouped(MAX_FIGURES_BYTES)
+        ));
     }
     Ok(figures)
 }
@@ -676,6 +686,62 @@ mod tests {
             fill(&d, &figures(MAX_LAYOUT_BYTES - empty + 210)).unwrap_err(),
             "With these figures the page is 2,410 bytes; the most is 2,200."
         );
+    }
+
+    #[test]
+    fn figures_too_big_to_store_are_refused_whether_used_or_not() {
+        let d = weather();
+        let figures = |n: usize| {
+            let named = |len: usize| {
+                Value::Object(
+                    (0..16)
+                        .map(|i| (format!("f{i}"), json!("x".repeat(len))))
+                        .collect(),
+                )
+            };
+            let each = (n - bytes(&named(0))) / 16;
+            let mut v = named(each);
+            v["f0"] = json!("x".repeat(each + n - bytes(&v)));
+            assert_eq!(bytes(&v), n);
+            v
+        };
+        assert_eq!(fill(&d, &figures(MAX_FIGURES_BYTES)).unwrap().unused.len(), 16);
+        assert_eq!(
+            fill(&d, &figures(MAX_FIGURES_BYTES + 1)).unwrap_err(),
+            "The figures are 4,097 bytes; the most is 4,096."
+        );
+    }
+
+    /// Every figure used, under the longest names, with the filled-in page at its limit.
+    #[test]
+    fn figures_that_a_design_uses_are_never_too_big_to_store() {
+        let name = |i: usize| format!("{}{i:02}", "n".repeat(MAX_FIGURE_NAME_LEN - 2));
+        let text = |s: String| json!({"type": "text", "text": s});
+        // Numbers with far more digits than a page shows, all in one text, then words.
+        let numbers: String = (0..30).map(|i| format!("{{{}}}", name(i))).collect();
+        let d = check_design(&json!({"parts": [
+            text(numbers),
+            text(format!("{{{}}}", name(30))),
+            text(format!("{{{}}}", name(31))),
+        ]}))
+        .unwrap();
+        let figures = |last: usize| {
+            let mut v = Value::Object(
+                (0..30)
+                    .map(|i| (name(i), json!(-1.234_567_890_123_456_7e-300)))
+                    .collect(),
+            );
+            v[name(30)] = json!("\u{1f327}".repeat(MAX_TEXT_LEN));
+            v[name(31)] = json!(format!("{}{}", "\u{1f327}".repeat(230), "x".repeat(last)));
+            v
+        };
+        let empty = bytes(&fill(&d, &figures(0)).unwrap().data);
+        let most = figures(MAX_LAYOUT_BYTES - empty);
+        assert_eq!(bytes(&fill(&d, &most).unwrap().data), MAX_LAYOUT_BYTES);
+        let f = fill(&d, &most).unwrap();
+        assert_eq!(d.keys().len(), MAX_FIGURES);
+        assert!(f.missing.is_empty() && f.unused.is_empty());
+        assert!(bytes(&most) > 3900, "{}", bytes(&most));
     }
 
     #[test]

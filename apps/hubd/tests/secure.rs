@@ -2241,7 +2241,7 @@ async fn replacing_a_design_keeps_the_page_and_the_figures_that_fit() {
     r.stop().await;
 }
 
-/// The hub's own limits on a design and on what it fills in, over the wire.
+/// The hub's own limits on a design, on figures and on what it fills in, over the wire.
 #[tokio::test]
 async fn a_design_or_a_filled_page_too_big_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -2274,6 +2274,51 @@ async fn a_design_or_a_filled_page_too_big_is_refused() {
     assert!(e.contains("With these figures the page is 2,"), "{e}");
     assert!(e.contains("; the most is 2,200."), "{e}");
     c.put_feed(&helper, "weather", &all(200)).await.unwrap();
+
+    // Figures that no design uses are stored too, so they have a limit of their own: 4,096 bytes.
+    let demo = NewPage {
+        id: Some("sample".into()),
+        ..weather(Source::Demo)
+    };
+    c.add_page(&admin, &demo).await.unwrap();
+    let extra = |over: usize| {
+        let mut v: serde_json::Map<String, Value> = (0..14)
+            .map(|i| (format!("u{i:02}"), json!("x".repeat(280))))
+            .collect();
+        let so_far = serde_json::to_vec(&v).unwrap().len();
+        v.insert(
+            "rest".into(),
+            json!("x".repeat(4096 + over - so_far - r#","rest":"""#.len())),
+        );
+        assert_eq!(serde_json::to_vec(&v).unwrap().len(), 4096 + over);
+        Value::Object(v)
+    };
+    let why = "The figures are 4,097 bytes; the most is 4,096.";
+    c.put_feed(&helper, "weather", &figures(extra(0))).await.unwrap();
+    c.set_page_content(&admin, "sample", &content(extra(0)))
+        .await
+        .unwrap();
+    let before = c.pages(&admin).await.unwrap();
+    let e = refusal(
+        c.put_feed(&helper, "weather", &figures(extra(1))).await,
+        ErrorCode::BadRequest,
+    );
+    assert!(e.contains(why), "{e}");
+    let e = refusal(
+        c.set_page_content(&admin, "sample", &content(extra(1))).await,
+        ErrorCode::BadRequest,
+    );
+    assert!(e.contains(why), "{e}");
+    let both = PageChange {
+        content: Some(content(extra(1))),
+        ..PageChange::default()
+    };
+    let e = refusal(
+        c.change_page(&admin, "sample", &both).await,
+        ErrorCode::BadRequest,
+    );
+    assert!(e.contains(why), "{e}");
+    assert_eq!(c.pages(&admin).await.unwrap(), before);
     r.stop().await;
 }
 

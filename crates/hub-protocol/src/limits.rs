@@ -44,6 +44,11 @@ pub const MAX_LAYOUT_BYTES: usize = 2200;
 pub const MAX_FIGURES: usize = 32;
 /// Characters in a figure's name.
 pub const MAX_FIGURE_NAME_LEN: usize = 32;
+/// A report's figures as compact JSON, names and all. The hub stores them, so they have a limit of their
+/// own. Figures that a design uses never reach it: 32 of the longest names come to about 1,150 bytes, and
+/// their values to about 2,860 before the filled-in layout passes [`MAX_LAYOUT_BYTES`]. Displays never
+/// get the figures themselves.
+pub const MAX_FIGURES_BYTES: usize = 4096;
 /// How deeply a custom page's `data` may nest (the `data` object itself counts as one level).
 pub const MAX_CUSTOM_DEPTH: usize = 8;
 /// A page `kind`, including its `/version`.

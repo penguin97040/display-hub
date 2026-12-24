@@ -58,6 +58,7 @@ Over HTTP it is the same `PUT`, with `"kind": "layout"` and the figures as `data
 | A key the design names is missing, or `null` | A grey dash (`–` inside a sentence), an empty bar, or the default colour |
 | A key the design doesn't name | Ignored, so one feed can fill several pages |
 | A bar outside 0 to 100, an unknown colour, words where a number goes, a list, object, `true` or `false` | The whole report is refused, naming the key, and the pages keep their last figures |
+| Figures over 4,096 bytes in all, names included and used or not | Refused: "The figures are 4,097 bytes; the most is 4,096." |
 | Figures that make the filled-in page over 2,200 bytes | Refused: "With these figures the page is 2,410 bytes; the most is 2,200." |
 
 The other refusals read like these: "rain: a bar needs a number from 0 to 100, or null.", "disk_colour: use text, quiet, good, warning or bad." and "days: a list can't be used here. Send words, a number or null." A report is checked against every page it would fill, and nothing is stored unless all of them pass.
