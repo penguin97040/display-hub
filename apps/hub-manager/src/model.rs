@@ -36,9 +36,11 @@ use crate::shown::{kind_label, origin_text, Shown};
 
 mod editing;
 pub mod pi_install;
+mod setup;
 mod updates;
 mod wizard;
 pub use editing::*;
+pub use setup::*;
 pub use updates::*;
 pub use wizard::*;
 
@@ -1047,6 +1049,8 @@ pub struct Model {
     error_told: Cell<bool>,
     /// More to do about a pairing string that didn't work.
     pub pairing_help: Option<PairingHelp>,
+    /// First-time setup.
+    pub setup: FirstSetup,
     /// Add a display.
     pub enrol: Enrol,
     /// The ports are being listed now.
@@ -1197,6 +1201,7 @@ impl Model {
             field_error: None,
             error_told: Cell::new(false),
             pairing_help: None,
+            setup: FirstSetup::default(),
             enrol: Enrol::default(),
             listing: false,
             probing: None,
@@ -1226,8 +1231,8 @@ impl Model {
 
     // ---- the setup guide -------------------------------------------------------------------------
 
-    /// No hub has ever been paired here: show the whole first-run guide, not a bare pairing screen.
-    pub fn first_run(&self) -> bool {
+    /// No hub is paired here, so all of first-time setup is there, not only pairing.
+    pub(super) fn first_run(&self) -> bool {
         self.hub.is_none()
     }
 
@@ -1437,7 +1442,8 @@ impl Model {
         let Some(label) = clean_title(self.pc_name.trimmed()) else {
             return self.wrong(
                 FieldId::PcName,
-                "Give this PC a name. The hub lists each paired PC by name, so you can tell them apart later.",
+                "Give this computer a name. The hub lists each paired computer by name, so you can tell them apart \
+                 later.",
             );
         };
         self.clear_said();
@@ -1674,6 +1680,9 @@ impl Model {
             self.confirm_no();
             return;
         }
+        if self.setup_only_reads() {
+            return;
+        }
         // Drawn over whichever section is showing.
         if self.enrol.open {
             if idle {
@@ -1786,6 +1795,9 @@ impl Model {
 
     /// What is wrong with the form in view.
     pub fn form_error(&self) -> Option<&FormError> {
+        if self.setup_only_reads() {
+            return None;
+        }
         let on_pages = self.connected() && self.section == Section::Pages && !self.enrol.open;
         if !on_pages {
             // A key's name is typed on a page one can leave, unlike a dialog.
@@ -2946,6 +2958,7 @@ impl Model {
             self.lists_told = false;
         }
         self.look_for_joined(&r.displays);
+        self.setup_displays(&r.displays);
         self.follow_edited_pages(&r);
         self.last = Some(r);
         self.refreshed_at = Some(now);
@@ -3046,15 +3059,20 @@ impl Model {
             Ok(Outcome::Paired { hub, refresh }) => {
                 self.pairing_help = None;
                 self.pairing.clear();
+                self.setup_paired();
                 self.leave_old_pairing(&hub);
                 self.hub = Some(hub);
                 self.needs_pairing = false;
                 self.section = Section::Displays;
                 unreadable = self.take_refresh_opt(refresh, now);
-                self.notice = Some(Guidance::done(
-                    "Paired",
-                    "This computer can now manage your hub. The checklist under Displays shows what's left to do.",
-                ));
+                // The last step of first-time setup says it itself.
+                self.notice = self.setup_step().is_none().then(|| {
+                    let mut detail = "This computer can now manage your hub.".to_string();
+                    if self.guide_items().is_some() {
+                        detail.push_str(" The checklist under Displays shows what's left to do.");
+                    }
+                    Guidance::done("Paired", detail)
+                });
             }
             Ok(Outcome::Refreshed(r)) => {
                 // Saved, but the lists couldn't be read again afterwards.
@@ -3257,6 +3275,8 @@ impl Model {
                 *self = Model::new(None, &name).with_bundled(bundled);
                 self.numbered = numbered;
                 (self.listing, self.probing) = (listing, probing);
+                // The hub is still there, and so is whatever set it up.
+                self.start_at_pairing();
                 self.notice = Some(Guidance::done(
                     "Disconnected from the hub",
                     "Paste a new pairing string to connect again.",
@@ -3285,6 +3305,15 @@ impl Model {
         unreadable
     }
 
+    /// Notes that the hub couldn't be reached, if that is what this says, for everything that shows it.
+    fn note_unreachable(&mut self, e: &ClientError, now: Instant) {
+        if e.is_connection() {
+            self.online = Some(false);
+            // Don't retry straight away.
+            self.refreshed_at = Some(now);
+        }
+    }
+
     fn failed(&mut self, f: Failure, busy: Option<Busy>, now: Instant) {
         let doing = match busy {
             Some(Busy::Pairing { .. }) => Doing::Pairing,
@@ -3306,11 +3335,7 @@ impl Model {
                 return;
             }
             Failure::Client(e) => {
-                if e.is_connection() {
-                    self.online = Some(false);
-                    // Don't retry straight away.
-                    self.refreshed_at = Some(now);
-                }
+                self.note_unreachable(e, now);
                 guidance::from_client(e, doing, &address)
             }
             Failure::Store(d) => guidance::from_store(d),
@@ -3712,6 +3737,7 @@ pub(crate) mod tests {
     #[test]
     fn a_bad_pairing_string_explains_itself_and_sends_nothing() {
         let mut m = Model::new(None, "PC");
+        m.start_at_pairing();
         m.pairing.set("hello");
         assert!(m.submit_pairing().is_none());
         let wrong = m.form_error().unwrap();
@@ -4880,6 +4906,7 @@ pub(crate) mod tests {
         };
         let refuse = |error: ClientError| {
             let mut m = Model::new(None, "PC");
+            m.start_at_pairing();
             m.pairing.set(&string.encode());
             m.submit_pairing().unwrap();
             m.finish(Err(Failure::Client(error)), Instant::now());
@@ -4923,6 +4950,7 @@ pub(crate) mod tests {
         assert_eq!(m.pairing_help, Some(PairingHelp::ByAddress));
 
         let mut m = Model::new(None, "");
+        m.start_at_pairing();
         m.pairing.set(&string.encode());
         assert!(m.submit_pairing().is_none());
         assert_eq!(m.form_error().unwrap().at, Some(FieldId::PcName));

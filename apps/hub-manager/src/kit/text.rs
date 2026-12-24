@@ -30,7 +30,12 @@ pub(super) fn width(text: &SharedString, t: Type, window: &Window) -> f32 {
 }
 
 fn plain(text: impl Into<SharedString>, t: Type, colour: u32) -> Div {
-    around(text.into(), t, colour)
+    around(whole_names(&text.into()), t, colour)
+}
+
+/// The text with "Wi-Fi" kept on one line, by an invisible word joiner after its hyphen.
+fn whole_names(text: &str) -> String {
+    text.replace("Wi-Fi", "Wi-\u{2060}Fi")
 }
 
 fn around(text: impl IntoElement, t: Type, colour: u32) -> Div {
@@ -70,7 +75,7 @@ pub fn muted_code(text: &str) -> Div {
 }
 
 fn with_code(text: &str) -> StyledText {
-    let (plain, code) = code_in(text);
+    let (plain, code) = code_in(&whole_names(text));
     // The font applies to whole runs, so each name has to be a run of its own.
     let runs = code.clone().into_iter().map(|at| (at, HighlightStyle::default()));
     StyledText::new(plain)
@@ -124,7 +129,7 @@ pub fn setup_title(text: impl Into<SharedString>) -> Div {
 }
 
 /// A section heading inside a card.
-pub(super) fn section(text: impl Into<SharedString>) -> Div {
+pub fn section(text: impl Into<SharedString>) -> Div {
     strong(text, BODY)
 }
 
@@ -138,6 +143,7 @@ pub fn small_lead(strong: &str, rest: &str) -> Div {
 /// A sentence in SemiBold, then the rest in the element's own weight and colour.
 pub fn lead(strong: &str, rest: &str) -> StyledText {
     let gap = if rest.is_empty() { "" } else { " " };
+    let (strong, rest) = (whole_names(strong), whole_names(rest));
     StyledText::new(format!("{strong}{gap}{rest}")).with_highlights([(
         0..strong.len(),
         HighlightStyle {
@@ -151,6 +157,12 @@ pub fn lead(strong: &str, rest: &str) -> StyledText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wi_fi_stays_on_one_line() {
+        assert_eq!(whole_names("Join Wi-Fi."), "Join Wi-\u{2060}Fi.");
+        assert_eq!(whole_names("re-send"), "re-send");
+    }
 
     #[test]
     fn program_names_are_found_between_backticks() {

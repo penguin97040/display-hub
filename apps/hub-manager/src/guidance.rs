@@ -179,6 +179,16 @@ fn one_line(s: &str) -> String {
 pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
     use ErrorCode::*;
     match e {
+        // Nothing is paired yet, or it is being replaced: the key is the pairing string's.
+        ClientError::IdentityMismatch if doing == Doing::Pairing => Guidance::danger(
+            "That isn't the hub in the pairing string",
+            format!(
+                "The server at {address} answered with a different key from the one in the pairing string. Something \
+                 may be pretending to be your hub, so the app didn't pair with it. Make a new pairing string on the Pi and \
+                 try again. If it happens again, check your network."
+            ),
+            Next::None,
+        ),
         ClientError::IdentityMismatch => Guidance::danger(
             "This isn't your hub",
             format!(
@@ -947,6 +957,15 @@ mod tests {
         let g = from_client(&ClientError::IdentityMismatch, Doing::Other, "pi.local:8443");
         assert_eq!((g.tone, g.next), (Tone::Danger, Next::None));
         assert!(g.detail.contains("pi.local:8443"));
+        // Before pairing there is no hub paired with, and no Settings to disconnect from it in.
+        let g = from_client(&ClientError::IdentityMismatch, Doing::Pairing, "pi.local:8443");
+        assert_eq!((g.tone, g.next), (Tone::Danger, Next::None));
+        assert!(g.detail.contains("pi.local:8443") && g.detail.contains("pairing string"));
+        assert!(
+            !g.detail.contains("Settings") && !g.detail.contains("paired"),
+            "{}",
+            g.detail
+        );
     }
 
     #[test]

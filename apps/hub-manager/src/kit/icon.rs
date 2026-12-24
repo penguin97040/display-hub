@@ -17,6 +17,9 @@ pub enum Icon {
     More,
     Copy,
     Computer,
+    /// A small computer without a screen, such as a Raspberry Pi.
+    Board,
+    Display,
     Tick,
 }
 
@@ -61,6 +64,16 @@ const SHAPES: &[(Icon, &str, &str)] = &[
         "computer",
         r#"<rect x="2" y="3" width="12" height="8.25" rx="1.5"/><path d="M8 11.25V13.5M5.75 13.5h4.5"/>"#,
     ),
+    (
+        Icon::Board,
+        "board",
+        r#"<rect x="1.75" y="4.25" width="12.5" height="7.5" rx="1.5"/><path d="M4.75 8h.01M7.25 8h.01M9.75 8h1.5"/>"#,
+    ),
+    (
+        Icon::Display,
+        "display",
+        r#"<rect x="3.75" y="1.75" width="8.5" height="12.5" rx="2"/><path d="M7 11.75h2"/>"#,
+    ),
     (Icon::Tick, "tick", r#"<path d="M3.25 8.5 6.5 11.5 12.75 4.75"/>"#),
 ];
 
@@ -103,7 +116,7 @@ mod tests {
     fn every_icon_has_a_document() {
         use Icon::*;
         for icon in [
-            Plus, Wifi, Gear, Previous, Next, Warning, More, Copy, Computer, Tick,
+            Plus, Wifi, Gear, Previous, Next, Warning, More, Copy, Computer, Board, Display, Tick,
         ] {
             assert!(document(&icon.path()).is_some(), "{icon:?}");
         }

@@ -317,6 +317,8 @@ impl Model {
             ..Enrol::default()
         };
         self.section = Section::Displays;
+        // This is it, if it was offered.
+        self.first_display_later();
     }
 
     /// The same for installing firmware again on a display that is already set up: it keeps its name, and

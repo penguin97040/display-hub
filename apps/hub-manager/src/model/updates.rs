@@ -1058,6 +1058,7 @@ impl Model {
                 self.section = super::Section::Displays;
             }
             AfterFlash::Hub(e) => {
+                self.note_unreachable(&e, now);
                 // The details step makes the setup details instead, and sends the firmware's keys to this
                 // port with them.
                 self.pending_firmware = pending;
@@ -2430,6 +2431,28 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_hub_found_unreachable_after_an_install_is_shown_so_everywhere() {
+        let after = |e: ClientError| {
+            let (mut m, now) = connected(vec![]);
+            running(&mut m);
+            let installed = Outcome::Installed {
+                after: AfterFlash::Hub(e),
+                refresh: None,
+                label: MakerName::Done,
+            };
+            m.finish(Ok(installed), now);
+            m.online
+        };
+        assert_eq!(after(ClientError::Timeout), Some(false));
+        // One that answered is there.
+        let busy = ClientError::Status {
+            status: 503,
+            body: None,
+        };
+        assert_eq!(after(busy), Some(true));
     }
 
     #[test]

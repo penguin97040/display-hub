@@ -17,7 +17,7 @@ use crate::kit::{
     self, command_box, copy_box, field_key, narrow, scroll_area, window_padding, Button, Kit, Notice, Tab,
     TopBar, View,
 };
-use crate::model::{is_pairing_string, Failure, Model, Op, Picked, Section, SettingsTab};
+use crate::model::{is_pairing_string, Failure, Model, Op, Picked, Section, SettingsTab, SetupStep};
 use crate::worker::{self, Ctx};
 
 mod dialogs;
@@ -52,8 +52,9 @@ pub struct Manager {
     /// What operations run with. `None` in the gallery, where they go nowhere.
     ctx: Option<Arc<Ctx>>,
     kit: Kit<Self>,
-    /// The section and the part of Settings last drawn, to start a new one from its top.
-    drawn: (Section, SettingsTab),
+    /// The step of setup, or the section and the part of Settings, last drawn, to start a new one from its
+    /// top.
+    drawn: (Option<SetupStep>, Section, SettingsTab),
     /// The page each display's preview is on, by the display's id.
     previewing: HashMap<String, String>,
     over: Option<Over>,
@@ -112,7 +113,7 @@ impl Manager {
 
     fn with(model: Model, ctx: Option<Arc<Ctx>>, cx: &mut Context<Self>) -> Self {
         Self {
-            drawn: (model.section, model.settings_tab),
+            drawn: (model.setup_step(), model.section, model.settings_tab),
             model,
             ctx,
             kit: Kit::new(cx),
@@ -217,7 +218,7 @@ impl Manager {
     // ---- frame --------------------------------------------------------------------------------------
 
     /// The top bar's sections, with what needs looking at. None are lit, or lead anywhere, until the
-    /// app is paired.
+    /// app is paired and set up.
     fn top_bar(&self) -> TopBar {
         let now = Instant::now();
         let updates = (self.model.updates_waiting(now), self.model.updates_under_way(now));
@@ -244,10 +245,10 @@ impl Manager {
                 _ => tab,
             }
         });
-        let connected = self.model.connected();
+        let sections = self.model.setup_step().is_none();
         TopBar {
-            tabs: if connected { tabs.collect() } else { Vec::new() },
-            current: if connected { self.model.section as usize } else { 0 },
+            tabs: if sections { tabs.collect() } else { Vec::new() },
+            current: if sections { self.model.section as usize } else { 0 },
             working,
         }
     }
@@ -256,6 +257,10 @@ impl Manager {
     /// in the dialog instead.
     fn notice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let n = self.model.notice.clone()?;
+        // It waits for the step it is about.
+        if self.model.setup_only_reads() {
+            return None;
+        }
         // Said in the dialog instead.
         let in_dialog = self.model.connected() && self.model.form_in_dialog();
         if (n.tone != Tone::Done && in_dialog) || self.model.new_page_shown() {
@@ -430,20 +435,31 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let copied = self.model.was_copied(id);
-        let copy = Button::secondary(id, if copied { "Copied" } else { label })
-            .small()
-            .icon(if copied { Icon::Tick } else { Icon::Copy })
-            .on_click(move |this: &mut Self, _, cx| {
-                this.copy(Some(id), text.clone(), cx);
-            })
-            .draw(self, window, cx);
+        let copy = self.copy_button(id, label, text, window, cx);
         div()
             .flex()
             .flex_col()
             .gap(px(8.0))
             .child(shown)
             .child(div().flex().child(copy))
+    }
+
+    fn copy_button(
+        &mut self,
+        id: &'static str,
+        label: &'static str,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let copied = self.model.was_copied(id);
+        Button::secondary(id, if copied { "Copied" } else { label })
+            .small()
+            .icon(if copied { Icon::Tick } else { Icon::Copy })
+            .on_click(move |this: &mut Self, _, cx| {
+                this.copy(Some(id), text.clone(), cx);
+            })
+            .draw(self, window, cx)
     }
 
     /// A string that works once, shown in a dialog until it closes, with its Copy button.
@@ -496,13 +512,17 @@ impl Render for Manager {
         }
         // A gallery window keeps the title it was opened with.
         if self.ctx.is_some() {
-            let title = match (self.model.connected(), self.model.section) {
-                (false, _) => "Display Hub".to_string(),
-                (true, s) => format!("{} · Display Hub", s.label()),
+            let title = match (self.model.setup_step(), self.model.section) {
+                (Some(_), _) => "Display Hub".to_string(),
+                (None, s) => format!("{} · Display Hub", s.label()),
             };
             window.set_window_title(&title);
         }
-        let showing = (self.model.section, self.model.settings_tab);
+        let showing = (
+            self.model.setup_step(),
+            self.model.section,
+            self.model.settings_tab,
+        );
         if self.drawn != showing {
             self.drawn = showing;
             self.kit.reset_scroll();
@@ -524,12 +544,12 @@ impl Render for Manager {
             let bar = this.top_bar().draw(this, window, cx);
             let mut notices = this.edit_notices(window, cx);
             notices.extend(this.notice(window, cx));
-            let section = match this.model.section {
-                _ if !this.model.connected() => this.setup(window, cx),
-                Section::Displays => this.displays(window, cx),
-                Section::Pages => this.pages(window, cx),
-                Section::Hub => this.hub(window, cx),
-                Section::Settings => this.settings(window, cx),
+            let section = match (this.model.setup_step(), this.model.section) {
+                (Some(step), _) => this.setup(step, window, cx),
+                (None, Section::Displays) => this.displays(window, cx),
+                (None, Section::Pages) => this.pages(window, cx),
+                (None, Section::Hub) => this.hub(window, cx),
+                (None, Section::Settings) => this.settings(window, cx),
             };
             let mut notices: Vec<_> = notices.into_iter().map(IntoElement::into_any_element).collect();
             if !this.model.connected() || !this.model.form_in_dialog() {
@@ -664,7 +684,10 @@ impl View for Manager {
     }
 
     fn section(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(s) = Section::ALL.get(index).filter(|_| self.model.connected()) {
+        if let Some(s) = Section::ALL
+            .get(index)
+            .filter(|_| self.model.setup_step().is_none())
+        {
             self.go(*s, cx);
         }
     }

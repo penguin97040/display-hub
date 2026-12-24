@@ -291,6 +291,8 @@ impl Sheet {
             Icon::More,
             Icon::Copy,
             Icon::Computer,
+            Icon::Board,
+            Icon::Display,
             Icon::Tick,
         ];
         card().flex_none().w(px(440.0)).child(

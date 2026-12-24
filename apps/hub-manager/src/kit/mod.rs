@@ -53,14 +53,13 @@ pub use card::{
 };
 pub use choice::{Segmented, Tick};
 pub use command::{command_box, copy_box};
-pub use dialog::{Dialog, Width};
+pub use dialog::{step_names, Dialog, Width};
 pub use field::{field_key, TextField};
 #[cfg(feature = "dev-gallery")]
 pub use menu::open as open_menu;
 pub use menu::Menu;
 pub use nav::{screen_head, Tab, TopBar};
-use scroll::ruled_scroll_area;
-pub use scroll::scroll_area;
+pub use scroll::{ruled_scroll_area, scroll_area};
 pub use status::{dot, live_pill, pill, progress, step_rail, step_strip, Notice, Tone};
 
 use crate::field::Field;

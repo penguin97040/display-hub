@@ -96,16 +96,17 @@ fn beyond(hidden: f32, scrolled: f32) -> (bool, bool) {
     (scrolled >= 0.5, hidden - scrolled >= 0.5)
 }
 
-/// How much of the content fades out at an edge that it goes on past: about a line, so that none looks cut
-/// through.
-const FADE: f32 = 24.0;
+/// How much of the content fades out at an edge that it goes on past: half a line, so that none looks cut
+/// through, but a button or a last line that is still in view is not dimmed.
+const FADE: f32 = 12.0;
 
 /// As [`scroll_area`], with a hairline across each edge that content goes on past, and the content fading
-/// towards it, for one that sits between things that stay put on a card.
-pub(super) fn ruled_scroll_area<V: View>(
+/// towards it, for one that sits between things that stay put. `behind` is the colour it is on.
+pub fn ruled_scroll_area<V: View>(
     view: &mut V,
     id: impl Into<SharedString>,
     content: impl IntoElement,
+    behind: u32,
     cx: &mut Context<V>,
 ) -> Div {
     let id: SharedString = id.into();
@@ -125,11 +126,11 @@ pub(super) fn ruled_scroll_area<V: View>(
                 // Not over the bar, which is on the right.
                 let width = at.size.width - px(SIZE_SCROLL_BAR);
                 let faded = Bounds::new(point(at.left(), top), size(width, px(FADE)));
-                let card = c(SURFACE_CARD);
+                let behind = c(behind);
                 let fade = linear_gradient(
                     angle,
-                    linear_color_stop(card.opacity(0.0), 0.0),
-                    linear_color_stop(card, 1.0),
+                    linear_color_stop(behind.opacity(0.0), 0.0),
+                    linear_color_stop(behind, 1.0),
                 );
                 window.paint_quad(fill(faded, fade));
                 window.paint_quad(fill(line(y), c(LINE_RULE)));

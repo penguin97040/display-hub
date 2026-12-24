@@ -131,6 +131,10 @@ fn main() {
     let mut model = Model::new(saved, &pc_name())
         .with_guide_dismissed(guide_dismissed)
         .with_bundled(firmware::bundled());
+    if problem.is_some() {
+        // It says to pair again: there was a hub.
+        model.start_at_pairing();
+    }
     let mut start = None;
     if let Some(hub) = model.hub.clone() {
         match ctx.resume(&hub) {

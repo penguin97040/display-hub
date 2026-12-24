@@ -203,7 +203,7 @@ impl<V: View> Dialog<V> {
             .pb(px(4.0))
             .children(above_body)
             .children(content);
-        let scrolling = ruled_scroll_area(view, scroll_id, inside, cx);
+        let scrolling = ruled_scroll_area(view, scroll_id, inside, SURFACE_CARD, cx);
         let panel = view.kit().dialog.as_ref().map(|d| d.panel.clone());
         let width = self.width.most();
         div()
@@ -241,7 +241,7 @@ impl<V: View> Dialog<V> {
                             .px(px(SPACE_DIALOG))
                             .pt(px(18.0))
                             .when(!self.steps.is_empty(), |d| {
-                                d.child(step_names(self.steps, self.named))
+                                d.child(step_names(&self.steps, self.named).mb(px(8.0)))
                             })
                             .child(text::dialog_title(self.title)),
                     )
@@ -280,14 +280,13 @@ fn scroll_id(dialog: &SharedString, step: usize) -> SharedString {
 }
 
 /// A wizard's step names in a row, with the current one lit.
-fn step_names(names: Vec<SharedString>, now: usize) -> Div {
+pub fn step_names(names: &[impl AsRef<str>], now: usize) -> Div {
     let mut row = sized(div(), META)
         .flex()
         .items_center()
         .gap(px(6.0))
-        .mb(px(8.0))
         .text_color(c(TEXT_FAINT));
-    for (i, name) in names.into_iter().enumerate() {
+    for (i, name) in names.iter().enumerate() {
         if i > 0 {
             row = row.child(div().flex_none().w(px(14.0)).h(px(1.0)).bg(c(LINE_EDGE)));
         }
@@ -295,7 +294,7 @@ fn step_names(names: Vec<SharedString>, now: usize) -> Div {
             div()
                 .flex_none()
                 .when(i == now, |d| d.text_color(c(TEXT_BODY)))
-                .child(name),
+                .child(name.as_ref().to_string()),
         );
     }
     row
