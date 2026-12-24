@@ -23,8 +23,8 @@ use crate::firmware::{
 };
 use crate::kit;
 use crate::model::{
-    AfterFlash, Busy, EnrolStage, Failure, MakerName, Model, Outcome, PendingKeys, PortInfo, PortNews,
-    PortOp, Refresh, Replaced, Route, Shelf, Watch,
+    AfterFlash, Busy, EnrolStage, Failure, MakerName, Model, Moment, Outcome, PendingKeys, PortInfo,
+    PortNews, PortOp, Refresh, Replaced, Route, Shelf, Watch,
 };
 use crate::settings::SavedHub;
 
@@ -1072,6 +1072,27 @@ pub fn install_ready(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// The same on a port that was typed in, which the computer doesn't list.
+pub fn install_typed_port(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            choose_package(m);
+            m.go_back();
+            m.enrol.other_port.set("COM12");
+            m.use_typed_port();
+            while let Some(op) = m.port_work(Instant::now()) {
+                let PortOp::Probe(port) = op else { continue };
+                let said = Err(UsbError::NoAnswer);
+                m.port_news(PortNews::Probe { port, said }, Instant::now());
+            }
+            m.find_go_on();
+            fill_in(m);
+        },
+        cx,
+    )
+}
+
 /// The same with firmware the app vouches for, as nearly always.
 pub fn install_official(_: &mut Window, cx: &mut App) -> AnyView {
     after(
@@ -1224,8 +1245,8 @@ fn installed_only(m: &mut Model) {
         include: true,
     });
     m.enrol.watch = Watch::on("COM5");
-    m.enrol.watch.begin(Instant::now());
-    m.enrol.watch.see(&m.enrol.ports, Instant::now());
+    m.enrol.watch.begin(Moment::of(Instant::now()));
+    m.enrol.watch.see(&m.enrol.ports, Moment::of(Instant::now()));
 }
 
 /// A display's details, trusting two keys.
@@ -1450,6 +1471,24 @@ pub fn keys_withheld(_: &mut Window, cx: &mut App) -> AnyView {
         |_, _| {},
         |m| {
             installed_only(m);
+            let ports = m.enrol.ports.clone();
+            m.port_news(PortNews::List(ports), Instant::now() + Duration::from_secs(60));
+        },
+        cx,
+    )
+}
+
+/// The same on a port that was typed in, which the app can't watch.
+pub fn keys_withheld_typed_port(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            installed_only(m);
+            m.enrol.other_port.set("COM12");
+            m.use_typed_port();
+            m.pending_firmware.as_mut().expect("keys").port = "COM12".into();
+            m.enrol.watch = Watch::on("COM12");
+            m.enrol.watch.begin(Moment::of(Instant::now()));
             let ports = m.enrol.ports.clone();
             m.port_news(PortNews::List(ports), Instant::now() + Duration::from_secs(60));
         },

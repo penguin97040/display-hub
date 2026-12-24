@@ -385,11 +385,17 @@ pub fn credential_missing() -> Guidance {
 }
 
 /// Why setup details didn't get to a display over USB. The heading says what happened, and the rest adds
-/// the reason or what to do, never the same again.
-pub fn from_usb(e: &UsbError) -> Guidance {
+/// the reason or what to do, never the same again. `stay` is for a display that maker's keys wait for: unplugging it
+/// would lose them.
+pub fn from_usb(e: &UsbError, stay: bool) -> Guidance {
     let said = |words: &str| match one_line(words).trim_end_matches('.') {
         "" => "It didn't say why.".to_string(),
         words => format!("It said: {words}."),
+    };
+    let again = if stay {
+        "Leave it plugged in and try again."
+    } else {
+        "Unplug it, plug it back in and try again."
     };
     let (title, detail) = match e {
         UsbError::Port(why) => (
@@ -405,7 +411,7 @@ pub fn from_usb(e: &UsbError) -> Guidance {
         ),
         UsbError::Stopped => (
             "The display stopped answering",
-            "It answered at first. Unplug it, plug it back in and try again.".into(),
+            format!("It answered at first. {again}"),
         ),
         UsbError::AlreadyProvisioned => (
             "That display is already set up",
@@ -417,8 +423,7 @@ pub fn from_usb(e: &UsbError) -> Guidance {
         ),
         UsbError::Unexpected => (
             "The display's answer wasn't understood",
-            "Its firmware may be much older or newer than this app. Unplug it, plug it back in and try again."
-                .into(),
+            format!("Its firmware may be much older or newer than this app. {again}"),
         ),
         UsbError::FirmwareKeysLocked => (
             "This display trusts another maker's firmware",
@@ -516,15 +521,46 @@ pub fn left_unfinished(name: &str, unsure: bool) -> Guidance {
 }
 
 /// Before setup details go to `port`, where firmware was just installed for `name`: that the keys won't go with
-/// them, as another display may be there by now.
-pub fn keys_withheld(name: &str, port: &str) -> (String, String) {
+/// them, as another display may be there by now. If the port isn't `listed`, the app never knew what was there.
+pub fn keys_withheld(name: &str, port: &str, listed: bool) -> (String, String) {
+    let unsure = if listed {
+        format!(
+            "The app can't be sure the display on {port} is the one it installed firmware on, as it was away or changed \
+             since."
+        )
+    } else {
+        format!(
+            "The app can't watch {port}, as this computer doesn't list it. So it can't be sure the display there is \
+             the one it installed firmware on."
+        )
+    };
     (
         format!("{name}'s maker's keys won't be sent."),
         format!(
-            "The app can't be sure the display on {port} is the one it installed firmware on, as it was away or \
-             changed since. Without its keys, {name} accepts no updates until its firmware is installed again."
+            "{unsure} Without its keys, {name} accepts no updates until its firmware is installed again."
         ),
     )
+}
+
+/// Before firmware is installed on a port that was typed in and isn't listed.
+pub fn cant_watch(port: &str) -> (String, String) {
+    (
+        format!("The app can't watch {port}, as this computer doesn't list it."),
+        "So it can't be sure for long that the display there is the same one. If the setup details don't reach it soon \
+         after the install, its maker's keys are left out, and it accepts no updates until its firmware is installed \
+         again. If your display is on the list of USB ports, go back and choose it there."
+            .into(),
+    )
+}
+
+/// What to do if a display doesn't take its setup details. `stay` as for [`from_usb`].
+pub fn if_not_taken(stay: bool) -> &'static str {
+    if stay {
+        "If the display doesn't take them, leave it plugged in and press Send again. If you unplug it, you will have to \
+         install its Display firmware again."
+    } else {
+        "If the display doesn't take them, try another cable or USB port."
+    }
 }
 
 /// Setup details with the name `called` went to `to`, without the keys from the firmware just installed on

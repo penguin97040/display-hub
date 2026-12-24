@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 
 use crate::firmware::{self, Board, InstallError, Loaded};
 use crate::model::{
-    checked_in_since, AddFailure, AfterFlash, Failure, InstallJob, MakerName, Op, Outcome, PackageSource,
-    PortInfo, PortNews, PortOp, Refresh, Shelf, Watch, GOES_IN,
+    checked_in_since, AddFailure, AfterFlash, Failure, InstallJob, MakerName, Moment, Op, Outcome,
+    PackageSource, PortInfo, PortNews, PortOp, Refresh, Shelf, Watch, GOES_IN,
 };
 use crate::settings::{self, SavedHub};
 use os_secrets::TokenStore;
@@ -309,8 +309,9 @@ fn send_on(
     bundle: &Bundle,
     send: impl FnOnce(&str, &Bundle) -> Result<UsbDisplay, UsbError>,
 ) -> SendEnd {
+    let asked = Moment::of(time.now());
     let now = ports.list();
-    watch.see(&now, time.now());
+    watch.see(&now, asked);
     let changed = now.iter().find(|p| p.name == port) != listed;
     if changed || (bundle.firmware.is_some() && !watch.same_board()) {
         return SendEnd::NotTried;
@@ -335,8 +336,9 @@ fn send_after_install(
     let mut why = None;
     time.wait(GOES_IN);
     loop {
+        let asked = Moment::of(time.now());
         let now = ports.list();
-        job.watch.see(&now, time.now());
+        job.watch.see(&now, asked);
         let on = now.into_iter().find(|p| p.name == job.port);
         // A port that isn't listed at all, but was typed in, can only be tried.
         let back = on.is_some() || job.listed.is_none();
@@ -365,7 +367,7 @@ fn provision_installed(
     ports: &dyn Ports,
     job: &InstallJob,
 ) -> AfterFlash {
-    job.watch.begin(Instant::now());
+    job.watch.begin(Moment::of(Instant::now()));
     let grant = match rt.block_on(s.client.new_enrolment(&s.token, &job.name)) {
         Ok(g) => g,
         Err(e) => return AfterFlash::Hub(e),
@@ -1123,7 +1125,7 @@ mod tests {
         let mut run = |on: &[Option<&'static str>], answers: usize| {
             job.watch = Watch::on("COM5");
             let time = Waited(std::cell::Cell::new(Instant::now()));
-            job.watch.begin(time.now());
+            job.watch.begin(Moment::of(time.now()));
             let mut tries = 0;
             let ports = Then(Mutex::new(on.to_vec()));
             let ended = send_after_install(&ports, &time, &job, &bundle, |_, _| {

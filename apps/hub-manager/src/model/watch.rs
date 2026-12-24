@@ -2,7 +2,7 @@
 //! while it has: another display on the same port may be listed just as it was.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::{same_port, PortInfo};
 
@@ -13,8 +13,35 @@ pub const RESTARTS_IN: Duration = Duration::from_secs(10);
 /// How long a board that was told to restart may still be listed as it was before.
 pub const GOES_IN: Duration = Duration::from_millis(1500);
 
+/// A moment by both of the computer's clocks. The steady one may stop while the computer sleeps, and the one on
+/// its wall may be put right.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment {
+    pub steady: Instant,
+    pub wall: SystemTime,
+}
+
+impl Moment {
+    /// Now, which is `steady` by the steady clock.
+    pub fn of(steady: Instant) -> Self {
+        let wall = SystemTime::now();
+        Self { steady, wall }
+    }
+
+    /// Whether more than this has passed since then by either clock, or the one on the wall went back, so that how
+    /// long it was can't be known.
+    fn is_past(&self, long: Duration, then: Moment) -> bool {
+        self.steady.saturating_duration_since(then.steady) > long
+            || self.wall.duration_since(then.wall).map_or(true, |d| d > long)
+    }
+}
+
 /// One watch, kept from the end of an install for as long as its keys wait. The model and the worker both look,
 /// as the worker sends the setup details, and share what they see.
+// Another board that first appears between `GOES_IN` and `RESTARTS_IN` after the restart is taken for this one, even
+// with another serial number, as a board may rightly be listed otherwise once it has restarted.
+// Later: when a display's `hello` gives its own id, and the installer reads the same id from the chip, the keys can
+// go on a match and this watch can go.
 #[derive(Clone, Debug, Default)]
 pub struct Watch(Arc<Mutex<Watched>>);
 
@@ -23,8 +50,10 @@ struct Watched {
     port: String,
     /// When the install ended.
     began: Option<Instant>,
+    /// When the last list taken was asked for.
+    looked: Option<Instant>,
     /// When the board was last there.
-    seen: Option<Instant>,
+    seen: Option<Moment>,
     /// How it was first listed after that, as it may be listed otherwise with its new firmware.
     listed: Option<PortInfo>,
     /// It has been out of sight, or something else was there. That never becomes untrue again.
@@ -44,10 +73,10 @@ impl Watch {
     }
 
     /// The firmware is in, and the board is restarting. Only the first time counts.
-    pub fn begin(&self, now: Instant) {
+    pub fn begin(&self, at: Moment) {
         let mut w = self.get();
         if w.began.is_none() {
-            (w.began, w.seen) = (Some(now), Some(now));
+            (w.began, w.looked, w.seen) = (Some(at.steady), Some(at.steady), Some(at));
         }
     }
 
@@ -55,23 +84,27 @@ impl Watch {
         self.get().began.is_some()
     }
 
-    /// Takes a list of the ports.
-    pub fn see(&self, ports: &[PortInfo], now: Instant) {
+    /// Takes a list of the ports, asked for at this moment. One older than the last says nothing new.
+    pub fn see(&self, ports: &[PortInfo], at: Moment) {
         let mut w = self.get();
         let (Some(began), Some(seen)) = (w.began, w.seen) else {
             return;
         };
-        if now.saturating_duration_since(seen) > RESTARTS_IN {
+        if w.looked.is_some_and(|l| at.steady < l) {
+            return;
+        }
+        w.looked = Some(at.steady);
+        if at.is_past(RESTARTS_IN, seen) {
             w.lost = true;
         }
         let Some(here) = ports.iter().find(|p| same_port(&p.name, &w.port)) else {
             return;
         };
-        if w.listed.as_ref().is_some_and(|l| l != here) {
+        if w.listed.as_ref().is_some_and(|l| l.device != here.device) {
             w.lost = true;
         }
-        w.seen = Some(seen.max(now));
-        if now.saturating_duration_since(began) >= GOES_IN {
+        w.seen = Some(at);
+        if at.steady.saturating_duration_since(began) >= GOES_IN {
             w.listed.get_or_insert_with(|| here.clone());
         }
     }
@@ -85,5 +118,76 @@ impl Watch {
     /// How that board is listed, once it has been.
     pub fn listed(&self) -> Option<PortInfo> {
         self.get().listed.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    fn com5(device: &str, description: &str) -> [PortInfo; 1] {
+        [PortInfo {
+            name: "COM5".into(),
+            description: description.into(),
+            usb: true,
+            device: Some(device.into()),
+        }]
+    }
+
+    /// A watch that has seen a board come back.
+    fn watched() -> (Watch, Moment) {
+        let (w, at) = (Watch::on("COM5"), Moment::of(Instant::now()));
+        w.begin(at);
+        let at = Moment::of(at.steady + secs(2));
+        w.see(&com5("kea", "Kea"), at);
+        assert!(w.same_board());
+        (w, at)
+    }
+
+    #[test]
+    fn a_computer_that_slept_may_have_another_board() {
+        for (steady, wall, same) in [
+            (1, 1, true),
+            (1, 9, true),
+            (1, 60, false),
+            (60, 1, false),
+            (1, -5, false),
+        ] {
+            let (w, mut at) = watched();
+            at.steady += secs(steady);
+            at.wall = match u64::try_from(wall) {
+                Ok(on) => at.wall + secs(on),
+                Err(_) => at.wall - secs(5),
+            };
+            w.see(&com5("kea", "Kea"), at);
+            assert_eq!(w.same_board(), same, "{steady} by one clock, {wall} by the other");
+        }
+    }
+
+    #[test]
+    fn only_the_device_says_which_board_it_is() {
+        for (device, description, same) in [("kea", "Kea, busy", true), ("tui", "Kea", false)] {
+            let (w, at) = watched();
+            w.see(&com5(device, description), Moment::of(at.steady + secs(1)));
+            assert_eq!(w.same_board(), same, "{device} {description}");
+        }
+    }
+
+    #[test]
+    fn a_list_older_than_the_last_one_says_nothing() {
+        let (w, at) = watched();
+        w.see(&com5("tui", "Tui"), Moment::of(at.steady - secs(1)));
+        assert!(w.same_board());
+        // Nor can one from before a list that the board was missing from.
+        let (w, at) = (Watch::on("COM5"), Moment::of(Instant::now()));
+        w.begin(at);
+        w.see(&[], Moment::of(at.steady + secs(9)));
+        w.see(&com5("tui", "Tui"), Moment::of(at.steady + secs(8)));
+        w.see(&com5("kea", "Kea"), Moment::of(at.steady + secs(10)));
+        assert!(w.same_board());
     }
 }

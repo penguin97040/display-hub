@@ -45,6 +45,7 @@ const SCENES: &[(&str, Scene)] = &[
     ("previews-planned", |_, cx| sheet::view(sheet::Shown::Planned, cx)),
     ("displays-reinstall", displays::reinstall),
     ("displays-install-ready", displays::install_ready),
+    ("displays-install-typed-port", displays::install_typed_port),
     ("displays-install-official", displays::install_official),
     ("displays-install-no-details", displays::install_no_details),
     ("displays-add-late-unknown", displays::add_late_unknown),
@@ -79,6 +80,10 @@ const SCENES: &[(&str, Scene)] = &[
     ),
     ("displays-sent-elsewhere", displays::sent_elsewhere),
     ("displays-keys-withheld", displays::keys_withheld),
+    (
+        "displays-keys-withheld-typed-port",
+        displays::keys_withheld_typed_port,
+    ),
     ("displays-sent-without-keys", displays::sent_without_keys),
     ("displays-installing-closing", displays::installing_closing),
     ("hub", hub::usual),

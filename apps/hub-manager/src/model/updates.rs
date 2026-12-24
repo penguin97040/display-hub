@@ -998,7 +998,7 @@ impl Model {
         }
         self.erased(self.board_listed(&port).as_ref());
         // Anything more to do is on the port just installed on.
-        self.enrol.watch.begin(now);
+        self.enrol.watch.begin(super::Moment::of(now));
         self.installed_on(&port, now);
         self.clear_said();
         // The firmware is in, and its maker named.
@@ -1033,7 +1033,7 @@ impl Model {
                 self.enrol.tried = true;
                 self.pending_firmware = pending;
                 let why = match &error {
-                    Some(e) => guidance::from_usb(e),
+                    Some(e) => guidance::from_usb(e, self.keys_may_go(&port)),
                     None => guidance::port_changed(&port, guidance::Kept::Installed),
                 };
                 let (title, again) = match error.and_then(|e| self.doubt_details(&port, &e)) {
@@ -1157,6 +1157,11 @@ impl Model {
     pub(super) fn installed_in_doubt(&self) -> bool {
         self.installed_port()
             .is_some_and(|p| self.names_sent(Some(p)).is_some())
+    }
+
+    /// The one-time codes that may have reached it.
+    pub(super) fn codes_in_doubt(&self) -> Vec<u32> {
+        self.installed_port().map_or(Vec::new(), |p| self.codes_sent(p))
     }
 
     /// Keys waiting from an install, for the Add a display form to show.

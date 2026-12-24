@@ -1072,8 +1072,8 @@ pub struct Model {
     pub setup: FirstSetup,
     /// Add a display.
     pub enrol: Enrol,
-    /// The ports are being listed now.
-    listing: bool,
+    /// When the list of ports being made now was asked for.
+    listing: Option<Moment>,
     /// The port that is being asked what is on it, and the number of the dialog that asked. It goes on
     /// after that dialog closes, and until it ends nothing else may use the port.
     probing: Option<wizard::Probing>,
@@ -1228,7 +1228,7 @@ impl Model {
             pairing_help: None,
             setup: FirstSetup::default(),
             enrol: Enrol::default(),
-            listing: false,
+            listing: None,
             probing: None,
             names_out: Vec::new(),
             left: Vec::new(),
@@ -1733,7 +1733,7 @@ impl Model {
                 }
             }
             Section::Settings if self.fw.label_edit.is_some() => self.cancel_label(),
-            _ => self.notice = None,
+            _ => self.dismiss_notice(),
         }
     }
 
@@ -2613,28 +2613,25 @@ impl Model {
         self.note_outstanding();
         self.enrol = Enrol::default();
         self.drop_form_notice();
-        if let Some(left) = self.whats_left() {
-            self.notice = Some(left);
-        }
+        self.say_whats_left_too();
     }
 
     /// Leaves a display whose firmware was just installed without its setup details, and says so. If one
     /// has joined since they may have reached it, that is what to say.
     fn stop_setup(&mut self, name: &str, unsure: bool) {
         let joined = self.joined_meanwhile();
+        let codes = if unsure { self.codes_in_doubt() } else { Vec::new() };
         let port = self.pending_firmware.take().map(|p| p.port).unwrap_or_default();
         self.field_error = None;
         if !joined.is_empty() {
             let (title, if_so) = guidance::joined_since(&joined, &port);
-            let mut detail = format!(
+            let detail = format!(
                 "{if_so} and nothing more is needed. If not, install firmware on the display on {port} over USB again."
             );
-            if let Some(l) = self.whats_left() {
-                detail = format!("{detail}\n\n{}. {}", l.title, l.detail.trim_start());
-            }
             self.notice = Some(Guidance::done(title, detail));
+            self.say_whats_left_too();
         } else {
-            self.leave_undone(guidance::left_unfinished(name, unsure), name, unsure);
+            self.leave_undone(guidance::left_unfinished(name, unsure), name, codes);
         }
         // Last, as one that has joined since ends what was just noted about it.
         self.note_outstanding();
@@ -3103,8 +3100,9 @@ impl Model {
                 if let Some(done) = done.filter(|d| !d.is_empty()) {
                     self.notice = Some(Guidance::done(done, ""));
                 } else if self.notice.as_ref().is_some_and(|n| n.next == Next::Retry) {
-                    // The hub is back.
-                    self.notice = None;
+                    // The hub is back. What the notice also said is left undone still is.
+                    let told = self.notice.take().map(|n| n.detail).unwrap_or_default();
+                    self.notice = self.whats_left().filter(|l| told.contains(&l.title));
                 }
             }
             Ok(Outcome::StillInUse { name, refresh }) => {
@@ -3239,7 +3237,7 @@ impl Model {
                 if let Some(p) = self.pending_firmware.take().filter(|_| may_be_other) {
                     let called = self.names_sent(Some(&port)).unwrap_or_default();
                     let left = guidance::sent_elsewhere(&p.name, &p.port, &called, &port, unsure);
-                    self.leave_undone(left, &p.name, false);
+                    self.leave_undone(left, &p.name, Vec::new());
                     // As far as the app knows, no firmware went on the one it is waiting for now.
                     self.enrol.route = Route::Send;
                     return unreadable;
@@ -3273,8 +3271,10 @@ impl Model {
                 let numbered = self.numbered;
                 // And the ports may still be being looked at.
                 let (listing, probing) = (self.listing, self.probing.take());
+                // A display without its keys needs them whatever the hub.
+                let left = std::mem::take(&mut self.left);
                 *self = Model::new(None, &name).with_bundled(bundled);
-                self.numbered = numbered;
+                (self.numbered, self.left) = (numbered, left);
                 (self.listing, self.probing) = (listing, probing);
                 // The hub is still there, and so is whatever set it up.
                 self.start_at_pairing();
@@ -3282,6 +3282,7 @@ impl Model {
                     "Disconnected from the hub",
                     "Paste a new pairing string to connect again.",
                 ));
+                self.say_whats_left_too();
             }
             Ok(Outcome::Uploaded {
                 package,
@@ -3348,7 +3349,13 @@ impl Model {
                 detail: d.clone(),
                 next: Next::None,
             },
-            Failure::Usb(e) => guidance::from_usb(e),
+            Failure::Usb(e) => {
+                let port = match &busy {
+                    Some(Busy::Sending { port, .. }) => port.as_str(),
+                    _ => "",
+                };
+                guidance::from_usb(e, self.keys_may_go(port))
+            }
             Failure::ReadFile(d) => Guidance {
                 tone: Tone::Problem,
                 title: "Couldn't read the file".into(),
@@ -3408,8 +3415,8 @@ impl Model {
             // The dialog that would have finished setting up a display goes too, or that says how one was
             // left.
             if let Some(p) = &self.pending_firmware {
-                let (name, unsure) = (p.name.clone(), self.installed_in_doubt());
-                self.leave_undone(guidance::left_unfinished(&name, unsure), &name, unsure);
+                let (name, codes) = (p.name.clone(), self.codes_in_doubt());
+                self.leave_undone(guidance::left_unfinished(&name, !codes.is_empty()), &name, codes);
             }
             if let Some(left) = self.whats_left() {
                 g.detail = format!("{} {}. {}", g.detail, left.title, left.detail);

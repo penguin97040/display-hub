@@ -607,10 +607,15 @@ impl Manager {
             let (lead, rest) = guidance::first_sentence(&words);
             Notice::warning(lead.to_string(), rest.to_string()).draw("wrong-hardware")
         });
+        let unlisted = self.model.port_unlisted(port).then(|| {
+            let (lead, rest) = guidance::cant_watch(port);
+            Notice::warning(lead, rest).draw("cant-watch")
+        });
         let above = column()
             .child(heading("To install", Some(again)).mb_0())
             .child(text::body(loaded.friendly_title(self.model.signer_labels())))
             .children(warning)
+            .children(unlisted)
             .child(text::muted(format!(
                 "Installing erases everything on the display on {port}. The app asks before it starts."
             )));
@@ -705,7 +710,7 @@ impl Manager {
         let p = self.model.pending_keys()?.clone();
         if !self.model.keys_may_go(&p.port) {
             // Nothing to choose: they don't go, whichever port is chosen.
-            let (lead, rest) = guidance::keys_withheld(&p.name, &p.port);
+            let (lead, rest) = guidance::keys_withheld(&p.name, &p.port, !self.model.port_unlisted(&p.port));
             return Some(
                 Notice::warning(lead, rest)
                     .draw("keys-withheld")
@@ -834,18 +839,20 @@ impl Manager {
             )
             .draw("port-gone")
         });
+        let waits = self.model.pending_keys().map(|p| p.port.as_str());
+        let not_taken = guidance::if_not_taken(waits.is_some_and(|p| self.model.keys_may_go(p)));
         let ports = self.port_list(false, window, cx);
         let other = self.other_port(window, cx);
         let several = self.several_joined();
         out.children(several)
             .child(text::muted(format!(
-                "The setup details are ready, and work for {left} more. Sending them erases nothing. If the display \
-                 doesn't take them, try another cable or USB port."
+                "The setup details are ready, and work for {left} more. Sending them erases nothing. \
+                 {not_taken}"
             )))
             .children(keys)
-        .children(gone)
-        .child(ports)
-        .child(other)
+            .children(gone)
+            .child(ports)
+            .child(other)
     }
 
     /// That displays have joined which may be this one, when the app can't tell.
