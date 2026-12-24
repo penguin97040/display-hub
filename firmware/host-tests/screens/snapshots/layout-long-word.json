@@ -1,0 +1,56 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "place",
+      "title": "Place names",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "Taumatawhakatangihangakoauauotamatea",
+            "size": "title"
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Paraparaumu",
+                "size": "title"
+              },
+              {
+                "type": "text",
+                "text": "Whangamōmona",
+                "size": "title"
+              },
+              {
+                "type": "text",
+                "text": "Ōtorohanga",
+                "size": "title"
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Taumatawhakatangihangakoauauotamateaturipukakapikimaungahoronukupokaiwhenuakitanatahu",
+                "size": "body"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

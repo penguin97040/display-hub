@@ -1,0 +1,105 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "allowance",
+      "title": "Claude Max",
+      "kind": "meter",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "items": [
+          {
+            "id": "five-hour",
+            "label": "Five-hour allowance used",
+            "percent": 42.0,
+            "resets_at": "2026-11-10T22:20:00Z"
+          },
+          {
+            "id": "weekly",
+            "label": "Weekly allowance used",
+            "percent": 91.0,
+            "resets_at": "2026-11-13T00:00:00Z"
+          },
+          {
+            "id": "extra",
+            "label": "Extra use",
+            "percent": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "outside",
+      "title": "Outside",
+      "kind": "big_number",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "value": 21.5,
+        "decimals": 1,
+        "unit": "°C",
+        "caption": "Back garden"
+      }
+    },
+    {
+      "id": "reminder",
+      "title": "Reminder",
+      "kind": "text",
+      "data_quality": "manual",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "text": "Recycling goes out tonight. The bin with the yellow lid."
+      }
+    },
+    {
+      "id": "queue",
+      "title": "Build queue",
+      "kind": "list",
+      "data_quality": "manual",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "items": [
+          {
+            "text": "display-hub",
+            "detail": "passed"
+          },
+          {
+            "text": "firmware"
+          },
+          {
+            "text": "docs",
+            "detail": "running"
+          },
+          {
+            "text": "A longer name that needs a second line",
+            "detail": "waiting"
+          }
+        ]
+      }
+    },
+    {
+      "id": "flights",
+      "title": "Nearby flights",
+      "kind": "nearby-flights/1",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "count": 3
+      }
+    }
+  ]
+}

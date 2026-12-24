@@ -1,0 +1,223 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "rooms",
+      "title": "Every room",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "gap": 6,
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 1",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 18.0,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 2",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 18.5,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 3",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 19.0,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 4",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 19.5,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 5",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 20.0,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 6",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 20.5,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 7",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 21.0,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 8",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 21.5,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 9",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 22.0,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Room 10",
+                "size": "small"
+              },
+              {
+                "type": "number",
+                "value": 22.5,
+                "decimals": 1,
+                "unit": "°",
+                "size": "small-bold",
+                "width": "fit"
+              }
+            ],
+            "gap": 8
+          },
+          {
+            "type": "bar",
+            "percent": 50,
+            "thin": true
+          },
+          {
+            "type": "text",
+            "text": "Ten rooms",
+            "size": "small",
+            "colour": "quiet"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "allowance",
+      "title": "Claude Max",
+      "kind": "meter",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "items": [
+          {
+            "id": "five-hour",
+            "label": "Five-hour allowance used",
+            "percent": 42.0,
+            "resets_at": "2026-11-10T22:20:00Z"
+          },
+          {
+            "id": "weekly",
+            "label": "Weekly allowance used",
+            "percent": 91.0,
+            "resets_at": "2026-11-13T00:00:00Z"
+          },
+          {
+            "id": "extra",
+            "label": "Extra use",
+            "percent": null
+          }
+        ]
+      }
+    }
+  ]
+}

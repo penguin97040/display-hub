@@ -1,0 +1,156 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "weather",
+      "title": "Weather at the house by the beach",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": "Forecast from the nearest station, 12 km away",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "number",
+                "value": 14,
+                "unit": "°",
+                "size": 72,
+                "width": "fit"
+              },
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Showers",
+                    "size": "title"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Feels like 11°",
+                    "colour": "quiet"
+                  }
+                ],
+                "width": 1
+              }
+            ],
+            "gap": 16
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "box",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Thu",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  },
+                  {
+                    "type": "number",
+                    "value": 16,
+                    "unit": "°",
+                    "size": 30,
+                    "align": "centre"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Cloud",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  }
+                ]
+              },
+              {
+                "type": "box",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Fri",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  },
+                  {
+                    "type": "number",
+                    "value": 18,
+                    "unit": "°",
+                    "size": 30,
+                    "align": "centre"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Sunny",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  }
+                ]
+              },
+              {
+                "type": "box",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Sat",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  },
+                  {
+                    "type": "number",
+                    "value": 12,
+                    "unit": "°",
+                    "size": 30,
+                    "align": "centre"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Rain",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  }
+                ]
+              }
+            ],
+            "gap": 8,
+            "align": "top"
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Rain today",
+                "width": 1
+              },
+              {
+                "type": "number",
+                "value": 70,
+                "unit": "%",
+                "size": "body-bold",
+                "width": "fit"
+              }
+            ]
+          },
+          {
+            "type": "bar",
+            "percent": 70
+          }
+        ]
+      }
+    }
+  ]
+}

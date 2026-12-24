@@ -1,0 +1,54 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "notes",
+      "title": "House notes",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "Today",
+            "size": "title"
+          },
+          {
+            "type": "text",
+            "text": "The plumber comes between 9 and 11. The side gate sticks, so leave it open, and move the car off the drive before then."
+          },
+          {
+            "type": "number",
+            "value": 3,
+            "size": 60,
+            "unit": "jobs"
+          },
+          {
+            "type": "text",
+            "text": "Tomorrow",
+            "size": "title"
+          },
+          {
+            "type": "text",
+            "text": "Water the tomatoes, and take the library books back. They are on the shelf by the front door."
+          },
+          {
+            "type": "bar",
+            "percent": 40
+          },
+          {
+            "type": "text",
+            "text": "This is the last line.",
+            "colour": "quiet"
+          }
+        ]
+      }
+    }
+  ]
+}
