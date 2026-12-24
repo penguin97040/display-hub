@@ -21,7 +21,8 @@ use crate::model::{GuideGo, Section, TickView};
 
 const FIRMWARE: &str = "Display firmware";
 /// What an update over Wi-Fi goes through, as far as today's hub can tell: waiting for the display to
-/// check in, then downloading and installing, which it doesn't tell apart.
+/// check in, then downloading and installing, which it doesn't tell apart. See `Phase::Downloading` for
+/// what a third needs.
 const UPDATE_STEPS: usize = 2;
 /// Displays side by side, when the window has room for more than one.
 const ACROSS: usize = 2;
@@ -266,6 +267,7 @@ impl Manager {
         .item("Install another version…", move |this: &mut Self, _, _| {
             this.show_versions(&versions)
         })
+        .enabled(self.model.can_start_update())
         .item("Display details…", move |this: &mut Self, _, _| {
             this.show_details(&details)
         })
@@ -443,7 +445,7 @@ impl Manager {
             Button::main(format!("update-{}", d.id), "Update over Wi-Fi")
                 .icon(Icon::Wifi)
                 // It only opens the question, so a save or a check of the hub needn't turn it off.
-                .enabled(!self.model.working())
+                .enabled(self.model.can_start_update() && !self.model.working())
                 .on_click(move |this: &mut Self, _, _| {
                     this.model.ask_update(&display, &package, Instant::now())
                 })
@@ -465,6 +467,9 @@ impl Manager {
                 )
                 .children(update),
         );
+        if fw.available.is_some() && !self.model.can_start_update() {
+            out = out.child(text::small(guidance::UPDATE_NEEDS_HUB).pt(px(8.0)));
+        }
         out = out.children(self.firmware_ended(d, fw));
         if fw.pause_matters() {
             out = out.child(paused(&d.name).pt(px(8.0)));
@@ -501,7 +506,7 @@ impl Manager {
             phase,
             offer,
             fw.version.as_deref(),
-            &self.model.poll_text(),
+            None,
             fw.retry(&offer.package_id).as_ref(),
         );
         let title = format!(
@@ -529,10 +534,11 @@ impl Manager {
         let waiting = *phase == Phase::Waiting;
         let step = usize::from(!waiting);
         let known = self.model.online != Some(false);
+        let poll = fw.checks_in.then(|| self.model.poll_text());
         let (title, detail) = if known {
-            guidance::offer_words(phase, offer, fw.version.as_deref(), &self.model.poll_text(), None)
+            guidance::offer_words(phase, offer, fw.version.as_deref(), poll.as_deref(), None)
         } else {
-            guidance::last_known(phase, offer, fw.paused)
+            (guidance::last_known(phase, offer, fw.paused), String::new())
         };
         // With no attempts left it doesn't start at the next check-in, whatever the usual words say.
         let title = if known && waiting && fw.paused {
@@ -551,17 +557,10 @@ impl Manager {
         )
         .child(text::body(title))
         .child(step_strip(UPDATE_STEPS, step).mt(px(8.0)).mb(px(12.0)));
-        // It has been quiet for longer than a download takes. It may have lost its power, so the warning
-        // is about what to do while it still may not have.
-        let quiet = *phase == Phase::Restarting;
-        let warning = if quiet {
-            Notice::warning(format!("Leave {} plugged in for now.", d.name), detail)
-        } else {
-            Notice::warning(
-                format!("Don't unplug {} or turn it off.", d.name),
-                "It restarts by itself when it's done.",
-            )
-        };
+        let warning = Notice::warning(
+            format!("Don't unplug {} or turn it off.", d.name),
+            "It restarts by itself when it's done.",
+        );
         let out = out.when(!waiting, |out| {
             out.child(warning.draw(format!("updating-{}", d.id)))
         });
@@ -572,27 +571,30 @@ impl Manager {
                     .when(!waiting, |d| d.pt(px(10.0))),
             );
         }
-        if !fw.can_cancel() {
-            return out;
+        let overdue = self.model.update_overdue(fw);
+        if !fw.can_cancel() && !overdue {
+            return out.child(text::small(format!("You can close this app. {detail}")).pt(px(10.0)));
         }
         let display = d.id.clone();
-        let cancel = Button::secondary(format!("offer-cancel-{}", d.id), "Cancel update")
-            .small()
-            .enabled(self.model.busy.is_none())
-            .on_click(move |this: &mut Self, _, cx| {
-                let op = this.model.cancel_offer(&display);
-                this.run(op, cx);
-            })
-            .draw(self, window, cx);
-        let words = if quiet {
-            text::small(
-                "If it doesn't come back, it may have lost its power or Wi-Fi. You can cancel the update then, though \
-                 a display that is still working on it may finish anyway.",
-            )
+        let cancel = Button::secondary(
+            format!("offer-cancel-{}", d.id),
+            if overdue { "Stop waiting" } else { "Cancel update" },
+        )
+        .small()
+        .enabled(self.model.busy.is_none())
+        .on_click(move |this: &mut Self, _, cx| {
+            let op = this.model.cancel_offer(&display);
+            this.run(op, cx);
+        })
+        .draw(self, window, cx);
+        let words = if overdue {
+            text::small(guidance::overdue_words(&d.name))
         } else if fw.paused {
             paused(&d.name)
         } else {
-            text::small("You can close this app. The hub carries on.")
+            text::small(format!(
+                "{detail} You can close this app. If you cancel once it has started, it may still finish."
+            ))
         };
         out.child(
             div()

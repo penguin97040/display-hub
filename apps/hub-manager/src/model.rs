@@ -474,7 +474,7 @@ pub enum Confirm {
         display: String,
         package: String,
         title: String,
-        /// When it starts.
+        /// When it starts, and that it is official firmware if it is.
         detail: String,
         /// What happens if it goes wrong.
         fallback: String,
@@ -1395,15 +1395,6 @@ impl Model {
         Some(r.status.now.plus_seconds(since))
     }
 
-    /// The time to judge what displays are doing by. While the hub can't be reached that is when it last
-    /// answered: what it has heard from them since isn't known.
-    fn heard_at(&self, now: Instant) -> Option<Timestamp> {
-        if self.online == Some(false) {
-            return Some(self.last.as_ref()?.status.now);
-        }
-        self.hub_now(now)
-    }
-
     fn start(&mut self, busy: Busy, op: Op) -> Option<Op> {
         if self.busy.is_some() {
             return None;
@@ -1496,7 +1487,7 @@ impl Model {
         }
         let every = if self.awaiting() {
             WATCH_EVERY
-        } else if self.watching_offers(now) {
+        } else if self.watching_offers() {
             FIRMWARE_WATCH_EVERY
         } else {
             REFRESH_EVERY

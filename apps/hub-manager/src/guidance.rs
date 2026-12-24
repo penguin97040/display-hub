@@ -806,6 +806,14 @@ pub fn paused_words(name: &str) -> String {
     )
 }
 
+/// What a display card says beside "Stop waiting" (`Model::update_overdue`).
+pub fn overdue_words(name: &str) -> String {
+    format!(
+        "This is taking longer than usual. {name} may be off or out of Wi-Fi range. If you stop waiting, the \
+         update may still finish."
+    )
+}
+
 /// The first sentence of some words, and the rest, for where the first is set apart.
 pub fn first_sentence(words: &str) -> (&str, &str) {
     let end = words.find(". ").map_or(words.len(), |i| i + 1);
@@ -815,31 +823,15 @@ pub fn first_sentence(words: &str) -> (&str, &str) {
 
 /// As [`offer_words`], for an update still open when the hub stopped answering: what it last said. `paused`
 /// is whether the display was waiting until it can try again.
-pub fn last_known(phase: &Phase, offer: &FirmwareOfferView, paused: bool) -> (String, String) {
+pub fn last_known(phase: &Phase, offer: &FirmwareOfferView, paused: bool) -> String {
     let v = &offer.firmware_version;
     match phase {
-        Phase::Waiting if paused => (
-            "Was waiting until it could try again when the hub last answered".into(),
-            String::new(),
-        ),
-        Phase::Waiting => (
-            "Was waiting for its next check-in when the hub last answered".into(),
-            String::new(),
-        ),
-        Phase::Downloading => (
-            format!("Was downloading and installing firmware {v} when the hub last answered"),
-            String::new(),
-        ),
-        Phase::Restarting => (
-            format!("Hadn't said that it started firmware {v} when the hub last answered"),
-            "It may be starting the new firmware. If that doesn't start properly, the display goes back to the old \
-             one by itself."
-                .into(),
-        ),
-        _ => (
-            format!("Was updating to firmware {v} when the hub last answered"),
-            String::new(),
-        ),
+        Phase::Waiting if paused => "Was waiting until it could try again when the hub last answered".into(),
+        Phase::Waiting => "Was waiting for its next check-in when the hub last answered".into(),
+        Phase::Downloading => {
+            format!("Was downloading and installing firmware {v} when the hub last answered")
+        }
+        _ => format!("Was updating to firmware {v} when the hub last answered"),
     }
 }
 
@@ -854,13 +846,17 @@ fn try_again(retry: Option<&Retry>) -> String {
     }
 }
 
-/// The line on a display card for its open or last update, and a sentence under it. `retry` is
-/// the card's button for the same package, if it shows one.
+/// Why an update over Wi-Fi can't be started for now (`Model::can_start_update`).
+pub const UPDATE_NEEDS_HUB: &str = "Updates over Wi-Fi need the hub, which can't be reached.";
+
+/// The line on a display card for its open or last update, and a sentence under it. `poll` is how soon its
+/// next check-in is due, for a display that is checking in, and `retry` the card's button for the same
+/// package, if it shows one.
 pub fn offer_words(
     phase: &Phase,
     offer: &FirmwareOfferView,
     running: Option<&str>,
-    poll: &str,
+    poll: Option<&str>,
     retry: Option<&Retry>,
 ) -> (String, String) {
     let v = &offer.firmware_version;
@@ -868,18 +864,15 @@ pub fn offer_words(
     let still = format!("It still runs {now_runs}.");
     match phase {
         Phase::Waiting => (
-            format!("Waiting for its next check-in, within {poll}"),
+            match poll {
+                Some(poll) => format!("Waiting for its next check-in, within {poll}"),
+                None => "Waiting for its next check-in".into(),
+            },
             format!("It installs firmware {v} then."),
         ),
         Phase::Downloading => (
             format!("Downloading and installing firmware {v}"),
-            "It checks the firmware before it writes anything.".into(),
-        ),
-        Phase::Restarting => (
-            format!("Waiting for it to start firmware {v}"),
-            "It hasn't said anything for a few minutes, so it may be starting the new firmware. If that doesn't \
-             start properly, the display goes back to the old one by itself."
-                .into(),
+            "If it takes longer than 15 minutes, you can stop waiting for it here.".into(),
         ),
         Phase::Installed => (format!("Updated to {v}"), String::new()),
         Phase::RolledBack => {
@@ -891,7 +884,8 @@ pub fn offer_words(
             (
                 "The update didn't work".into(),
                 format!(
-                    "The new firmware didn't start properly, so the display went back to {back}. Nothing was lost."
+                    "This display went back to {back}, with its pages and settings kept. That happens when new \
+                     firmware doesn't start properly or can't reach the hub."
                 ),
             )
         }
@@ -948,14 +942,14 @@ pub fn offer_words(
                 "package_deleted" => "Its package was removed from the hub.",
                 "display_removed" => "The display was removed.",
                 "package_missing" => "Its package's file is missing from the hub. Add the file again.",
-                _ => "It was cancelled before the display installed it.",
+                _ => "If the display had already started it, it may still finish.",
             }
             .into(),
         ),
         Phase::Expired => (
             format!("The update to {v} expired"),
             format!(
-                "The display didn't check in within 24 hours, so the update was called off. {}",
+                "It wasn't finished within 24 hours, so the hub called it off. {}",
                 try_again(retry)
             ),
         ),

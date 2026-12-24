@@ -248,6 +248,13 @@ fn offer(version: &str, state: &str, ago: i64) -> FirmwareOfferView {
     }
 }
 
+/// The hub stops answering.
+fn lose_hub(m: &mut Model) {
+    m.refresh();
+    let error = ClientError::Unreachable("made up".into());
+    m.finish(Err(Failure::Client(error)), Instant::now());
+}
+
 fn give(d: &mut Shown, offer: FirmwareOfferView) {
     if let Some(f) = &mut d.view.firmware {
         f.offer = Some(offer);
@@ -378,8 +385,71 @@ pub fn downloading(_: &mut Window, cx: &mut App) -> AnyView {
     updating("downloading", MINUTE, None, cx)
 }
 
-pub fn restarting(_: &mut Window, cx: &mut App) -> AnyView {
-    updating("downloading", 3 * MINUTE, None, cx)
+/// Two hours after it said it started: longer than an update takes, so waiting can be stopped.
+pub fn downloading_long(_: &mut Window, cx: &mut App) -> AnyView {
+    updating("downloading", 2 * HOUR, None, cx)
+}
+
+/// Waiting for a display that hasn't checked in for hours.
+pub fn waiting_silent(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| {
+            behind(displays);
+            give(&mut displays[0], offer(NEW, "offered", MINUTE));
+            displays[0].view.last_seen_at = Some(now().plus_seconds(-3 * HOUR));
+        },
+        cx,
+    )
+}
+
+/// The hub can't be reached while Desk's update waits.
+pub fn waiting_offline(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, displays| {
+            behind(displays);
+            give(&mut displays[0], offer(NEW, "offered", MINUTE));
+        },
+        lose_hub,
+        cx,
+    )
+}
+
+pub fn refused(_: &mut Window, cx: &mut App) -> AnyView {
+    updating("refused", HOUR, Some("bad_signature"), cx)
+}
+
+pub fn expired(_: &mut Window, cx: &mut App) -> AnyView {
+    updating("expired", HOUR, None, cx)
+}
+
+/// The update was just cancelled.
+pub fn called_off(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, displays| {
+            behind(displays);
+            give(&mut displays[0], offer(NEW, "offered", MINUTE));
+        },
+        |m| {
+            m.cancel_offer("desk");
+            let mut answer = m.last.clone().expect("the hub's answer");
+            let desk = answer.displays[0].firmware.as_mut();
+            if let Some(o) = desk.and_then(|f| f.offer.as_mut()) {
+                o.state = "cancelled".into();
+                o.reason = Some("by_admin".into());
+                o.ended_at = Some(now());
+            }
+            m.finish(Ok(Outcome::Refreshed(Some(answer))), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// Desk runs the newest firmware, but its last offer was for another version: it wasn't put on over Wi-Fi.
+pub fn updated_usb(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| give(&mut displays[0], offer(OLD, "installed", DAY)),
+        cx,
+    )
 }
 
 pub fn rolled_back(_: &mut Window, cx: &mut App) -> AnyView {
@@ -475,6 +545,17 @@ pub fn menu(window: &mut Window, cx: &mut App) -> AnyView {
     view.into()
 }
 
+/// Desk's menu while the hub can't be reached.
+pub fn menu_offline(window: &mut Window, cx: &mut App) -> AnyView {
+    let mut model = model(|_, displays| behind(displays));
+    lose_hub(&mut model);
+    let view = cx.new(|cx| Manager::for_gallery(model, cx));
+    view.update(cx, |view, cx| {
+        kit::open_menu(view, "more-desk".into(), window, cx);
+    });
+    view.into()
+}
+
 pub fn remove(_: &mut Window, cx: &mut App) -> AnyView {
     after(|_, _| {}, |m| m.ask_revoke("kitchen"), cx)
 }
@@ -489,6 +570,41 @@ pub fn update(_: &mut Window, cx: &mut App) -> AnyView {
             );
         },
         |m| m.ask_update("kitchen", &"b".repeat(64), Instant::now()),
+        cx,
+    )
+}
+
+/// The question about a display with no attempts left for a few hours.
+pub fn update_paused(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, displays| {
+            let device = displays[1].view.device.as_mut();
+            if let Some(f) = device.and_then(|i| i.firmware.as_mut()) {
+                f.attempts_left = Some(0);
+            }
+        },
+        |m| m.ask_update("kitchen", &"b".repeat(64), Instant::now()),
+        cx,
+    )
+}
+
+/// The question about a display that hasn't checked in for hours.
+pub fn update_silent(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, displays| displays[1].view.last_seen_at = Some(now().plus_seconds(-3 * HOUR)),
+        |m| m.ask_update("kitchen", &"b".repeat(64), Instant::now()),
+        cx,
+    )
+}
+
+/// The hub stopped answering while the question was open.
+pub fn update_no_hub(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.ask_update("kitchen", &"b".repeat(64), Instant::now());
+            lose_hub(m);
+        },
         cx,
     )
 }
@@ -544,6 +660,33 @@ pub fn older(_: &mut Window, cx: &mut App) -> AnyView {
 
 pub fn versions(_: &mut Window, cx: &mut App) -> AnyView {
     let model = model(|hub, _| hub.packages.insert(0, package('c', "0.2.0-beta.1", None)));
+    cx.new(|cx| {
+        let mut view = Manager::for_gallery(model, cx);
+        view.show_versions("kitchen");
+        view
+    })
+    .into()
+}
+
+/// "Install another version" while an update is being installed, and while the hub can't be reached.
+pub fn versions_updating(_: &mut Window, cx: &mut App) -> AnyView {
+    let model = model(|_, displays| give(&mut displays[1], offer(NEW, "downloading", MINUTE)));
+    versions_of(model, cx)
+}
+
+/// The same once that has taken too long.
+pub fn versions_long(_: &mut Window, cx: &mut App) -> AnyView {
+    let model = model(|_, displays| give(&mut displays[1], offer(NEW, "downloading", 2 * HOUR)));
+    versions_of(model, cx)
+}
+
+pub fn versions_offline(_: &mut Window, cx: &mut App) -> AnyView {
+    let mut model = model(|_, _| {});
+    lose_hub(&mut model);
+    versions_of(model, cx)
+}
+
+fn versions_of(model: Model, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let mut view = Manager::for_gallery(model, cx);
         view.show_versions("kitchen");

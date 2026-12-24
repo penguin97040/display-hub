@@ -112,13 +112,17 @@ impl Manager {
             choices.extend(fw.available.iter().cloned());
             choices.extend(fw.others.iter().cloned());
         }
-        let words = if fw.updating() {
-            match (fw.can_cancel(), fw.started()) {
-                (true, false) => "An update is already on its way to it. Cancel that on its card first, or wait for it to finish.",
-                (true, true) => {
-                    "Its last update hasn't finished. Give it a few more minutes, or cancel that on its card first."
-                }
-                _ => "It is installing an update now. Wait for that to finish.",
+        let words = if !self.model.can_start_update() {
+            guidance::UPDATE_NEEDS_HUB
+        } else if fw.updating() {
+            if fw.can_cancel() {
+                "An update is already on its way to it. Cancel that on its card first, or wait for it to finish."
+            } else if self.model.update_overdue(&fw) {
+                "Its last update is taking longer than usual. Wait for it to finish, or press Stop waiting on its \
+                 card first."
+            } else {
+                "It is installing an update now. Wait for that to finish. If it takes longer than 15 minutes, \
+                 you can stop waiting for it on its card."
             }
         } else if fw.hub_unaware {
             "Update the hub software to update displays over Wi-Fi."
@@ -151,7 +155,7 @@ impl Manager {
                         let install = Button::secondary(format!("version-{package}"), "Install")
                             .spoken(format!("Install {}", choice.version))
                             .small()
-                            .enabled(!this.model.working())
+                            .enabled(this.model.can_start_update() && !this.model.working())
                             .on_click(move |this: &mut Self, _, _| {
                                 this.over = None;
                                 this.model.ask_update(&display, &package, Instant::now());
@@ -414,6 +418,13 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                     run.push(this.command(line, line, window, cx));
                 }
             }
+            // The hub isn't checked while a question is open, so it can't come back by itself here.
+            let away = (update && !this.model.can_start_update()).then(|| {
+                format!(
+                    "{} Choose Cancel, and try again when it answers.",
+                    guidance::UPDATE_NEEDS_HUB
+                )
+            });
             column()
                 .children(wrong_hardware.map(|words| {
                     let (lead, rest) = guidance::first_sentence(&words);
@@ -427,12 +438,16 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                 .children(run)
                 .when_some(fallback, |d, fallback| {
                     d.child(
-                        Notice::warning("Once it starts, don't unplug the display or turn it off.", "")
-                            .draw("update-warning"),
+                        Notice::warning(
+                            "Once it starts, don't unplug the display or turn it off.",
+                            "Keep it within range of its Wi-Fi.",
+                        )
+                        .draw("update-warning"),
                     )
                     .child(text::muted(fallback))
                 })
                 .children(says.as_ref().map(package_says))
+                .children(away.map(text::small))
         })
         .buttons(move |this, window, cx| {
             let yes = if update {
@@ -445,17 +460,19 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                     .on_click(|this: &mut Manager, _, _| this.model.confirm_no())
                     .draw(this, window, cx)
                     .into_any_element(),
-                yes.enabled(local || this.model.busy.is_none())
-                    .on_click(|this: &mut Manager, window, cx| {
-                        let op = this.model.confirm_yes();
-                        if this.model.closing {
-                            window.remove_window();
-                            return;
-                        }
-                        this.run(op, cx);
-                    })
-                    .draw(this, window, cx)
-                    .into_any_element(),
+                yes.enabled(
+                    (local || this.model.busy.is_none()) && (!update || this.model.can_start_update()),
+                )
+                .on_click(|this: &mut Manager, window, cx| {
+                    let op = this.model.confirm_yes();
+                    if this.model.closing {
+                        window.remove_window();
+                        return;
+                    }
+                    this.run(op, cx);
+                })
+                .draw(this, window, cx)
+                .into_any_element(),
             ]
         })
 }
