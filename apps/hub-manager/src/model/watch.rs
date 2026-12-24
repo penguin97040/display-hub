@@ -28,11 +28,15 @@ impl Moment {
         Self { steady, wall }
     }
 
-    /// Whether more than this has passed since then by either clock, or the one on the wall went back, so that how
-    /// long it was can't be known.
+    /// Whether more than this has passed since then by either clock, or they differ by more than this on how long it
+    /// was. A small correction to the one on the wall does neither.
     fn is_past(&self, long: Duration, then: Moment) -> bool {
-        self.steady.saturating_duration_since(then.steady) > long
-            || self.wall.duration_since(then.wall).map_or(true, |d| d > long)
+        let steady = self.steady.saturating_duration_since(then.steady);
+        steady > long
+            || match self.wall.duration_since(then.wall) {
+                Ok(wall) => wall > long || steady.abs_diff(wall) > long,
+                Err(back) => steady + back.duration() > long,
+            }
     }
 }
 
@@ -155,13 +159,16 @@ mod tests {
             (1, 9, true),
             (1, 60, false),
             (60, 1, false),
-            (1, -5, false),
+            // A small correction, which says nothing of the board.
+            (1, -5, true),
+            (9, -5, false),
+            (1, -60, false),
         ] {
             let (w, mut at) = watched();
             at.steady += secs(steady);
             at.wall = match u64::try_from(wall) {
                 Ok(on) => at.wall + secs(on),
-                Err(_) => at.wall - secs(5),
+                Err(_) => at.wall - secs(i64::unsigned_abs(wall)),
             };
             w.see(&com5("kea", "Kea"), at);
             assert_eq!(w.same_board(), same, "{steady} by one clock, {wall} by the other");

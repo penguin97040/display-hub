@@ -728,6 +728,8 @@ pub enum BoardError {
     NoBoard(String),
     /// The port is open in another program.
     Busy(String),
+    /// This user may not open serial ports.
+    NotAllowed(String),
     /// Something answered, but not the chip's loader: the board isn't in download mode.
     NotInDownloadMode(String),
     /// The connection broke or a write failed part way.

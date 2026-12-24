@@ -2402,6 +2402,7 @@ mod tests {
         m.take_loaded(usb_package("esp32s3", false).0);
         m.enrol.name.set("Hall");
         m.enrol.ssid.set("Home");
+        m.online = Some(true);
         m.submit_details();
         assert!(matches!(m.confirm_yes(), Some(Op::Install(_))));
         let after = crate::model::AfterFlash::Hub(ClientError::Timeout);
@@ -2424,6 +2425,7 @@ mod tests {
         m.find_install();
         m.take_loaded(usb_package("esp32s3", false).0);
         m.enrol.ssid.set("Home");
+        m.online = Some(true);
         m.submit_details();
         assert!(matches!(m.confirm_yes(), Some(Op::Install(_))));
         let sent = crate::model::AfterFlash::Sent(new_display().unwrap());
@@ -2488,7 +2490,10 @@ mod tests {
         );
         m.find_install();
         m.take_loaded(usb_package("esp32s3", false).0);
+        // The hub has answered since any install before this one.
+        m.online = Some(true);
         typed(m, name);
+        m.online = Some(true);
         m.submit_details();
         assert!(matches!(m.confirm_yes(), Some(Op::Install(_))), "{:?}", m.notice);
     }
@@ -3125,9 +3130,9 @@ mod tests {
         assert!(m.port_unlisted("/dev/serial/by-id/kea"));
         assert!(!m.port_unlisted("COM5"));
         // One typed that is listed is only another way to choose it.
-        m.enrol.other_port.set("com5");
+        m.enrol.other_port.set(" COM5 ");
         m.use_typed_port();
-        assert!(!m.port_unlisted("COM5") && !m.port_unlisted("com5"));
+        assert!(!m.port_unlisted("COM5"));
     }
 
     #[test]

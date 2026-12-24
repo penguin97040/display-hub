@@ -19,7 +19,8 @@ use hub_protocol::{DataQuality, Page, Snapshot};
 use super::sample::{now, number, page, pages, words, DAY, HOUR, MINUTE};
 use crate::app::Manager;
 use crate::firmware::{
-    bundle_firmware, fingerprint, Bundled, Loaded, ProgressCell, Step, OFFICIAL_BOARD, OFFICIAL_KEYS,
+    bundle_firmware, fingerprint, BoardError, Bundled, Loaded, ProgressCell, Step, OFFICIAL_BOARD,
+    OFFICIAL_KEYS,
 };
 use crate::kit;
 use crate::model::{
@@ -660,7 +661,16 @@ pub fn add_set_up(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub fn add_port_busy(_: &mut Window, cx: &mut App) -> AnyView {
-    finding(Some(Err(UsbError::Port("Access is denied.".into()))), cx)
+    wont_open(BoardError::Busy(String::new()), cx)
+}
+
+/// This user may not open it, as on Linux until they are in the right group.
+pub fn add_port_not_allowed(_: &mut Window, cx: &mut App) -> AnyView {
+    wont_open(BoardError::NotAllowed(String::new()), cx)
+}
+
+fn wont_open(e: BoardError, cx: &mut App) -> AnyView {
+    finding(Some(Err(UsbError::Port(crate::guidance::not_opened(&e)))), cx)
 }
 
 /// A board that goes away each time it is asked.
@@ -1044,6 +1054,20 @@ pub(super) fn bundled() -> Bundled {
         loaded: made_up(),
         board: OFFICIAL_BOARD,
     }
+}
+
+/// The same, asked for while the hub can't be reached.
+pub fn install_offline(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            choose_package(m);
+            fill_in(m);
+            m.online = Some(false);
+            m.ask_install("COM5");
+        },
+        cx,
+    )
 }
 
 /// The same with a password that is too short, which the port's button finds.

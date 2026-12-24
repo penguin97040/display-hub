@@ -798,6 +798,9 @@ impl Model {
         if let Err(e) = self.install_details() {
             return self.refuse(super::Refusal::Field(e));
         }
+        if self.hub_away() {
+            return self.problem(guidance::install_needs_hub());
+        }
         self.note_board_on(&port);
         if self.board_changed() {
             self.back_to_find();
@@ -872,6 +875,11 @@ impl Model {
         None
     }
 
+    /// Whether the hub is known not to answer. An install then would leave a display with nothing to show.
+    fn hub_away(&self) -> bool {
+        self.online == Some(false)
+    }
+
     /// The display's name, its Wi-Fi details and any maker's name, checked.
     #[allow(clippy::type_complexity)]
     fn install_details(&self) -> Result<(String, Wifi, Option<String>), FormError> {
@@ -905,6 +913,9 @@ impl Model {
         if self.board_changed() {
             self.back_to_find();
             return None;
+        }
+        if self.hub_away() {
+            return self.problem(guidance::install_needs_hub());
         }
         let loaded = self.enrol.loaded.clone()?;
         let plan = Plan::of(&loaded.checked).ok()?;
@@ -2109,6 +2120,42 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_erased_while_the_hub_cant_be_reached() {
+        let refused = |m: &Model| {
+            let n = m.notice.clone().expect("why not");
+            assert_eq!(n.title, "Can't reach the hub");
+            assert!(n.detail.contains("Nothing was erased"), "{}", n.detail);
+            assert!(m.confirm.is_none() && m.busy.is_none());
+            assert_eq!(m.enrol.stage, EnrolStage::Form);
+            assert_eq!(
+                (m.enrol.ssid.trimmed(), m.enrol.password.text.as_str()),
+                ("Home", "correct horse")
+            );
+        };
+        let (mut m, now) = connected(vec![]);
+        ready_to_install(&mut m, true);
+        m.enrol.ssid.set("Home");
+        m.enrol.password.set("correct horse");
+        m.online = Some(false);
+        assert!(m.ask_install("COM5").is_none());
+        refused(&m);
+        // It goes away while the question is open.
+        m.online = Some(true);
+        m.ask_install("COM5");
+        assert!(m.confirm.is_some());
+        m.online = Some(false);
+        assert!(m.confirm_yes().is_none());
+        refused(&m);
+        // Once it answers, that is no longer said, and the install can go on.
+        m.refresh().unwrap();
+        let r = m.last.clone().unwrap();
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(m.notice.is_none());
+        m.ask_install("COM5");
+        assert!(matches!(m.confirm_yes(), Some(Op::Install(_))));
+    }
+
+    #[test]
     fn install_shows_the_fingerprint_and_asks_before_anything_is_written() {
         let (mut m, _) = connected(vec![]);
         m.last.as_mut().unwrap().firmware = Some(Shelf::default());
@@ -2166,6 +2213,8 @@ mod tests {
     }
 
     fn running(m: &mut Model) {
+        // It has answered since any install before this one.
+        m.online = Some(true);
         ready_to_install(m, false);
         m.enrol.ssid.set("Home");
         m.ask_install("COM5");

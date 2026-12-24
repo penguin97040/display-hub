@@ -305,10 +305,10 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
 pub fn from_pairing(e: &PairingError) -> &'static str {
     match e {
         PairingError::NotPairing => {
-            "That isn't a pairing string. Copy the whole line the hub printed, starting with dh1."
+            "That isn't a pairing string. Copy or type the whole line the hub printed, with dh1 at its start."
         }
         PairingError::Damaged => {
-            "Part of the pairing string is missing or mistyped. Copy the whole line again, starting with dh1."
+            "Part of the pairing string is missing or mistyped. Copy or type the whole line again, with dh1 at its start."
         }
         PairingError::NoHost => {
             "That pairing string has no hub address in it. Make a new one on the Pi and paste it here."
@@ -329,7 +329,7 @@ pub fn pairing_help(e: &ClientError, address: &str) -> Option<PairingHelp> {
 /// The credential store didn't work. Pairing looks at it before asking the hub anything.
 pub fn from_store(detail: &str, doing: Doing) -> Guidance {
     let string = if doing == Doing::Pairing {
-        " Your pairing string hasn't been used, so it still works if its 10 minutes aren't up."
+        STRING_UNUSED
     } else {
         ""
     };
@@ -360,6 +360,14 @@ const MEND_STORE: &str = if cfg!(windows) {
     "Unlock it in Keychain Access"
 } else {
     "Unlock it, or start one if none is running"
+};
+
+/// The pairing string after that. Signing out of Windows closes the app, and the window the string may be in.
+const STRING_UNUSED: &str = if cfg!(windows) {
+    " Your pairing string hasn't been used, but signing out closes this app and empties the box. After that, copy the \
+     string again from where it was printed, or make a new one on the Pi if that window has gone or 10 minutes are up."
+} else {
+    " Your pairing string hasn't been used, so it still works if its 10 minutes aren't up."
 };
 
 /// The hub paired this computer, but what it gave couldn't be saved here. It takes each string only once.
@@ -400,10 +408,7 @@ pub fn from_usb(e: &UsbError, stay: bool) -> Guidance {
     let (title, detail) = match e {
         UsbError::Port(why) => (
             "The USB port didn't work",
-            format!(
-                "{}. Close any other program using the port (such as a serial monitor) and try again.",
-                sentence(one_line(why).trim_end_matches('.'))
-            ),
+            port_failed(why, stay),
         ),
         UsbError::NoAnswer => (
             "No display answered on that port",
@@ -620,9 +625,37 @@ pub fn not_checked_in() -> (&'static str, &'static str) {
     )
 }
 
-/// Why a port couldn't be used, as a sentence.
-pub fn port_failed(why: &str) -> String {
-    format!("{}.", sentence(one_line(why).trim_end_matches('.')))
+// What is said of a port that wouldn't open, which also tells the kinds apart in a [`UsbError::Port`].
+const NOT_ALLOWED: &str = "This user may not be allowed to use serial ports";
+const PORT_BUSY: &str =
+    "Another program has the port open, such as a serial monitor, the Arduino IDE or another copy of \
+                         this app";
+const PORT_GONE: &str = "Nothing is on that port now";
+
+/// Why a port wouldn't open, for a [`UsbError::Port`].
+pub fn not_opened(e: &BoardError) -> String {
+    match e {
+        BoardError::NotAllowed(_) => NOT_ALLOWED.into(),
+        BoardError::Busy(_) => PORT_BUSY.into(),
+        BoardError::NoBoard(_) => PORT_GONE.into(),
+        BoardError::NotInDownloadMode(d) | BoardError::Lost(d) | BoardError::Other(d) => d.clone(),
+    }
+}
+
+/// Why a port couldn't be used, and what to do. `stay` as for [`from_usb`].
+pub fn port_failed(why: &str, stay: bool) -> String {
+    let what_to_do = match why {
+        NOT_ALLOWED => {
+            "On Debian and Ubuntu, run sudo usermod -aG dialout \"$USER\" in a terminal, then log out and in again."
+        }
+        PORT_BUSY if stay => "Close it, then try again.",
+        PORT_BUSY => "Close it, or unplug the cable and plug it back in, then try again.",
+        PORT_GONE => {
+            "Check the cable is plugged in and is a data cable (some cables only charge), then try again."
+        }
+        _ => "Close any other program using the port (such as a serial monitor) and try again.",
+    };
+    format!("{}. {what_to_do}", sentence(one_line(why).trim_end_matches('.')))
 }
 
 /// An error's words, to stand as a sentence of their own.
@@ -643,6 +676,18 @@ pub fn from_package(detail: &str) -> Guidance {
              maker."
         ),
         Next::None,
+    )
+}
+
+/// Why firmware isn't installed while the hub can't be reached: what the display then needs comes from the hub, and
+/// until it has that it shows nothing.
+pub fn install_needs_hub() -> Guidance {
+    Guidance::problem(
+        "Can't reach the hub",
+        "Nothing was erased. After an install the display needs new setup details from the hub, so it would stay blank \
+         until the hub is back. Check the Raspberry Pi is switched on and on the same network as this computer. What \
+         you typed is still here.",
+        Next::Retry,
     )
 }
 
@@ -687,11 +732,13 @@ pub fn from_install(e: &InstallError, port: &str) -> Guidance {
                  again. If its port has changed, go back and choose the new one."
                     .to_string(),
             ),
+            BoardError::NotAllowed(_) => (
+                format!("{on} couldn't be opened"),
+                port_failed(NOT_ALLOWED, false),
+            ),
             BoardError::Busy(_) => (
                 format!("{on} is busy"),
-                "Another program has the port open, such as a serial monitor, the Arduino IDE or another copy of \
-                 this app. Close it, or unplug the cable and plug it back in, then try again."
-                    .to_string(),
+                port_failed(PORT_BUSY, false),
             ),
             BoardError::NotInDownloadMode(_) => (
                 "The board didn't start its loader".to_string(),
@@ -1161,5 +1208,17 @@ mod tests {
             body: Some(ErrorBody::new(ErrorCode::Conflict, "a\u{1b}[31mb")),
         };
         assert_eq!(from_client(&e, Doing::Other, "x").detail, "a[31mb");
+    }
+
+    #[test]
+    fn a_string_the_store_stopped_is_still_good_but_signing_out_loses_it() {
+        let said = from_store("locked", Doing::Pairing).detail;
+        assert!(said.contains("hasn't been used"));
+        assert_eq!(
+            said.contains("signing out closes this app"),
+            cfg!(windows),
+            "{said}"
+        );
+        assert_eq!(said.contains("still works"), !cfg!(windows), "{said}");
     }
 }

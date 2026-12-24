@@ -488,10 +488,7 @@ impl Manager {
             ),
             PortState::Failed(why) => Notice::warning(
                 format!("{port} couldn't be used."),
-                format!(
-                    "{} Close any other program using it, such as a serial monitor, then check again.",
-                    guidance::port_failed(&why)
-                ),
+                guidance::port_failed(&why, false),
             ),
         };
         Some(notice.draw("port-said").into_any_element())

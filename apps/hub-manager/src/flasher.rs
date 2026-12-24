@@ -7,6 +7,7 @@ use std::time::Duration;
 use espflash::connection::{Connection, ResetAfterOperation, ResetBeforeOperation};
 use espflash::flasher::Flasher;
 use espflash::target::ProgressCallbacks;
+use hub_client::usb::UsbError;
 use serialport::{SerialPortType, UsbPortInfo};
 
 use crate::firmware::{Board, BoardError, BoardInfo};
@@ -55,22 +56,27 @@ fn usb_info(port: &str) -> UsbPortInfo {
         })
 }
 
-/// A port that wouldn't open.
+/// A port that wouldn't open. The one place that says why, for everything that opens one.
 pub fn open_error(port: &str, e: &serialport::Error) -> BoardError {
     let text = e.to_string();
     let lower = text.to_lowercase();
+    let says = |any: &[&str]| any.iter().any(|w| lower.contains(w));
     match e.kind() {
-        serialport::ErrorKind::NoDevice => BoardError::NoBoard(text),
-        serialport::ErrorKind::Io(std::io::ErrorKind::NotFound) => BoardError::NoBoard(text),
-        serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied) => BoardError::Busy(text),
-        _ if lower.contains("denied") || lower.contains("busy") || lower.contains("in use") => {
-            BoardError::Busy(text)
+        serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied) => BoardError::NotAllowed(text),
+        serialport::ErrorKind::Io(std::io::ErrorKind::WouldBlock) => BoardError::Busy(text),
+        // `NoDevice` is also how serialport gives a port that is open elsewhere.
+        _ if says(&["denied", "busy", "in use"]) => BoardError::Busy(text),
+        serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(std::io::ErrorKind::NotFound) => {
+            BoardError::NoBoard(text)
         }
-        _ if lower.contains("not found") || lower.contains("no such") || lower.contains("cannot find") => {
-            BoardError::NoBoard(format!("{port}: {text}"))
-        }
+        _ if says(&["not found", "no such", "cannot find"]) => BoardError::NoBoard(format!("{port}: {text}")),
         _ => BoardError::Other(text),
     }
+}
+
+/// The same, for asking what is on a port and for sending to it.
+pub fn port_error(port: &str, e: &serialport::Error) -> UsbError {
+    UsbError::Port(crate::guidance::not_opened(&open_error(port, e)))
 }
 
 /// An espflash error, sorted by what to do about it.
@@ -208,6 +214,7 @@ impl Board for EspBoard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guidance;
 
     #[test]
     fn ports_that_wont_open_are_sorted_into_what_to_do() {
@@ -224,12 +231,24 @@ mod tests {
                     "x"
                 )
             ),
-            BoardError::Busy(_)
+            BoardError::NotAllowed(_)
         ));
         assert!(matches!(
             open_error("COM5", &e(serialport::ErrorKind::Unknown, "Access is denied.")),
             BoardError::Busy(_)
         ));
+        // What Windows and Linux say of a port that is open elsewhere.
+        for (kind, text) in [
+            (serialport::ErrorKind::NoDevice, "Access is denied."),
+            (serialport::ErrorKind::NoDevice, "Device or resource busy"),
+            (
+                serialport::ErrorKind::Io(std::io::ErrorKind::WouldBlock),
+                "Resource temporarily unavailable",
+            ),
+        ] {
+            let e = open_error("COM5", &e(kind, text));
+            assert!(matches!(e, BoardError::Busy(_)), "{text}: {e:?}");
+        }
         assert!(matches!(
             open_error(
                 "COM5",
@@ -245,6 +264,48 @@ mod tests {
             BoardError::NoBoard(_)
         ));
         assert!(matches!(sort(espflash::Error::VerifyFailed), BoardError::Lost(_)));
+    }
+
+    /// What asking a port, sending to it and installing on it each say when it wouldn't open.
+    fn said_of(kind: serialport::ErrorKind, text: &str) -> [String; 3] {
+        let e = serialport::Error::new(kind, text);
+        let UsbError::Port(why) = port_error("COM5", &e) else {
+            panic!("about the port")
+        };
+        let install = crate::firmware::InstallError::Board {
+            error: open_error("COM5", &e),
+            erased: false,
+        };
+        [
+            guidance::port_failed(&why, false),
+            guidance::from_usb(&port_error("COM5", &e), false).detail,
+            guidance::from_install(&install, "COM5").detail,
+        ]
+    }
+
+    #[test]
+    fn a_port_that_wont_open_is_explained_alike_wherever_it_is_opened() {
+        use serialport::ErrorKind::{Io, NoDevice};
+        use std::io::ErrorKind::PermissionDenied;
+        for said in said_of(Io(PermissionDenied), "Permission denied") {
+            for part in [
+                "This user may not be allowed to use serial ports",
+                "sudo usermod -aG dialout \"$USER\"",
+                "then log out and in again",
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+            assert!(!said.contains("program"), "{said}");
+        }
+        for said in said_of(NoDevice, "Access is denied.") {
+            assert!(said.contains("Another program has the port open"), "{said}");
+        }
+        for said in said_of(NoDevice, "The system cannot find the file specified.") {
+            assert!(
+                said.contains("Check the cable") && !said.contains("program"),
+                "{said}"
+            );
+        }
     }
 
     #[test]

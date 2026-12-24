@@ -8,7 +8,7 @@ use hub_protocol::{ErrorBody, ErrorCode};
 
 use super::{displays, sample::now};
 use crate::app::Manager;
-use crate::model::{Busy, Failure, Model, Outcome, Refresh, SetupStep};
+use crate::model::{Failure, Model, Outcome, Refresh, SetupStep};
 use crate::settings::SavedHub;
 
 /// A made-up line of the shape a release build shows.
@@ -38,7 +38,7 @@ fn step(at: SetupStep, then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
     )
 }
 
-/// Pairing for the first time, sent to the hub.
+/// A pairing string, sent to the hub.
 fn sent(m: &mut Model) {
     m.pairing.set(&string());
     m.submit_pairing();
@@ -221,7 +221,7 @@ pub fn first_display_not_found_out(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
-/// Pairing again, which shows the form without scrolling.
+/// Pairing again.
 fn pair_again(then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
     displays::after(
         |_, _| {},
@@ -247,9 +247,7 @@ fn refused(code: ErrorCode, cx: &mut App) -> AnyView {
 fn failed(error: ClientError, cx: &mut App) -> AnyView {
     pair_again(
         |m| {
-            m.busy = Some(Busy::Pairing {
-                address: "raspberrypi.local:8443".into(),
-            });
+            sent(m);
             m.finish(Err(Failure::Client(error)), Instant::now());
         },
         cx,
@@ -319,12 +317,5 @@ pub fn used(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub fn pairing(_: &mut Window, cx: &mut App) -> AnyView {
-    pair_again(
-        |m| {
-            m.busy = Some(Busy::Pairing {
-                address: "raspberrypi.local:8443".into(),
-            })
-        },
-        cx,
-    )
+    pair_again(sent, cx)
 }

@@ -778,7 +778,7 @@ fn open_port(port: &str) -> Result<Box<dyn serialport::SerialPort>, UsbError> {
         // boards RTS can hold the chip in reset.
         .dtr_on_open(true)
         .open()
-        .map_err(|e| UsbError::Port(e.to_string()))?;
+        .map_err(|e| crate::flasher::port_error(port, &e))?;
     let _ = p.write_request_to_send(false);
     Ok(p)
 }
