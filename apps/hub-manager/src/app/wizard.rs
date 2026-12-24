@@ -145,6 +145,7 @@ impl Manager {
     ) -> Vec<AnyElement> {
         let idle = self.model.busy.is_none();
         let working = self.model.working();
+        let can_leave = self.model.can_leave();
         let mut out = Vec::new();
         let mut left: Vec<Button<Self>> = Vec::new();
         if self.model.can_go_back() {
@@ -158,7 +159,7 @@ impl Manager {
         let joined = !self.model.joined_meanwhile().is_empty() || self.model.several_joined().is_some();
         let done = || {
             Button::main("enrol-done", "Done")
-                .enabled(!working)
+                .enabled(can_leave)
                 .on_click(|this: &mut Self, _, _| this.model.escape())
         };
         let main = match &stage {
@@ -243,7 +244,7 @@ impl Manager {
                 }
                 Some(
                     Button::main("enrol-close", "Close")
-                        .enabled(!working)
+                        .enabled(can_leave)
                         .on_click(|this: &mut Self, _, _| this.model.escape()),
                 )
             }

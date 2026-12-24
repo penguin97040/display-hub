@@ -60,6 +60,9 @@ pub enum Route {
 }
 
 pub struct Enrol {
+    /// The network's name and password as typed, while an install runs: put back if the hub turns out to have
+    /// gone before anything was erased, else forgotten when it ends.
+    pub(super) wifi_kept: Option<(Field, Field)>,
     pub open: bool,
     /// Tells this dialog from any opened before or after it, for `Picked::Package` and answers from ports.
     pub opened: u32,
@@ -208,6 +211,7 @@ impl Default for Enrol {
         let mut name = Field::new(48);
         name.set("Desk");
         Self {
+            wifi_kept: None,
             open: false,
             opened: 0,
             stage: EnrolStage::Find,
@@ -470,6 +474,9 @@ impl Model {
 
     /// Goes on to install firmware on the port chosen, whatever answered there. The official firmware is
     /// chosen to start with, unless it is known not to be for this display.
+    // Later: if the hub holds newer official firmware than the app came with (another computer with a newer app
+    // put it there), this chooses the older one and doesn't say so. It should stay on the choosing page then, or
+    // say so there.
     pub fn find_install(&mut self) {
         match self.find_main() {
             FindNext::Nothing => return,
@@ -2939,6 +2946,54 @@ mod tests {
         m.notice = m.whats_left();
         m.dismiss_notice();
         assert!(m.left.is_empty());
+    }
+
+    #[test]
+    fn what_is_left_undone_comes_back_after_the_hub_was_away() {
+        let (mut m, now) = desk_installed(KEA);
+        m.escape();
+        m.confirm_yes();
+        assert!(said(&m).contains("Desk isn't set up yet"), "{}", said(&m));
+        let away = |m: &mut Model| {
+            m.refresh().unwrap();
+            m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        };
+        // The check that fails next says both, and the hub's return leaves what is still undone.
+        away(&mut m);
+        assert!(said(&m).contains("Can't reach the hub"), "{}", said(&m));
+        assert!(said(&m).contains("Desk isn't set up yet"), "{}", said(&m));
+        away(&mut m);
+        hub_says(&mut m, now + secs(3), &[]);
+        assert!(m.notice.is_some() && m.notice == m.whats_left(), "{}", said(&m));
+        // Once dismissed it stays gone.
+        m.dismiss_notice();
+        away(&mut m);
+        assert!(!said(&m).contains("Desk"), "{}", said(&m));
+        hub_says(&mut m, now + secs(6), &[]);
+        assert!(m.notice.is_none(), "{}", said(&m));
+    }
+
+    #[test]
+    fn the_wizard_can_be_left_while_the_app_copies_its_firmware() {
+        let (mut m, _) = opened();
+        m.busy = Some(Busy::CopyingOfficial);
+        assert!(m.can_leave());
+        assert_eq!(m.find_main(), FindNext::Nothing, "going on waits");
+        m.escape();
+        assert!(!m.enrol.open);
+        assert_eq!(m.busy, Some(Busy::CopyingOfficial), "it goes on");
+        // So can one with a display left to finish, which asks first.
+        let (mut m, _) = desk_installed(KEA);
+        m.busy = Some(Busy::CopyingOfficial);
+        m.escape();
+        assert!(matches!(m.confirm, Some(Confirm::StopSetup { .. })));
+        assert!(m.confirm_yes().is_none() && !m.enrol.open);
+        // Anything else running still holds it.
+        let (mut m, _) = opened();
+        m.busy = Some(Busy::Uploading);
+        assert!(!m.can_leave());
+        m.escape();
+        assert!(m.enrol.open);
     }
 
     /// Two displays left in doubt, both called Desk. The code of the second runs out `later` seconds after the

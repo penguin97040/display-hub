@@ -368,7 +368,7 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         Button::secondary("cancel", label)
-            .enabled(!self.model.working())
+            .enabled(self.model.can_leave())
             .on_click(|this: &mut Self, _, _| this.model.escape())
             .draw(self, window, cx)
             .into_any_element()
@@ -392,6 +392,8 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
     };
     let update = matches!(confirm, Confirm::Update { .. } | Confirm::UpdateAgain { .. });
     let local = local(&confirm);
+    // Asked by closing Add a display, so it can be answered whenever that can be closed.
+    let stops = matches!(confirm, Confirm::StopSetup { .. });
     // What the button that changes nothing says, where Cancel could mean either answer.
     let stay = match &confirm {
         Confirm::StopSetup { .. } => "Keep setting up",
@@ -485,7 +487,8 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                     .draw(this, window, cx)
                     .into_any_element(),
                 yes.enabled(
-                    (local || this.model.busy.is_none()) && (!update || this.model.can_start_update()),
+                    (local || this.model.busy.is_none() || stops && this.model.can_leave())
+                        && (!update || this.model.can_start_update()),
                 )
                 .on_click(|this: &mut Manager, window, cx| {
                     let op = this.model.confirm_yes();

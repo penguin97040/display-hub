@@ -674,8 +674,10 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
             Ok(Outcome::PackageLoaded(Box::new(loaded)))
         }
         Op::Install(job) => {
-            // Paired first: nothing is erased for a PC that can't then make setup details.
+            // Paired first, and the hub there now, not only when it last answered: nothing is erased for a PC
+            // that can't then make setup details.
             let s = ctx.session()?;
+            s.client.status(&s.token).await.map_err(c)?;
             let (boards, ports) = (ctx.boards.clone(), ctx.ports.clone());
             let rt = tokio::runtime::Handle::current();
             let session = s.clone();
@@ -785,7 +787,7 @@ fn open_port(port: &str) -> Result<Box<dyn serialport::SerialPort>, UsbError> {
         // boards RTS can hold the chip in reset.
         .dtr_on_open(true)
         .open()
-        .map_err(|e| crate::flasher::port_error(port, &e))?;
+        .map_err(|e| crate::flasher::port_error(port, &e, crate::flasher::still_listed(port)))?;
     let _ = p.write_request_to_send(false);
     Ok(p)
 }
@@ -1022,6 +1024,74 @@ mod tests {
         });
         assert!(install_on(&boards, &Swapped(Some("board")), &job, || ()).is_err());
         assert!(opened.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_is_erased_if_the_hub_has_gone_since_it_last_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hubd::open_hub(
+            hubd::config::Config {
+                data_dir: dir.path().join("hub"),
+                ..Default::default()
+            },
+            Arc::new(FakeClock::parse("2026-11-10T20:00:00Z")),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pairing = PairingString {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            spki_sha256: hub.identity.spki_sha256,
+            secret: hub.new_admin_pairing("test").unwrap(),
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(hubd::serve_https(hub.clone(), listener, async {
+            let _ = rx.await;
+        }));
+        let opened = Arc::new(AtomicUsize::new(0));
+        let seen = opened.clone();
+        let ctx = Ctx::with_boards(
+            Arc::new(MemoryStore::default()),
+            dir.path().join("pc"),
+            Arc::new(move |_: &str| {
+                seen.fetch_add(1, Ordering::Relaxed);
+                Box::new(NoBoard)
+            }),
+            Arc::new(Swapped(Some("board"))),
+        );
+        let mut m = Model::new(None, "Desk PC");
+        m.pairing.set(&pairing.encode());
+        let op = m.submit_pairing();
+        run(&mut m, &ctx, op).await;
+        m.open_install();
+        let loaded = crate::firmware::tests::usb_package("esp32s3", false).0;
+        m.finish(Ok(Outcome::PackageLoaded(Box::new(loaded))), Instant::now());
+        let ask = |m: &mut Model| {
+            m.enrol.ports = Swapped(Some("board")).list();
+            m.enrol.ssid.set("Home");
+            m.enrol.password.set("correct horse");
+            m.ask_install("COM5");
+            m.confirm_yes()
+        };
+        // While it answers, the install goes on to the board.
+        let op = ask(&mut m);
+        run(&mut m, &ctx, op).await;
+        assert_eq!(opened.swap(0, Ordering::Relaxed), 1, "{:?}", m.notice);
+        assert!(m.enrol.password.text.is_empty());
+
+        let op = ask(&mut m);
+        let _ = tx.send(());
+        server.await.unwrap().unwrap();
+        run(&mut m, &ctx, op).await;
+        assert_eq!(opened.load(Ordering::Relaxed), 0, "the port is never opened");
+        let n = m.notice.as_ref().unwrap();
+        assert!(
+            n.title == "Can't reach the hub" && n.detail.contains("Nothing was erased"),
+            "{n:?}"
+        );
+        assert_eq!(m.online, Some(false));
+        assert_eq!(m.enrol.stage, crate::model::EnrolStage::Form);
+        assert_eq!(m.enrol.password.text, "correct horse", "as the notice says");
     }
 
     #[tokio::test]

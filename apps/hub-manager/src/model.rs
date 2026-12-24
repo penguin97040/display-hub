@@ -1733,10 +1733,16 @@ impl Model {
         )
     }
 
+    /// Whether a dialog can be closed now: nothing it started is running. The app's own copy of its firmware
+    /// goes on without one.
+    pub fn can_leave(&self) -> bool {
+        !self.working() || self.busy == Some(Busy::CopyingOfficial)
+    }
+
     /// What Escape closes: a dialog, else the innermost thing shown on the current section, else the
     /// notice. A dialog stays while something it started is running.
     pub fn escape(&mut self) {
-        let idle = !self.working();
+        let idle = self.can_leave();
         if self.confirm.is_some() {
             self.confirm_no();
             return;
@@ -3034,6 +3040,13 @@ impl Model {
     }
 
     pub fn finish(&mut self, result: Result<Outcome, Failure>, now: Instant) {
+        // Whatever the answer has to say, it doesn't take the place of what is left undone.
+        let left = self.whats_left();
+        let told = self
+            .notice
+            .as_ref()
+            .zip(left)
+            .is_some_and(|(n, l)| n.title == l.title || n.detail.contains(&l.title));
         if self.take_outcome(result, now) {
             self.tell_unreadable_lists();
         }
@@ -3049,6 +3062,9 @@ impl Model {
                 self.confirm = None;
             }
             _ => {}
+        }
+        if told {
+            self.say_whats_left_too();
         }
         self.tell_official();
     }
@@ -3358,7 +3374,7 @@ impl Model {
                 refresh,
                 label,
             }) => unreadable = self.take_installed(after, refresh, label, now),
-            Err(f) if busy == Some(Busy::CopyingOfficial) => self.official_not_copied(&f),
+            Err(f) if busy == Some(Busy::CopyingOfficial) => self.official_not_copied(&f, now),
             Err(f) if busy == Some(Busy::SavingOfficial) => self.official_not_saved(&f),
             Err(f) => self.failed(f, busy, now),
         }
@@ -3366,7 +3382,7 @@ impl Model {
     }
 
     /// Notes that the hub couldn't be reached, if that is what this says, for everything that shows it.
-    fn note_unreachable(&mut self, e: &ClientError, now: Instant) {
+    pub(super) fn note_unreachable(&mut self, e: &ClientError, now: Instant) {
         if e.is_connection() {
             self.online = Some(false);
             // Don't retry straight away.
@@ -3396,7 +3412,16 @@ impl Model {
             }
             Failure::Client(e) => {
                 self.note_unreachable(e, now);
-                guidance::from_client(e, doing, &address)
+                let mut g = guidance::from_client(e, doing, &address);
+                // The hub is asked before anything is erased, and never fails an install after that.
+                if matches!(busy, Some(Busy::Installing { .. })) {
+                    if g.next == Next::Retry && e.is_connection() {
+                        g = guidance::install_needs_hub();
+                    } else {
+                        g.detail.push_str(" Nothing was erased.");
+                    }
+                }
+                g
             }
             Failure::Store(d) => guidance::from_store(d, doing),
             Failure::PairedNotKept(d) => guidance::paired_not_kept(d),

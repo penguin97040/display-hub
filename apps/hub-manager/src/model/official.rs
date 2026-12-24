@@ -7,6 +7,7 @@
 // removed before the first version of it that keeps a record ran here: it copies that one once.
 
 use std::cmp::Ordering;
+use std::time::Instant;
 
 use hub_client::ClientError;
 use hub_core::api::{EvictedPackage, FirmwarePackageView};
@@ -297,11 +298,14 @@ impl Model {
         }
     }
 
-    /// The app's own copy failed. Nobody asked for it, so that is said only beside its button. The next
-    /// check of the hub says what is wrong with the hub, if anything is.
-    pub(super) fn official_not_copied(&mut self, f: &Failure) {
+    /// The app's own copy failed. Nobody asked for it, so that is said only beside its button. A hub that
+    /// couldn't be reached counts as away until the next check, straight away, says how it is.
+    pub(super) fn official_not_copied(&mut self, f: &Failure, now: Instant) {
         let o = &mut self.fw.official;
         o.failures += 1;
+        if let Failure::Client(e) = f {
+            self.note_unreachable(e, now);
+        }
         self.refreshed_at = None;
         self.fw.official.trouble = Some(match f {
             // Whether the hub can be reached is the top bar's to say, and it may well answer again by now.
@@ -344,8 +348,6 @@ fn words_of(f: &Failure) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use hub_core::model::Source;
 
     use super::super::tests::{connected, page};
@@ -780,11 +782,8 @@ mod tests {
             assert!(m.copy_official_due().is_some());
             timed_out(&mut m);
             assert!(m.notice.is_none(), "quiet");
-            assert_eq!(
-                m.online,
-                Some(true),
-                "the next check says whether the hub is there"
-            );
+            assert_eq!(m.online, Some(false), "as far as is known");
+            assert!(m.refreshed_at.is_none(), "and that is checked straight away");
             let why = m.official_trouble().unwrap();
             assert!(!why.title.contains("reach"), "the hub is there: {why:?}");
             assert!(m.copy_official_due().is_none(), "never straight away");

@@ -56,8 +56,18 @@ fn usb_info(port: &str) -> UsbPortInfo {
         })
 }
 
+/// Whether a port that wouldn't open is there all the same, on Windows, where the error for one in use can't be
+/// told from the error for one that has gone. Elsewhere it can, so this is false.
+pub fn still_listed(port: &str) -> bool {
+    cfg!(windows)
+        && serialport::available_ports()
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p.port_name.eq_ignore_ascii_case(port))
+}
+
 /// A port that wouldn't open. The one place that says why, for everything that opens one.
-pub fn open_error(port: &str, e: &serialport::Error) -> BoardError {
+pub fn open_error(port: &str, e: &serialport::Error, still_listed: bool) -> BoardError {
     let text = e.to_string();
     let lower = text.to_lowercase();
     let says = |any: &[&str]| any.iter().any(|w| lower.contains(w));
@@ -66,6 +76,12 @@ pub fn open_error(port: &str, e: &serialport::Error) -> BoardError {
         serialport::ErrorKind::Io(std::io::ErrorKind::WouldBlock) => BoardError::Busy(text),
         // `NoDevice` is also how serialport gives a port that is open elsewhere.
         _ if says(&["denied", "busy", "in use"]) => BoardError::Busy(text),
+        // On Windows the words are in the user's language, so a port that is there all the same is in use.
+        serialport::ErrorKind::NoDevice
+            if still_listed && !says(&["not found", "no such", "cannot find"]) =>
+        {
+            BoardError::Busy(text)
+        }
         serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(std::io::ErrorKind::NotFound) => {
             BoardError::NoBoard(text)
         }
@@ -75,8 +91,8 @@ pub fn open_error(port: &str, e: &serialport::Error) -> BoardError {
 }
 
 /// The same, for asking what is on a port and for sending to it.
-pub fn port_error(port: &str, e: &serialport::Error) -> UsbError {
-    UsbError::Port(crate::guidance::not_opened(&open_error(port, e)))
+pub fn port_error(port: &str, e: &serialport::Error, still_listed: bool) -> UsbError {
+    UsbError::Port(crate::guidance::not_opened(&open_error(port, e, still_listed)))
 }
 
 /// An espflash error, sorted by what to do about it.
@@ -162,7 +178,7 @@ impl Board for EspBoard {
             .flow_control(serialport::FlowControl::None)
             .timeout(Duration::from_secs(3))
             .open_native()
-            .map_err(|e| open_error(&self.port, &e))?;
+            .map_err(|e| open_error(&self.port, &e, still_listed(&self.port)))?;
         // espflash runs its "after" reset at the end of every `write_bin_to_flash`. With a hard reset
         // there, the board would restart into half-written flash after the first part and stop
         // answering. So it stays in the loader stub between parts, and `restart` resets it once.
@@ -220,7 +236,7 @@ mod tests {
     fn ports_that_wont_open_are_sorted_into_what_to_do() {
         let e = |kind, text: &str| serialport::Error::new(kind, text);
         assert!(matches!(
-            open_error("COM9", &e(serialport::ErrorKind::NoDevice, "gone")),
+            open_error("COM9", &e(serialport::ErrorKind::NoDevice, "gone"), false),
             BoardError::NoBoard(_)
         ));
         assert!(matches!(
@@ -229,12 +245,17 @@ mod tests {
                 &e(
                     serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied),
                     "x"
-                )
+                ),
+                false
             ),
             BoardError::NotAllowed(_)
         ));
         assert!(matches!(
-            open_error("COM5", &e(serialport::ErrorKind::Unknown, "Access is denied.")),
+            open_error(
+                "COM5",
+                &e(serialport::ErrorKind::Unknown, "Access is denied."),
+                false
+            ),
             BoardError::Busy(_)
         ));
         // What Windows and Linux say of a port that is open elsewhere.
@@ -246,7 +267,7 @@ mod tests {
                 "Resource temporarily unavailable",
             ),
         ] {
-            let e = open_error("COM5", &e(kind, text));
+            let e = open_error("COM5", &e(kind, text), false);
             assert!(matches!(e, BoardError::Busy(_)), "{text}: {e:?}");
         }
         assert!(matches!(
@@ -255,7 +276,8 @@ mod tests {
                 &e(
                     serialport::ErrorKind::Unknown,
                     "The system cannot find the file specified."
-                )
+                ),
+                false
             ),
             BoardError::NoBoard(_)
         ));
@@ -266,19 +288,31 @@ mod tests {
         assert!(matches!(sort(espflash::Error::VerifyFailed), BoardError::Lost(_)));
     }
 
+    #[test]
+    fn a_port_still_listed_is_in_use_whatever_language_the_error_is_in() {
+        // Windows says both of these in the user's language, and serialport gives both as `NoDevice`.
+        let e = serialport::Error::new(serialport::ErrorKind::NoDevice, "Zugriff verweigert");
+        assert!(matches!(open_error("COM5", &e, true), BoardError::Busy(_)));
+        assert!(matches!(open_error("COM5", &e, false), BoardError::NoBoard(_)));
+        // One that says it is gone is believed, though the list hasn't caught up.
+        let gone = "The system cannot find the file specified.";
+        let e = serialport::Error::new(serialport::ErrorKind::NoDevice, gone);
+        assert!(matches!(open_error("COM5", &e, true), BoardError::NoBoard(_)));
+    }
+
     /// What asking a port, sending to it and installing on it each say when it wouldn't open.
     fn said_of(kind: serialport::ErrorKind, text: &str) -> [String; 3] {
         let e = serialport::Error::new(kind, text);
-        let UsbError::Port(why) = port_error("COM5", &e) else {
+        let UsbError::Port(why) = port_error("COM5", &e, false) else {
             panic!("about the port")
         };
         let install = crate::firmware::InstallError::Board {
-            error: open_error("COM5", &e),
+            error: open_error("COM5", &e, false),
             erased: false,
         };
         [
             guidance::port_failed(&why, false),
-            guidance::from_usb(&port_error("COM5", &e), false).detail,
+            guidance::from_usb(&port_error("COM5", &e, false), false).detail,
             guidance::from_install(&install, "COM5").detail,
         ]
     }

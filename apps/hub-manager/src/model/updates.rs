@@ -1049,7 +1049,9 @@ impl Model {
         e.progress = progress;
         e.watch = watch;
         e.stage = EnrolStage::Installing { port };
-        // Together: a network's name with no password would be taken for an open network.
+        // Together: a network's name with no password would be taken for an open network. They come back if
+        // the hub turns out to have gone.
+        e.wifi_kept = Some((e.ssid.clone(), e.password.clone()));
         e.ssid.clear();
         e.password.clear();
         e.known = known;
@@ -1068,6 +1070,7 @@ impl Model {
         label: MakerName,
         now: Instant,
     ) -> bool {
+        self.enrol.wifi_kept = None;
         let answered = refresh.is_some();
         let port = match &self.enrol.stage {
             EnrolStage::Installing { port } => port.clone(),
@@ -1209,7 +1212,12 @@ impl Model {
     pub(super) fn install_failed(&mut self, f: &super::Failure, now: Instant) {
         self.port_used(now);
         self.enrol.known.clear();
+        let wifi = self.enrol.wifi_kept.take();
         if matches!(self.enrol.stage, EnrolStage::Installing { .. }) {
+            // It never got as far as the display.
+            if let (Some((ssid, password)), false) = (wifi, matches!(f, super::Failure::Install(_))) {
+                (self.enrol.ssid, self.enrol.password) = (ssid, password);
+            }
             self.enrol.stage = EnrolStage::Form;
             if matches!(f, super::Failure::Install(firmware::InstallError::PortChanged)) {
                 self.back_to_find();
@@ -2883,6 +2891,48 @@ pub(super) mod tests {
         assert!(m.create_setup().is_none());
         let wrong = m.form_error().unwrap();
         assert!(wrong.at == Some(FieldId::Ssid) && !wrong.words.contains("erase"));
+    }
+
+    #[test]
+    fn wi_fi_details_come_back_only_after_an_install_that_never_began() {
+        let status = || ClientError::Status {
+            status: 503,
+            body: None,
+        };
+        for (error, kept) in [
+            (Failure::Client(ClientError::Timeout), true),
+            (Failure::Client(status()), true),
+            (Failure::Client(ClientError::IdentityMismatch), true),
+            (Failure::Store("locked".into()), true),
+            // Pairing again closes the dialog.
+            (Failure::NoCredential, false),
+            (
+                Failure::Install(InstallError::Board {
+                    error: BoardError::Lost("cable".into()),
+                    erased: false,
+                }),
+                false,
+            ),
+        ] {
+            let (mut m, now) = connected(vec![]);
+            ready_to_install(&mut m, false);
+            m.enrol.ssid.set("Home");
+            m.enrol.password.set("correct horse");
+            m.port_news(PortNews::List(vec![port("COM5")]), now);
+            m.ask_install("COM5");
+            m.confirm_yes().unwrap();
+            assert!(m.enrol.password.text.is_empty(), "not in the form meanwhile");
+            let client = matches!(error, Failure::Client(_));
+            m.finish(Err(error), now);
+            let back = (m.enrol.ssid.text.as_str(), m.enrol.password.text.as_str());
+            assert_eq!(back == ("Home", "correct horse"), kept, "{:?}", m.notice);
+            let n = m.notice.clone().unwrap();
+            assert!(!client || n.detail.contains("Nothing was erased"), "{n:?}");
+            // It never outlives the dialog.
+            m.close_enrol();
+            m.open_enrol();
+            assert!(m.enrol.password.text.is_empty() && m.enrol.wifi_kept.is_none());
+        }
     }
 
     #[test]
