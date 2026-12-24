@@ -42,6 +42,16 @@ impl Model {
         };
     }
 
+    /// "Next feed": the next feed's steps show. After the last one there is
+    /// nothing left to show.
+    // Step 5 contract: removed by the lane that fills this in.
+    #[allow(dead_code)]
+    pub fn next_feed(&mut self) {
+        if !self.add.feed.is_empty() {
+            self.add.feed.remove(0);
+        }
+    }
+
     /// Asks before removing an imported template.
     pub fn ask_remove_template(&mut self, id: &str) {
         if !self.is_imported(id) {
