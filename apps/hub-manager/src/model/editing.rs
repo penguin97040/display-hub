@@ -293,6 +293,16 @@ impl EditPage {
         self.base.template.as_deref()
     }
 
+    /// Lets go of the form if it is this template's, which this computer couldn't keep. The rest of the page can
+    /// still be changed.
+    pub(super) fn drop_form_of(&mut self, template: &Template) {
+        if self.form.as_ref().is_some_and(|f| f.template == *template) {
+            self.form = None;
+            self.shown.answers = None;
+            self.error = None;
+        }
+    }
+
     /// Whether the hub's page is the one this was opened on. An id can be used again once its page is
     /// removed, and a page never changes any of these.
     fn is_for(&self, hub: &PageView) -> bool {

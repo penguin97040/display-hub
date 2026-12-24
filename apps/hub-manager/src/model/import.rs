@@ -251,6 +251,10 @@ impl Model {
                 }
                 None => self.drop_template(&new.id),
             }
+            // The page just added may be open with its form. An older template's wouldn't be the page's own.
+            if let Some(e) = &mut self.edit {
+                e.drop_form_of(&new);
+            }
         }
         let mut detail = "To use it again, import its file.".to_string();
         if let Some(n) = &self.notice {
@@ -923,6 +927,61 @@ pub(super) mod tests {
             m.edit.as_ref().unwrap().form.as_ref().unwrap().template.name,
             "Weather"
         );
+    }
+
+    /// Adds a page from a different Weather than the one kept, if there is one, on a hub that has it at once.
+    fn added_and_open(templates: impl IntoIterator<Item = Box<Imported>>) -> (Model, Instant) {
+        let (mut m, now) = keeps(templates);
+        choose(&mut m, now, Ok(other_weather()));
+        m.replace_template();
+        let made = sent(&mut m).remove(0);
+        let mut p = page("w", made.source);
+        (p.title, p.kind, p.feed) = (made.title, made.kind, made.feed);
+        (p.template, p.settings) = (made.template, made.settings);
+        let refresh = Some(refresh(vec![p]));
+        m.finish(
+            Ok(Outcome::Added {
+                refresh,
+                failed: None,
+            }),
+            now,
+        );
+        (m, now)
+    }
+
+    #[test]
+    fn a_page_just_added_opens_with_the_form_of_the_file_it_came_from() {
+        for templates in [vec![], vec![weather()]] {
+            let (m, _) = added_and_open(templates);
+            let e = m.edit.as_ref().expect("the new page is open");
+            assert_eq!(e.id, "w");
+            assert_eq!(e.form.as_ref().unwrap().template, other_weather().template);
+            assert!(!e.is_changed());
+        }
+    }
+
+    #[test]
+    fn the_open_page_lets_go_of_a_form_that_couldnt_be_kept() {
+        for templates in [vec![], vec![weather()]] {
+            let (mut m, now) = added_and_open(templates);
+            m.save_template_due().unwrap();
+            m.finish(Err(Failure::File("the disk is full".into())), now);
+            let e = m.edit.as_ref().unwrap();
+            assert!(e.form.is_none(), "neither its own nor the older one's");
+            assert!(!e.is_changed() && !e.holds_changes());
+            assert_eq!(e.template_id(), Some("weather/1"));
+            // A check of the hub doesn't bring it back.
+            let pages = m.pages().to_vec();
+            m.finish(Ok(Outcome::Refreshed(Some(refresh(pages)))), now);
+            assert!(m.edit.as_ref().unwrap().form.is_none());
+            // The rest of the page can still be saved, without any answers.
+            m.edit.as_mut().unwrap().title.set("Rain");
+            let Some(Op::SaveEdit { change, .. }) = m.save_edit(now) else {
+                panic!("saves")
+            };
+            assert_eq!(change.title.as_deref(), Some("Rain"));
+            assert!(change.settings.is_none());
+        }
     }
 
     /// A page made from the weather template, with figures and an answer that must stay here.

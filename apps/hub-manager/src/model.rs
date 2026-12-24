@@ -3309,6 +3309,9 @@ impl Model {
                 });
             }
             Ok(Outcome::Added { refresh, failed }) => {
+                // Some of its pages are on the hub, even if not all. First, as the editor opens one of them
+                // below with the template's form.
+                self.keep_imported();
                 let old: Vec<String> = self.pages().iter().map(|p| p.id.clone()).collect();
                 let held = match refresh {
                     Some(r) => {
@@ -3327,8 +3330,6 @@ impl Model {
                         String::new()
                     }
                 };
-                // Some of its pages are on the hub, even if not all.
-                self.keep_imported();
                 self.add.form = None;
                 self.add.helper_page = None;
                 match (failed, busy) {
