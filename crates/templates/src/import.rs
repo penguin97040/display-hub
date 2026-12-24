@@ -8,10 +8,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use unicode_normalization::char::is_combining_mark;
 
-use crate::{check, Choice, Field, PageRecipe, Template, FORMAT, MAX_TEMPLATE_BYTES, MAX_TEMPLATE_PAGES};
+use crate::{
+    check, Choice, Field, PageRecipe, Template, FORMAT, MAX_ERROR_LEN as MAX_DETAIL_LEN, MAX_TEMPLATE_BYTES,
+    MAX_TEMPLATE_PAGES,
+};
 
-/// The longest text a [`Refusal`] carries.
-const MAX_DETAIL_LEN: usize = 300;
 /// The longest a field name, and a whole place such as `pages[0].title`, is written in a detail. Short
 /// enough that what is wrong there always fits too.
 const MAX_NAME_IN_DETAIL: usize = 40;
@@ -215,30 +216,42 @@ pub(crate) fn is_hidden(c: char) -> bool {
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
             | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
-            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{13430}'..='\u{1343f}'
+            | '\u{16fe4}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d159}'
             | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Text without what an import would refuse as hidden.
 pub(crate) fn without_hidden(s: &str) -> String {
-    let mut marks = 0;
+    let (mut marks, mut started) = (0, false);
     s.chars()
         .filter(|c| !is_hidden(*c))
         .filter(|c| {
             marks = if is_combining_mark(*c) { marks + 1 } else { 0 };
-            marks <= MAX_MARKS
+            started |= marks == 0 && !c.is_whitespace();
+            started && marks <= MAX_MARKS || c.is_whitespace()
         })
         .collect()
 }
 
-/// The first hidden character in some text, or the start of too many combining marks in a row.
+/// The first hidden character in some text, the start of too many combining marks in a row, or a mark with
+/// nothing of its own to sit on: at the start (spaces there are trimmed) or straight after a placeholder.
+/// Such marks could pile up once a title is filled in from several texts.
 fn hidden_in(s: &str) -> Option<String> {
-    let mut marks = 0;
+    let (mut marks, mut alone) = (0, true);
     for (i, c) in s.chars().enumerate() {
         if is_hidden(c) {
             return Some(format!("U+{:04X} at character {}", u32::from(c), i + 1));
         }
         marks = if is_combining_mark(c) { marks + 1 } else { 0 };
+        if marks > 0 && alone {
+            return Some(format!(
+                "U+{:04X}, a combining mark on its own, at character {}",
+                u32::from(c),
+                i + 1
+            ));
+        }
+        alone = c == '}' || (alone && c.is_whitespace());
         if marks > MAX_MARKS {
             return Some(format!(
                 "more than {MAX_MARKS} combining marks in a row at character {}",

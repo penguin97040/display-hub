@@ -137,6 +137,10 @@ impl Template {
     /// defaults filled in, and blank answers to optional settings left out. A yes/no setting not
     /// answered is no. The error is a sentence for the owner.
     pub fn settings_from(&self, answers: &Settings) -> Result<Settings, String> {
+        self.settings_of(answers).map_err(|e| quoted(&e, MAX_ERROR_LEN))
+    }
+
+    fn settings_of(&self, answers: &Settings) -> Result<Settings, String> {
         if let Some(key) = answers.keys().find(|k| self.field(k).is_none()) {
             return Err(format!("This template has no setting called {key:?}."));
         }
@@ -211,25 +215,30 @@ impl Template {
     /// Checks a filled-in form ([`Template::settings_from`]) and gives the pages to add, in order,
     /// each recording this template's id and the settings. The error is a sentence for the owner.
     pub fn make_pages(&self, answers: &Settings) -> Result<Vec<NewPage>, String> {
-        let settings = self.settings_from(answers)?;
+        self.pages_of(answers).map_err(|e| quoted(&e, MAX_ERROR_LEN))
+    }
+
+    fn pages_of(&self, answers: &Settings) -> Result<Vec<NewPage>, String> {
+        let settings = self.settings_of(answers)?;
         let mut pages = Vec::new();
         for p in &self.pages {
             if p.when.as_ref().is_some_and(|w| !matches(w, &settings)) {
                 continue;
             }
-            let title = self.fill(&p.title, &settings);
+            let title = self.fill("title", &p.title, &settings)?;
             let title = clean_title(&title).ok_or_else(|| {
                 "A page would have no title. Fill in the settings it takes its title from.".to_string()
             })?;
-            let source_text = self.fill(&p.source, &settings);
+            let source_text = self.fill("source", &p.source, &settings)?;
             let source = Source::from_slug(&source_text)
                 .ok_or_else(|| format!("{source_text:?} isn't a page source."))?;
             let feed = match &p.feed {
                 Some(f) => {
-                    let feed = self.fill(f, &settings);
+                    let feed = self.fill("feed", f, &settings)?;
                     if !valid_feed(&feed) {
                         return Err(format!(
-                            "These settings would give the feed {feed:?}, which isn't a feed name: lower-case letters and digits, in words joined by single hyphens."
+                            "These settings would give the feed {:?}, which isn't a feed name: lower-case letters and digits, in words joined by single hyphens.",
+                            quoted(&feed, MAX_REPEATED_LEN)
                         ));
                     }
                     Some(feed)
@@ -254,24 +263,31 @@ impl Template {
     }
 
     /// Text with its placeholders filled from the settings. A template is checked before use, so
-    /// its placeholders parse.
-    fn fill(&self, text: &str, settings: &Settings) -> String {
+    /// its placeholders parse. It stops with a sentence for the owner once the text is far longer than
+    /// any title or feed.
+    fn fill(&self, what: &str, text: &str, settings: &Settings) -> Result<String, String> {
         let pieces = placeholder::parse(text).unwrap_or_default();
         let mut out = String::new();
         for piece in pieces {
-            match piece {
-                Piece::Text(t) => out.push_str(&t),
+            let next = match piece {
+                Piece::Text(t) => t,
                 Piece::Slot(refs) => {
                     let first = refs.iter().find_map(|r| {
                         let f = self.field(&r.key)?;
                         let text = text_of(f, settings.get(&r.key)?, r.label);
                         (!text.trim().is_empty()).then_some(text)
                     });
-                    out.push_str(&first.unwrap_or_default());
+                    first.unwrap_or_default()
                 }
+            };
+            if out.len() + next.len() > MAX_FILLED_BYTES {
+                return Err(format!(
+                    "These settings would make a page's {what} far too long. Shorten the longer answers."
+                ));
             }
+            out.push_str(&next);
         }
-        out
+        Ok(out)
     }
 }
 

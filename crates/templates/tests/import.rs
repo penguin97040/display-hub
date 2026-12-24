@@ -72,7 +72,7 @@ fn mistake(v: &Value) -> String {
 }
 
 /// Written out here as well, so a slip in the crate's own list shows.
-const HIDDEN: [(u32, u32); 25] = [
+const HIDDEN: [(u32, u32); 28] = [
     (0x00, 0x08),
     (0x0b, 0x0c),
     (0x0e, 0x1f),
@@ -92,7 +92,10 @@ const HIDDEN: [(u32, u32); 25] = [
     (0xfeff, 0xfeff),
     (0xffa0, 0xffa0),
     (0xfff0, 0xfffb),
+    (0x13430, 0x1343f),
+    (0x16fe4, 0x16fe4),
     (0x1bca0, 0x1bca3),
+    (0x1d159, 0x1d159),
     (0x1d173, 0x1d17a),
     (0xe0000, 0xe0000),
     (0xe0001, 0xe007f),
@@ -693,6 +696,89 @@ fn random_and_cut_short_files_never_crash() {
     }
 }
 
+/// A template with one multi-choice setting, `a`, whose 20 options are as long as they may be and all
+/// chosen.
+fn long_answers(title: &str, feed: &str) -> Value {
+    let value = |i: usize| format!("{}{i:02}", "x".repeat(46));
+    let label = |i: usize| format!("{}{i:02}", "語".repeat(46));
+    let options: Vec<Value> = (0..20)
+        .map(|i| json!({"value": value(i), "label": label(i)}))
+        .collect();
+    let all: Vec<String> = (0..20).map(value).collect();
+    json!({
+        "format": 1, "id": "long/1", "name": "Long", "description": "Long answers.",
+        "settings": [{"key": "a", "label": "A", "type": "multi_choice", "default": all, "options": options}],
+        "pages": [{"title": title, "kind": "text", "source": "manual", "feed": feed}]
+    })
+}
+
+#[test]
+fn placeholders_cant_build_a_huge_title_or_feed() {
+    let many = "{a}".repeat(2500);
+    for (title, feed, what) in [("A", many.as_str(), "feed"), (many.as_str(), "a", "title")] {
+        let file = long_answers(title, feed);
+        assert!(file.to_string().len() <= MAX_TEMPLATE_BYTES);
+        assert_eq!(
+            mistake(&file),
+            format!("Page 1: its {what} can be at most 200 characters, placeholders and all.")
+        );
+    }
+    let nine = "{a}".repeat(9);
+    for (title, feed, what) in [("A", nine.as_str(), "feed"), (nine.as_str(), "a", "title")] {
+        assert_eq!(
+            mistake(&long_answers(title, feed)),
+            format!("Page 1: its {what} can have at most 8 placeholders.")
+        );
+    }
+    assert!(mistake(&long_answers(&format!("{{a}}{}", "x".repeat(198)), "a")).contains("at most 200"));
+
+    // At the limits, what comes back is small, whichever way it goes.
+    let eight = "{a.label}".repeat(8);
+    let full = format!("{eight}{}", "x".repeat(200 - eight.len()));
+    let made = |title: &str, feed: &str| {
+        let t = read(&long_answers(title, feed)).unwrap().template;
+        t.make_pages(&Settings::new())
+    };
+    for (title, feed, what) in [("A", full.as_str(), "feed"), (full.as_str(), "a", "title")] {
+        assert_eq!(
+            made(title, feed).unwrap_err(),
+            format!("These settings would make a page's {what} far too long. Shorten the longer answers.")
+        );
+    }
+    let e = made("A", "{a}").unwrap_err();
+    assert!(e.starts_with("These settings would give the feed \"xxx"), "{e}");
+    assert!(e.ends_with("joined by single hyphens.") && e.len() <= 300, "{e}");
+    // One answer as long as it can be still makes a page, its title cut to fit.
+    let pages = made("{a.label}", "a").unwrap();
+    assert_eq!(pages[0].title.chars().count(), 48);
+    assert!(serde_json::to_string(&pages).unwrap().len() < 2048);
+}
+
+#[test]
+fn accents_cant_pile_up_by_joining_texts() {
+    for (file, said) in [
+        (
+            with("/settings/1/default", json!("\u{301}\u{302}\u{303}")),
+            "settings[1].default: U+0301, a combining mark on its own, at character 1",
+        ),
+        // The space would be trimmed.
+        (
+            with("/settings/1/default", json!(" \u{301}")),
+            "settings[1].default: U+0301, a combining mark on its own, at character 2",
+        ),
+        (
+            with("/pages/1/title", json!("{name}\u{301}")),
+            "pages[1].title: U+0301, a combining mark on its own, at character 7",
+        ),
+        (
+            with("/pages/3/sample", json!({"\u{301}a": 1})),
+            "pages[3].sample: U+0301, a combining mark on its own, at character 1 of the field name \"\u{301}a\"",
+        ),
+    ] {
+        assert_eq!(read(&file), Err(Refusal::Hidden(said.into())));
+    }
+}
+
 fn page<'a>(title: &'a str, kind: &'a str, source: Source, feed: Option<&'a str>) -> ExportPage<'a> {
     ExportPage {
         title,
@@ -746,6 +832,7 @@ fn an_export_gets_a_usable_title_and_name() {
         ("Meter", "meter-page/1", "Meter"),
         ("Sun\u{fe0f}ny\u{ad}", "sunny/1", "Sunny"),
         ("\u{3164}", "page/1", "Page"),
+        (" \u{301}Rain", "rain/1", "Rain"),
         (long.as_str(), &format!("{long}/1"), long.as_str()),
     ] {
         let file = export(page(title, "text", Source::Manual, None), None, None).unwrap();
@@ -822,10 +909,12 @@ fn an_export_finds_the_right_page_of_several() {
 #[test]
 fn a_page_from_a_built_in_can_be_exported_and_imported() {
     for t in built_in() {
-        let made = t.make_pages(&json!({"title": "Private words"}).as_object().unwrap().clone());
-        let Ok(made) = made.or_else(|_| t.make_pages(&Settings::new())) else {
-            continue;
-        };
+        let mut answers = Settings::new();
+        if t.field("title").is_some() {
+            answers.insert("title".into(), json!("Private words"));
+        }
+        let made = t.make_pages(&answers).unwrap();
+        assert!(!made.is_empty(), "{}", t.id);
         for p in made {
             let from = page(&p.title, &p.kind, p.source, p.feed.as_deref());
             let file = export(from, Some(&t), None).unwrap();

@@ -1,5 +1,7 @@
 //! `{key}` placeholders in page titles and feeds.
 
+use crate::{quoted, MAX_REPEATED_LEN};
+
 /// A piece of a title or feed: literal text, or a placeholder.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Piece {
@@ -19,9 +21,10 @@ pub(crate) struct Ref {
 pub(crate) fn parse(s: &str) -> Result<Vec<Piece>, String> {
     let mut out = Vec::new();
     let mut rest = s;
+    let shown = || quoted(s, MAX_REPEATED_LEN);
     while let Some(open) = rest.find(['{', '}']) {
         if rest.as_bytes()[open] == b'}' {
-            return Err(format!("{s:?} has a }} with no {{ before it."));
+            return Err(format!("{:?} has a }} with no {{ before it.", shown()));
         }
         if open > 0 {
             out.push(Piece::Text(rest[..open].to_string()));
@@ -29,10 +32,10 @@ pub(crate) fn parse(s: &str) -> Result<Vec<Piece>, String> {
         let after = &rest[open + 1..];
         let close = after
             .find('}')
-            .ok_or_else(|| format!("{s:?} has a {{ with no }} after it."))?;
+            .ok_or_else(|| format!("{:?} has a {{ with no }} after it.", shown()))?;
         let inner = &after[..close];
         if inner.contains('{') {
-            return Err(format!("{s:?} has a {{ inside a placeholder."));
+            return Err(format!("{:?} has a {{ inside a placeholder.", shown()));
         }
         let refs = inner
             .split('|')
@@ -43,7 +46,9 @@ pub(crate) fn parse(s: &str) -> Result<Vec<Piece>, String> {
                 };
                 if key.is_empty() || key.contains('.') {
                     return Err(format!(
-                        "{s:?} has a placeholder {{{inner}}} that doesn't name a setting. Write {{key}}, {{key.label}} or {{key|other}}."
+                        "{:?} has a placeholder {{{}}} that doesn't name a setting. Write {{key}}, {{key.label}} or {{key|other}}.",
+                        shown(),
+                        quoted(inner, MAX_REPEATED_LEN)
                     ));
                 }
                 Ok(Ref {

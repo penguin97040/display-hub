@@ -40,6 +40,10 @@ impl Template {
     /// Checks the template is complete and makes sense: [`Template::parse`] does this. The error is a
     /// sentence for its maker.
     pub fn check(&self) -> Result<(), String> {
+        self.check_all().map_err(|e| quoted(&e, MAX_ERROR_LEN))
+    }
+
+    fn check_all(&self) -> Result<(), String> {
         if self.format.is_some_and(|f| f != FORMAT) {
             return Err(format!("format: needs to be {FORMAT}"));
         }
@@ -202,7 +206,18 @@ impl Template {
 
     /// Checks placeholders name settings, and `.label` only choices.
     fn check_slots(&self, what: &str, text: &str) -> Result<Vec<Piece>, String> {
+        // Each placeholder can stand for a long answer, so the text around them says little of its length.
+        if text.contains('{') && text.chars().count() > MAX_PATTERN_LEN {
+            return Err(format!(
+                "its {what} can be at most {MAX_PATTERN_LEN} characters, placeholders and all."
+            ));
+        }
         let pieces = placeholder::parse(text).map_err(|e| format!("its {what}: {e}"))?;
+        if pieces.iter().filter(|p| matches!(p, Piece::Slot(_))).count() > MAX_PLACEHOLDERS {
+            return Err(format!(
+                "its {what} can have at most {MAX_PLACEHOLDERS} placeholders."
+            ));
+        }
         for p in &pieces {
             if let Piece::Slot(refs) = p {
                 for r in refs {

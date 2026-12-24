@@ -65,7 +65,7 @@ Answering `{"bed": "north"}` makes one meter page called "North bed" on the feed
 
 ## The format
 
-Unknown fields are refused, so a typing mistake is caught rather than ignored. A template file is at most 16 KB (16,384 bytes).
+Unknown fields are refused, so a typing mistake is caught rather than ignored. A template file is at most 16 KB (16,384 bytes). A page's title or feed that uses placeholders can be at most 200 characters, placeholders and all, and can hold at most 8 of them.
 
 ### The template
 

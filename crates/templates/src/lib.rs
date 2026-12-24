@@ -43,6 +43,16 @@ pub const MAX_LABEL_LEN: usize = 48;
 pub const MAX_DESCRIPTION_LEN: usize = 280;
 pub const MAX_HELP_LEN: usize = 280;
 pub const MAX_COMMAND_LEN: usize = 500;
+/// The most characters in a title or feed with placeholders, and the most placeholders in it.
+pub const MAX_PATTERN_LEN: usize = 200;
+pub const MAX_PLACEHOLDERS: usize = 8;
+/// The most bytes a title or feed may take once its placeholders are filled in. The longest single
+/// answer always fits.
+pub(crate) const MAX_FILLED_BYTES: usize = 4096;
+/// The longest error about a template or its answers.
+pub(crate) const MAX_ERROR_LEN: usize = 300;
+/// The longest part of a template repeated inside an error.
+pub(crate) const MAX_REPEATED_LEN: usize = 60;
 
 /// A page template, as read from its JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
