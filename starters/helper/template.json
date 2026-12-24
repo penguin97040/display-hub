@@ -1,4 +1,5 @@
 {
+  "format": 1,
   "id": "my-helper/1",
   "name": "My helper",
   "description": "A short line of text, sent every few minutes by the my-helper starter helper.",
@@ -10,6 +11,7 @@
     { "key": "title", "label": "Title", "type": "text", "max_length": 48, "default": "My helper" }
   ],
   "pages": [
-    { "title": "{title}", "kind": "text", "source": "helper", "feed": "my-helper" }
+    { "title": "{title}", "kind": "text", "source": "helper", "feed": "my-helper",
+      "sample": { "text": "Hello from my helper." } }
   ]
 }

@@ -3109,6 +3109,7 @@ dependencies = [
  "hub-protocol",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "usage",
 ]
 

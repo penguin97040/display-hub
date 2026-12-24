@@ -62,7 +62,7 @@ pub struct Template {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<Setup>,
     /// The settings form, in the order it is shown.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<Field>,
     /// The pages the answers make, in order.
     pub pages: Vec<PageRecipe>,
@@ -91,7 +91,7 @@ pub struct Field {
     #[serde(rename = "type")]
     pub kind: FieldKind,
     /// Whether it must be answered. A yes/no setting always is (it defaults to no).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
     /// The answer when none is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]

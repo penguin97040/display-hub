@@ -1,4 +1,5 @@
 {
+  "format": 1,
   "id": "pi-status/1",
   "name": "Pi status",
   "description": "The hub's Raspberry Pi CPU temperature, sent every five minutes by the pi-status helper, a small program that comes with Display Hub.",

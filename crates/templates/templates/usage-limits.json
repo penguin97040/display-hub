@@ -1,4 +1,5 @@
 {
+  "format": 1,
   "id": "usage-limits/1",
   "name": "Usage limits",
   "description": "How much of a subscription's allowance you have used, as a bar for each of its windows (five-hour, weekly and, for OpenCode Go Plus, monthly).",

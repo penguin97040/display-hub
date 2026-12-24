@@ -3,8 +3,10 @@
 
 use hub_core::model::{valid_feed, valid_template_id};
 use hub_core::Source;
+use hub_protocol::limits::{MAX_PAGE_BYTES, MAX_TITLE_LEN, STALE_AFTER_RANGE};
 use hub_protocol::shapes::{classify_kind, KindClass};
 use hub_protocol::text::sanitise_text;
+use hub_protocol::{CantShow, DataQuality, Page};
 use serde_json::Value;
 
 use crate::placeholder::{self, Piece};
@@ -38,6 +40,9 @@ impl Template {
     /// Checks the template is complete and makes sense: [`Template::parse`] does this. The error is a
     /// sentence for its maker.
     pub fn check(&self) -> Result<(), String> {
+        if self.format.is_some_and(|f| f != FORMAT) {
+            return Err(format!("format: needs to be {FORMAT}"));
+        }
         if !valid_template_id(&self.id) {
             return Err(format!(
                 "The template id {:?} needs a name and a version, such as usage-limits/1: lower-case letters, digits and hyphens, then / and a number.",
@@ -69,6 +74,9 @@ impl Template {
         }
         for (i, p) in self.pages.iter().enumerate() {
             self.check_page(p).map_err(|e| format!("Page {}: {e}", i + 1))?;
+        }
+        for (i, p) in self.pages.iter().enumerate() {
+            check_sample(p).map_err(|e| format!("pages[{i}].sample: {e}"))?;
         }
         Ok(())
     }
@@ -216,9 +224,9 @@ impl Template {
     fn check_page(&self, p: &PageRecipe) -> Result<(), String> {
         let title = self.check_slots("title", &p.title)?;
         if !placeholder::has_slots(&title) {
-            need_tidy("Its title", &p.title, hub_protocol::limits::MAX_TITLE_LEN)?;
+            need_tidy("Its title", &p.title, MAX_TITLE_LEN)?;
         }
-        if classify_kind(&p.kind) == KindClass::Invalid {
+        if !known_kind(&p.kind) {
             return Err(format!(
                 "its kind {:?} isn't meter, big_number, text, list or a custom kind such as nearby-flights/1.",
                 p.kind
@@ -271,6 +279,33 @@ impl Template {
         }
         Ok(())
     }
+}
+
+/// Whether this app knows a page's kind: a ready-made shape, or a maker's own `name/version`.
+pub(crate) fn known_kind(kind: &str) -> bool {
+    classify_kind(kind) != KindClass::Invalid
+}
+
+/// Checks a page's sample by the rules a hub keeps to for the figures it sends.
+fn check_sample(p: &PageRecipe) -> Result<(), String> {
+    let Some(sample) = &p.sample else {
+        return Ok(());
+    };
+    let page = Page {
+        id: "sample".into(),
+        title: p.title.chars().take(MAX_TITLE_LEN).collect(),
+        kind: p.kind.clone(),
+        data_quality: DataQuality::Demo,
+        updated_at: None,
+        stale_after_seconds: *STALE_AFTER_RANGE.start(),
+        note: None,
+        data: Some(sample.clone()),
+    };
+    page.check().map_err(|e| match e {
+        CantShow::BadData(why) => why,
+        CantShow::TooLarge => format!("too big: a page may be at most {MAX_PAGE_BYTES} bytes"),
+        CantShow::UnknownKind => "its page's kind isn't known".into(),
+    })
 }
 
 fn kind_name(k: FieldKind) -> &'static str {

@@ -2,7 +2,7 @@
 
 use hub_core::api::NewPage;
 use hub_core::{Settings, Source};
-use hub_templates::{built_in, built_in_template, Template};
+use hub_templates::{built_in, built_in_template, import, Template};
 use serde_json::{json, Value};
 use usage::{NewSubscription, Service};
 
@@ -426,6 +426,9 @@ fn the_example_in_the_docs_works_as_it_says() {
     let start = doc.find("```json\n{").unwrap() + "```json\n".len();
     let end = start + doc[start..].find("```").unwrap();
     let t = Template::parse(&doc[start..end]).unwrap();
+    if t.format.is_some() {
+        assert!(import(&doc.as_bytes()[start..end]).is_ok());
+    }
     let pages = t.make_pages(&answers(json!({"bed": "north"}))).unwrap();
     assert_eq!(pages.len(), 1);
     assert_eq!(

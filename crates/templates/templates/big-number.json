@@ -1,4 +1,5 @@
 {
+  "format": 1,
   "id": "big-number/1",
   "name": "Big number",
   "description": "One number you type in, with a unit and a caption if you like, such as the days until a trip.",
