@@ -56,6 +56,7 @@ const SCENES: &[(&str, Scene)] = &[
     ("displays-rename-problem", displays::rename_problem),
     ("displays-install-same", displays::install_done_same),
     ("displays-reinstall", displays::reinstall),
+    ("displays-reinstall-old-hub", displays::reinstall_old_hub),
     ("displays-install-ready", displays::install_ready),
     ("displays-install-typed-port", displays::install_typed_port),
     ("displays-install-official", displays::install_official),

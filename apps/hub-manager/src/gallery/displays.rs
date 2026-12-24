@@ -1285,11 +1285,21 @@ fn on_the_hub(m: &mut Model) {
 
 /// The same from a display's own menu, with the official firmware that came with the app.
 pub fn reinstall(_: &mut Window, cx: &mut App) -> AnyView {
+    reinstall_on(env!("CARGO_PKG_VERSION"), cx)
+}
+
+/// The same on a hub that can't give the display its old place, so it comes back as a new card.
+pub fn reinstall_old_hub(_: &mut Window, cx: &mut App) -> AnyView {
+    reinstall_on("0.1.1", cx)
+}
+
+fn reinstall_on(version: &'static str, cx: &mut App) -> AnyView {
     after(
         |hub, _| hub.packages.push(another_makers('d', "2.4.0", None)),
         |m| {
             m.fw.bundled = Some(bundled());
             on_the_hub(m);
+            m.last.as_mut().expect("the hub's answer").status.version = version.into();
             m.open_reinstall("kitchen");
             // Kitchen itself, so with what its card says it runs.
             let mut kitchen = on_usb(true);

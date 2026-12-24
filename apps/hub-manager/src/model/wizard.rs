@@ -123,7 +123,7 @@ pub struct Enrol {
     pub(super) device: Option<DeviceInfo>,
     pub(super) waiting_since: Option<Instant>,
     /// What this one was before its firmware was installed again: the hub gives it a new id, and keeps the
-    /// old one's card.
+    /// old one's card unless the new one takes its place.
     pub(crate) replaces: Option<Replaced>,
     /// What this one is to have from it, if the hub is asked to give it that.
     pub(super) place: Option<Place>,
@@ -237,8 +237,16 @@ impl Place {
     pub(super) fn words(&self, which: &str) -> String {
         let name = &self.name;
         format!(
-            "It takes {name}'s place on the hub, with the same name and pages. If {which} isn't {name}, cancel, and \
-             use Add a display instead: {name} would lose access to the hub."
+            "It {}. If {which} isn't {name}, cancel, and use Add a display instead: {name} would lose access to the hub.",
+            self.taken()
+        )
+    }
+
+    /// What is said wherever it is to be taken.
+    fn taken(&self) -> String {
+        format!(
+            "takes {}'s place on the hub, with the same name and pages",
+            self.name
         )
     }
 }
@@ -1440,6 +1448,32 @@ impl Model {
         self.place_still_to_take(Some(port)).cloned()
     }
 
+    /// The first step's words for a reinstall started from a display's menu. The board may be changed after
+    /// they are read, so taking its place is said only of that display itself, while it is still set up.
+    pub fn reinstall_words(&self) -> Option<String> {
+        let id = self.enrol.display.as_ref()?;
+        let port = self.enrol.port.as_deref().unwrap_or_default();
+        let here = self.displays().iter().find(|d| d.id == *id);
+        let plug = here.map_or("the display", |d| d.name.as_str());
+        let after = match (self.place_to_take(port), here) {
+            (Some(place), _) => format!(
+                "If the display you plug in is {0} and it is still set up, it {1}.",
+                place.name,
+                place.taken()
+            ),
+            (None, Some(d)) => format!(
+                "{} comes back as a new card with every page ticked, and you can then remove the old card.",
+                d.name
+            ),
+            // Its old card has gone already.
+            (None, None) => "It comes back as a new card with every page ticked.".into(),
+        };
+        Some(format!(
+            "Plug {plug} into this computer with a USB cable. This installs its Display firmware again from the \
+             start, with its maker's trusted firmware keys, so it can update over Wi-Fi. {after}"
+        ))
+    }
+
     /// What the display on this port would take over, for a reinstall started from a display's menu: the hub
     /// gives the new one the old one's name and pages, and removes the old one. Not when what answered on the
     /// port can't be that display: another board, or one that isn't set up. A port that gave no answer says
@@ -2160,6 +2194,65 @@ mod tests {
         let (mut m, now) = sent();
         m.enrol.route = Route::File;
         assert!(!m.check_in_late(now + LATE_AFTER));
+    }
+
+    #[test]
+    fn a_reinstalls_first_step_says_what_the_erase_question_will() {
+        let start = |version: &str, said: fn(&str) -> Result<UsbDisplay, UsbError>| {
+            let (mut m, now) = opened();
+            let mut r = hub_has(&m, &[("d", "Kitchen", "simulated")]);
+            r.status.version = version.into();
+            r.ticks.insert("d".into(), vec!["bus".into()]);
+            m.last = Some(r);
+            m.open_reinstall("d");
+            (m, now, said)
+        };
+        // Its place is spoken of only when the question would name it, and a new card only when not.
+        let keeps = |m: &Model| {
+            let words = m.reinstall_words().expect("a reinstall");
+            let port = m.enrol.port.as_deref().unwrap_or_default();
+            let takes = m.place_to_take(port).is_some();
+            assert_eq!(words.contains("comes back as a new card"), !takes, "{words}");
+            assert_eq!(
+                words.contains("it takes Kitchen's place on the hub, with the same name and pages"),
+                takes,
+                "{words}"
+            );
+            takes
+        };
+        // Before any board is there, then with one that may be it.
+        let (mut m, now, said) = start(DISPLAYS_HUB, |_| set_up());
+        assert!(keeps(&m));
+        let words = m.reinstall_words().unwrap();
+        assert!(words.contains("If the display you plug in is Kitchen and it is still set up"));
+        look(&mut m, now, &["COM5"], said);
+        m.choose_port("COM5");
+        assert!(keeps(&m));
+        // One whose settings were cleared, and another kind of board.
+        let other = |_: &str| {
+            set_up().map(|mut d| {
+                d.device.device_type = "wall".into();
+                d
+            })
+        };
+        for said in [(|_| new_display()) as fn(&str) -> _, other] {
+            let (mut m, now, said) = start(DISPLAYS_HUB, said);
+            look(&mut m, now, &["COM5"], said);
+            m.choose_port("COM5");
+            assert!(!keeps(&m));
+        }
+        // An older hub can't do it.
+        let (mut m, ..) = start("0.1.1", silent);
+        assert!(!keeps(&m));
+        assert!(m.reinstall_words().unwrap().contains("remove the old card"));
+        // Removed from the hub meanwhile, it leaves no old card.
+        m.last.as_mut().unwrap().status.version = DISPLAYS_HUB.into();
+        m.last.as_mut().unwrap().displays.clear();
+        assert!(!keeps(&m));
+        assert!(!m.reinstall_words().unwrap().contains("old card"));
+        // Nor are they for a display being added.
+        m.open_enrol();
+        assert_eq!(m.reinstall_words(), None);
     }
 
     #[test]

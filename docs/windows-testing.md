@@ -139,7 +139,7 @@ A released app comes with official Display firmware. An app you built has none u
 | 4 | Give it a name and your 2.4 GHz Wi-Fi. Choose **Erase and install** | The app asks once more. It names who signed the Display firmware, with the key's fingerprint (a short code that identifies the key), and lists every key the display will trust. **Cancel** leaves the display alone. If the maker isn't known to the app, compare the fingerprint with the one the maker publishes, and go on only if they match. |
 | 5 | Confirm with **Erase and install** | Connecting, erasing, installing, restarting and waiting for the first check-in. **Don't unplug or turn off the display, and leave the app open until it finishes.** |
 | 6 | Wait for the first check-in | The display joins Wi-Fi, and the app says it has checked in. Its card appears with every page ticked. |
-| 7 | In the card's menu, choose **Reinstall firmware over USB…** | The same steps, for a display that is already set up. It comes back as a new card, and the app offers to remove the old one. |
+| 7 | In the card's menu, choose **Reinstall firmware over USB…** | The same steps, for a display that is already set up. With hub software 0.2.0 or newer it takes its own place again, with the same name and pages, and the app says "Desk keeps its name and pages." (for a display named Desk). With an older hub it comes back as a new card, and the app offers to remove the old one. |
 | 8 | Open a serial monitor on the display's port, then try to install | The app says the port is in use and to close the other program. Nothing is written. |
 | 9 | If the app says **The board didn't get ready to be installed on** | Unplug the cable, hold **BOOT** while you plug it back in, let go, and try again. |
 

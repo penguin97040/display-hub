@@ -309,15 +309,9 @@ impl Manager {
     // ---- 1: find the display ------------------------------------------------------------------------
 
     fn find_step(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let words = match &self.model.enrol.display {
-            Some(id) => format!(
-                "Plug {0} into this computer with a USB cable. This installs its Display firmware again from the \
-                 start, with its maker's trusted firmware keys, so it can update over Wi-Fi. {0} comes back as a new \
-                 card with every page ticked, and you can then remove the old card.",
-                self.model.display_name(id)
-            ),
-            None => "Plug the display into this computer with a USB cable. The app sees it by itself.".into(),
-        };
+        let words = self.model.reinstall_words().unwrap_or_else(|| {
+            "Plug the display into this computer with a USB cable. The app sees it by itself.".into()
+        });
         let reinstall = self.model.enrol.display.is_some();
         let list = self.port_list(true, window, cx);
         let state = self.port_said();
@@ -924,8 +918,8 @@ impl Manager {
         let several = self.several_joined();
         if self.model.enrol.route == Route::File {
             return out.child(text::body(format!("{how}."))).children(several).child(text::muted(
-                "Once the display has the file, it should join Wi-Fi and check in. Its card appears under Displays when \
-                 it does. You can close this meanwhile.",
+                "Once the display has the file, it should join Wi-Fi and check in. Once it has, its card is under \
+                 Displays. You can close this meanwhile.",
             ));
         }
         let out = self.stages(out, true);
@@ -954,7 +948,7 @@ impl Manager {
         let told = self.model.says_whats_left();
         out.children((!told).then(|| {
             text::muted(
-                "It should join Wi-Fi and check in within a minute or so. Its card appears under Displays when it does. \
+                "It should join Wi-Fi and check in within a minute or so. Once it has, its card is under Displays. \
                  You can close this meanwhile.",
             )
         }))
