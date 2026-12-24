@@ -119,6 +119,11 @@ impl Model {
         }
     }
 
+    /// Whether there is anything in the pairing code's box to send.
+    pub fn pairing_filled(&self) -> bool {
+        !self.pairing.trimmed().is_empty()
+    }
+
     /// Leaves the first display for later.
     pub fn first_display_later(&mut self) {
         self.setup.display_next = false;
@@ -212,6 +217,17 @@ mod tests {
     }
 
     #[test]
+    fn there_is_nothing_to_send_while_the_box_is_empty() {
+        let mut m = Model::new(None, "PC");
+        assert!(!m.pairing_filled());
+        m.pairing.set("  ");
+        assert!(!m.pairing_filled());
+        // Whatever it is, so that what is wrong with it can be said.
+        m.pairing.set("hello");
+        assert!(m.pairing_filled());
+    }
+
+    #[test]
     fn a_step_cant_be_left_while_pairing() {
         let mut m = sent();
         m.setup_go(false);
@@ -275,7 +291,7 @@ mod tests {
     fn a_hub_with_displays_goes_straight_to_them() {
         let (m, _) = paired(Some(with(&["Desk"])));
         assert_eq!((step(&m), m.section), (None, Section::Displays));
-        assert_eq!(m.notice.as_ref().unwrap().title, "Paired");
+        assert_eq!(m.notice.as_ref().unwrap().title, "Connected");
     }
 
     #[test]
@@ -402,7 +418,7 @@ mod tests {
         m.finish(Err(Failure::Store("locked".into())), now);
         let detail = m.notice.unwrap().detail;
         assert!(
-            detail.contains("then try again") && !detail.contains("string"),
+            detail.contains("then try again") && !detail.contains("pairing"),
             "{detail}"
         );
     }
@@ -425,7 +441,7 @@ mod tests {
             now,
         );
         assert_eq!(step(&m), None);
-        assert_eq!(m.notice.as_ref().unwrap().title, "Paired");
+        assert_eq!(m.notice.as_ref().unwrap().title, "Connected");
     }
 
     #[test]

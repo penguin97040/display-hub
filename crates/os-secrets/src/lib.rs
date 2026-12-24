@@ -41,7 +41,7 @@ fn init() -> Result<(), String> {
                 .map_err(|e| e.to_string())
         }
         #[cfg(not(any(windows, unix)))]
-        Err("this platform's credential store isn't supported yet".to_string())
+        Err("this kind of computer's password store isn't supported yet".to_string())
     })
 }
 
@@ -70,7 +70,7 @@ impl TokenStore for OsStore {
         if back == "probe" {
             Ok(())
         } else {
-            Err("the credential store gave back something else".into())
+            Err("the password store gave back something else".into())
         }
     }
 
@@ -106,7 +106,7 @@ pub struct MemoryStore {
 impl TokenStore for MemoryStore {
     fn check(&self) -> Result<(), String> {
         if self.broken {
-            Err("no credential store is running".into())
+            Err("no password store is running".into())
         } else {
             Ok(())
         }

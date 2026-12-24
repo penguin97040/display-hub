@@ -448,10 +448,10 @@ impl DisplayFirmware {
         self.offer.as_ref().is_some_and(|(_, phase)| phase.is_open())
     }
 
-    /// Whether an update may be offered to it now: none is on its way, and none it had started could still be
-    /// going on.
+    /// Whether an update may be offered to it now: none is on its way, and none could still be going on. After
+    /// one is called off, that is once the display has checked in again.
     pub fn can_be_offered(&self) -> bool {
-        !self.updating() && self.under_way != UnderWay::Started
+        !self.updating() && self.under_way == UnderWay::No
     }
 
     /// The update to offer now, if there is one.
@@ -989,7 +989,7 @@ pub fn install<T>(
         });
         let bytes = loaded.bytes.get(w.start..w.start + w.len).ok_or_else(|| {
             fail(
-                BoardError::Other("the package is shorter than its plan".into()),
+                BoardError::Other("the Display firmware file is shorter than its list of parts says".into()),
                 erased,
             )
         })?;

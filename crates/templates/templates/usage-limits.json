@@ -17,15 +17,15 @@
     },
     {
       "key": "source",
-      "label": "Figures from",
-      "help": "The helper (a small program on your computer) can report Claude Max (from Claude Code) and ChatGPT Plus (from Codex). Nothing reports OpenCode Go Plus, so type its figures in.",
+      "label": "Where the data comes from",
+      "help": "A helper (a small program on your computer) can send Claude Max (from Claude Code) and ChatGPT Plus (from Codex) figures. Nothing sends OpenCode Go Plus figures, so type them in.",
       "type": "choice",
       "required": true,
       "default": "manual",
       "options": [
         { "value": "manual", "label": "Typed in" },
-        { "value": "helper", "label": "Helper", "when": { "service": ["claude-max", "chatgpt-plus"] } },
-        { "value": "demo", "label": "Demo figures" },
+        { "value": "helper", "label": "A helper", "when": { "service": ["claude-max", "chatgpt-plus"] } },
+        { "value": "demo", "label": "Sample data" },
         { "value": "none", "label": "Nothing yet" }
       ]
     },

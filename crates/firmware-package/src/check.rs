@@ -79,31 +79,31 @@ pub enum LayoutError {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PackageError {
-    #[error("the package is {0} bytes; a package is at least {MIN_PACKAGE_LEN} bytes")]
+    #[error("the Display firmware file is {0} bytes; one is at least {MIN_PACKAGE_LEN} bytes")]
     TooShort(u64),
-    #[error("the package is {0} bytes, over the limit of {MAX_PACKAGE_LEN}")]
+    #[error("the Display firmware file is {0} bytes, over the limit of {MAX_PACKAGE_LEN}")]
     TooLarge(u64),
-    #[error("the package's header is wrong: {0}")]
+    #[error("the Display firmware file's header is wrong: {0}")]
     Header(HeaderError),
     #[error("the signer's public key in the header isn't a valid P-256 key")]
     BadPublicKey,
-    #[error("the signature doesn't verify with the key in the header")]
+    #[error("the signature doesn't match the key in the file's header")]
     BadSignature,
     #[error("{0}")]
     Manifest(ManifestError),
     #[error("the USB-install layout is wrong: {0}")]
     Layout(LayoutError),
-    #[error("the package is {actual} bytes, but its header and manifest add up to {expected}")]
+    #[error("the Display firmware file is {actual} bytes, but its header and manifest add up to {expected}")]
     LengthMismatch { expected: u64, actual: u64 },
-    #[error("the package ended early")]
+    #[error("the Display firmware file ended early")]
     Truncated,
-    #[error("the package has bytes after its last part")]
+    #[error("the Display firmware file has bytes after its last part")]
     TrailingBytes,
-    #[error("the app image doesn't match the image_sha256 in the manifest")]
+    #[error("the app image doesn't match its checksum, a short code that shows whether it was changed (image_sha256 in the manifest)")]
     ImageHash,
-    #[error("the USB-install part {0:?} doesn't match its sha256 in the manifest")]
+    #[error("the USB-install part {0:?} doesn't match its checksum, a short code that shows whether it was changed (its sha256 in the manifest)")]
     PartHash(String),
-    #[error("couldn't read the package: {0}")]
+    #[error("couldn't read the Display firmware file: {0}")]
     Io(String),
 }
 

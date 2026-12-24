@@ -92,13 +92,13 @@ fn read(dir: &Path) -> Result<Option<FileV1>, String> {
         Err(e) => return Err(format!("couldn't read {}: {e}", path.display())),
     };
     let file: FileV1 = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("{} is damaged ({e}). Pair with the hub again.", path.display()))?;
+        .map_err(|e| format!("{} is damaged ({e}). Connect to the hub again.", path.display()))?;
     if file.version != VERSION {
         return Err(format!("{} is from a newer version of this app", path.display()));
     }
     if file.hub.as_ref().is_some_and(|h| h.pin().is_none()) {
         return Err(format!(
-            "{} holds an unreadable key. Pair with the hub again.",
+            "{} holds a key for the hub that can't be read. Connect to the hub again.",
             path.display()
         ));
     }

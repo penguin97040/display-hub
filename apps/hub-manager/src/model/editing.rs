@@ -1639,7 +1639,7 @@ mod tests {
             let n = m.notice.as_ref().unwrap();
             assert_eq!(n.next, Next::PairAgain, "and it says why");
             assert_eq!(
-                n.detail.contains("Desk's firmware is installed, but"),
+                n.detail.contains("Desk's Display firmware is installed, but"),
                 left,
                 "and how a display was left: {}",
                 n.detail

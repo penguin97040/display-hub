@@ -55,8 +55,8 @@ pub enum ClientError {
     #[error("can't find {host} on the network: {detail}")]
     NameNotFound { host: String, detail: String },
     #[error(
-        "the server at this address isn't the hub you paired with: its key is different. Someone may \
-         be impersonating the hub, so nothing was sent. If you reinstalled the hub, pair again."
+        "the server at this address isn't the hub you connected to: its key is different. Someone may \
+         be impersonating the hub, so nothing was sent. If you reinstalled the hub, connect again."
     )]
     IdentityMismatch,
     #[error("the hub took too long to answer")]

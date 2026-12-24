@@ -182,12 +182,12 @@ fn one_line(s: &str) -> String {
 pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
     use ErrorCode::*;
     match e {
-        // Nothing is paired yet, or it is being replaced: the key is the pairing string's.
+        // Nothing is connected yet, or it is being replaced: the key is the pairing code's.
         ClientError::IdentityMismatch if doing == Doing::Pairing => Guidance::danger(
-            "That isn't the hub in the pairing string",
+            "That isn't the hub in the pairing code",
             format!(
-                "The server at {address} answered with a different key from the one in the pairing string. Something \
-                 may be pretending to be your hub, so the app didn't pair with it. Make a new pairing string on the Pi and \
+                "The server at {address} answered with a different key from the one in the pairing code. Something \
+                 may be pretending to be your hub, so the app didn't connect to it. Make a new pairing code on the Pi and \
                  try again. If it happens again, check your network."
             ),
             Next::None,
@@ -195,9 +195,9 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
         ClientError::IdentityMismatch => Guidance::danger(
             "This isn't your hub",
             format!(
-                "The server at {address} answered with a different key from the hub you paired with. Something may \
+                "The server at {address} answered with a different key from the hub you connected to. Something may \
                  be pretending to be your hub, so nothing was sent. If you reinstalled the hub without restoring its \
-                 backup, use Disconnect from hub in Settings, then pair again. Otherwise, check your network."
+                 backup, use Disconnect from hub in Settings, then connect again. Otherwise, check your network."
             ),
             Next::None,
         ),
@@ -205,15 +205,15 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             "Can't reach the hub",
             format!(
                 "This computer couldn't find {host}. Check the Raspberry Pi is switched on and on the same network \
-                 as this computer. Your displays keep showing their last pages."
+                 as this computer. Any displays you have keep showing their last pages."
             ),
             Next::Retry,
         ),
         ClientError::NameNotFound { host, detail } => Guidance::problem(
-            "This PC can't find the hub",
+            "This computer can't find the hub",
             format!(
-                "The pairing string gives its name, {host}. Some Windows setups and VPNs can't look up .local names. \
-                 Make a pairing string with the Pi's address in it instead: the steps are below. Details: {}",
+                "The pairing code gives its name, {host}. Some Windows setups and VPNs can't look up .local names. \
+                 Make a pairing code with the Pi's address in it instead: the steps are below. Details: {}",
                 one_line(detail)
             ),
             Next::Retry,
@@ -225,8 +225,8 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             "Can't reach the hub",
             format!(
                 "Nothing answered at {address}. Check the Raspberry Pi is switched on and on the same network as this \
-                 PC. If it is, this PC may be slow to look up .local names (some Windows setups and VPNs are). Make a \
-                 pairing string with the Pi's address in it instead: the steps are below."
+                 computer. If it is, this computer may be slow to look up .local names (some Windows setups and VPNs \
+                 are). Make a pairing code with the Pi's address in it instead: the steps are below."
             ),
             Next::Retry,
         )
@@ -235,7 +235,7 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             "Can't reach the hub",
             format!(
                 "Nothing answered at {address}. Check the Raspberry Pi is switched on and on the same network as this \
-                 computer. Your displays keep showing their last pages."
+                 computer. Any displays you have keep showing their last pages."
             ),
             Next::Retry,
         ),
@@ -255,24 +255,24 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
         ),
         ClientError::Status { .. } => match (e.code(), doing) {
             (Some(EnrolmentExpired), Doing::Pairing) => Guidance::problem(
-                "That pairing string has expired",
+                "That pairing code has expired",
                 "Each one works for 10 minutes. Make a new one on the Pi and paste it here.",
                 Next::None,
             ),
             (Some(EnrolmentUsed), Doing::Pairing) => Guidance::danger(
-                "That pairing string was already used",
+                "That pairing code was already used",
                 "Each one works once. Make a new one on the Pi and paste it here.",
                 Next::None,
             ),
             (Some(Unauthorised | TokenRevoked | Forbidden), _) => Guidance::problem(
-                "This PC isn't paired any more",
-                "The hub no longer accepts this PC's credential. It may have been revoked on the hub. Pair again with \
-                 a new pairing string.",
+                "This computer isn't connected to the hub any more",
+                "The hub no longer accepts this computer. Its access may have been removed on the hub. Connect again \
+                 with a new pairing code.",
                 Next::PairAgain,
             ),
             (Some(RateLimited), _) => Guidance::problem(
                 "Too many attempts",
-                "The hub is limiting attempts from this PC for a few minutes. Wait, then try again.",
+                "The hub is limiting attempts from this computer for a few minutes. Wait, then try again.",
                 Next::None,
             ),
             (Some(IncompatibleVersion), _) => Guidance::problem(
@@ -287,11 +287,15 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
             ),
             (Some(NotFound), _) => Guidance::problem(
                 "That's no longer on the hub",
-                "It may have been changed from another PC. The lists have been refreshed.",
+                "It may have been changed from another computer. The lists have been refreshed.",
                 Next::None,
             ),
             (Some(Conflict), Doing::Uploading) => {
-                Guidance::problem("The hub has no room for this package", hub_message(e), Next::None)
+                Guidance::problem(
+                    "The hub has no room for this Display firmware file",
+                    hub_message(e),
+                    Next::None,
+                )
             }
             (Some(Conflict), Doing::Offering) => {
                 Guidance::problem("The display would refuse this update", hub_message(e), Next::None)
@@ -304,22 +308,22 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
     }
 }
 
-/// What is wrong with a pairing string before anything is sent, to say under it.
+/// What is wrong with a pairing code before anything is sent, to say under it.
 pub fn from_pairing(e: &PairingError) -> &'static str {
     match e {
         PairingError::NotPairing => {
-            "That isn't a pairing string. Copy or type the whole line the hub printed, with dh1 at its start."
+            "That isn't a pairing code. Copy or type the whole line the hub printed, with dh1 at its start."
         }
         PairingError::Damaged => {
-            "Part of the pairing string is missing or mistyped. Copy or type the whole line again, with dh1 at its start."
+            "Part of the pairing code is missing or mistyped. Copy or type the whole line again, with dh1 at its start."
         }
         PairingError::NoHost => {
-            "That pairing string has no hub address in it. Make a new one on the Pi and paste it here."
+            "That pairing code has no hub address in it. Make a new one on the Pi and paste it here."
         }
     }
 }
 
-/// What more there is to do about a pairing string that failed like this.
+/// What more there is to do about a pairing code that failed like this.
 pub fn pairing_help(e: &ClientError, address: &str) -> Option<PairingHelp> {
     match e {
         ClientError::NameNotFound { .. } => Some(PairingHelp::ByAddress),
@@ -337,10 +341,10 @@ pub fn from_store(detail: &str, doing: Doing) -> Guidance {
         ""
     };
     Guidance::problem(
-        "No safe place to keep the hub's credential",
+        "No safe place to keep this computer's access to the hub",
         format!(
-            "This app keeps it only in {STORE}, never in a plain file. That didn't work: {}. {MEND_STORE}, \
-             then try again.{string}",
+            "This app keeps what lets it into your hub only in {STORE}, never in a plain file. That didn't work: {}. \
+             {MEND_STORE}, then try again.{string}",
             detail.trim_end_matches('.')
         ),
         Next::None,
@@ -365,21 +369,21 @@ const MEND_STORE: &str = if cfg!(windows) {
     "Unlock it, or start one if none is running"
 };
 
-/// The pairing string after that. Signing out of Windows closes the app, and the window the string may be in.
+/// The pairing code after that. Signing out of Windows closes the app, and the window the code may be in.
 const STRING_UNUSED: &str = if cfg!(windows) {
-    " Your pairing string hasn't been used, but signing out closes this app and empties the box. After that, copy the \
-     string again from where it was printed, or make a new one on the Pi if that window has gone or 10 minutes are up."
+    " Your pairing code hasn't been used, but signing out closes this app and empties the box. After that, copy the \
+     code again from where it was printed, or make a new one on the Pi if that window has gone or 10 minutes are up."
 } else {
-    " Your pairing string hasn't been used, so it still works if its 10 minutes aren't up."
+    " Your pairing code hasn't been used, so it still works if its 10 minutes aren't up."
 };
 
-/// The hub paired this computer, but what it gave couldn't be saved here. It takes each string only once.
+/// The hub accepted this computer, but what it gave couldn't be saved here. It takes each code only once.
 pub fn paired_not_kept(detail: &str) -> Guidance {
     Guidance::problem(
-        "The hub accepted this computer, but the pairing couldn't be saved",
+        "The hub accepted this computer, but the connection couldn't be saved",
         format!(
-            "This computer said: {}. That pairing string is used up. Once this is put right, make a new one on the Pi \
-             and pair again.",
+            "This computer said: {}. That pairing code is used up. Once this is put right, make a new one on the Pi \
+             and connect again.",
             detail.trim_end_matches('.')
         ),
         Next::None,
@@ -389,8 +393,8 @@ pub fn paired_not_kept(detail: &str) -> Guidance {
 /// The credential store works, but the saved hub's credential isn't in it.
 pub fn credential_missing() -> Guidance {
     Guidance::problem(
-        "This PC's credential is missing",
-        "It isn't in the system's credential store any more. Pair again with a new pairing string.",
+        "This computer has lost its access to the hub",
+        "What let it into the hub is no longer saved on this computer. Connect again with a new pairing code.",
         Next::PairAgain,
     )
 }
@@ -423,20 +427,21 @@ pub fn from_usb(e: &UsbError, stay: bool) -> Guidance {
         ),
         UsbError::AlreadyProvisioned => (
             "That display is already set up",
-            "To point it at this hub, factory-reset it on the device itself, then try again.".into(),
+            "To point it at this hub, hold its BOOT button for 10 seconds, which clears its settings, then try again."
+                .into(),
         ),
         UsbError::Incompatible(version) => (
-            "That display's software doesn't match",
-            format!("It speaks protocol version {version}, which this app doesn't."),
+            "That Display firmware doesn't match this app",
+            format!("It uses version {version} of the way the app and a display talk, which this app doesn't."),
         ),
         UsbError::Unexpected => (
             "The display's answer wasn't understood",
-            format!("Its firmware may be much older or newer than this app. {again}"),
+            format!("Its Display firmware may be much older or newer than this app. {again}"),
         ),
         UsbError::FirmwareKeysLocked => (
-            "This display trusts another maker's firmware",
-            "So it refused these setup details. Only installing firmware over USB, which erases the display, can \
-             change whose firmware it accepts."
+            "This display trusts another maker's Display firmware",
+            "So it refused these setup details. Only installing Display firmware over USB, which erases the \
+             display, can change whose Display firmware it accepts."
                 .into(),
         ),
         UsbError::StorageFailed(why) => ("The display couldn't save the setup details", said(why)),
@@ -506,15 +511,17 @@ pub fn joined_since(joined: &[String], port: &str) -> (String, String) {
 /// What is true of a display whose firmware was just installed, once it is left without its setup
 /// details, or while they may or may not have reached it.
 pub fn not_set_up(name: &str, unsure: bool) -> String {
-    let again = "install its firmware over USB again, which also gives it its keys.";
+    let again =
+        "choose Add a display and install its Display firmware over USB again, which also gives it its \
+                 maker's trusted firmware keys.";
     if unsure {
         return format!(
-            "{name}'s firmware is installed, but it may not have received its Wi-Fi and hub details. If it appears \
-             under Displays in a few minutes, nothing more is needed. If it doesn't, {again}"
+            "{name}'s Display firmware is installed, but it may not have received its Wi-Fi and hub details. If it \
+             appears under Displays in a few minutes, nothing more is needed. If it doesn't, {again}"
         );
     }
     format!(
-        "{name}'s firmware is installed, but it has no Wi-Fi or hub details yet. To finish later, {again}"
+        "{name}'s Display firmware is installed, but it has no Wi-Fi or hub details yet. To finish later, {again}"
     )
 }
 
@@ -533,19 +540,19 @@ pub fn left_unfinished(name: &str, unsure: bool) -> Guidance {
 pub fn keys_withheld(name: &str, port: &str, listed: bool) -> (String, String) {
     let unsure = if listed {
         format!(
-            "The app can't be sure the display on {port} is the one it installed firmware on, as it was away or changed \
-             since."
+            "The app can't be sure the display on {port} is the one it installed Display firmware on, as it was away or \
+             changed since."
         )
     } else {
         format!(
             "The app can't watch {port}, as this computer doesn't list it. So it can't be sure the display there is \
-             the one it installed firmware on."
+             the one it installed Display firmware on."
         )
     };
     (
-        format!("{name}'s maker's keys won't be sent."),
+        format!("{name}'s maker's trusted firmware keys won't be sent."),
         format!(
-            "{unsure} Without its keys, {name} accepts no updates until its firmware is installed again."
+            "{unsure} Without those keys, {name} accepts no updates until its Display firmware is installed again."
         ),
     )
 }
@@ -555,8 +562,8 @@ pub fn cant_watch(port: &str) -> (String, String) {
     (
         format!("The app can't watch {port}, as this computer doesn't list it."),
         "So it can't be sure for long that the display there is the same one. If the setup details don't reach it soon \
-         after the install, its maker's keys are left out, and it accepts no updates until its firmware is installed \
-         again. If your display is on the list of USB ports, go back and choose it there."
+         after the install, its maker's trusted firmware keys are left out, and it accepts no updates until its \
+         Display firmware is installed again. If your display is on the list of USB ports, go back and choose it there."
             .into(),
     )
 }
@@ -573,36 +580,36 @@ pub fn if_not_taken(stay: bool) -> &'static str {
 
 /// Setup details with the name `called` went to `to`, without the keys from the firmware just installed on
 /// `from` for `name`. The display there may be the same one, back on another port or on that one, or not: a
-/// paragraph for each.
+/// paragraph for each, with what to do.
 pub fn sent_elsewhere(name: &str, from: &str, called: &str, to: &str, unsure: bool) -> Guidance {
-    let (title, other, what) = if from == to {
+    let (title, other) = if from == to {
         (
-            format!("The setup details went to {to} without the firmware's keys"),
+            format!("The setup details went to {to} without its maker's trusted firmware keys"),
             name.to_string(),
-            "its firmware",
         )
     } else {
         (
-            format!("The setup details went to {to} instead of {from}, without the firmware's keys"),
+            format!(
+                "The setup details went to {to} instead of {from}, without its maker's trusted firmware keys"
+            ),
             format!("the one on {from}"),
-            "firmware there",
         )
     };
     let other = if unsure {
         format!(
-            "{other} may not have its setup details. If no other new display appears under Displays in a few \
-             minutes, install {what}"
+            "{other} may not have its setup details. Wait a few minutes. If no other new display appears under \
+             Displays, choose"
         )
     } else {
-        format!("{other} still has no setup details. Install {what}")
+        format!("{other} still has no setup details. Choose")
     };
     Guidance::problem(
         &title,
         format!(
-            "\n\nThe display on {to} should check in as {called} within a minute or so.\n\nIf it is the one you just \
-             installed firmware on, plugged in again, it accepts no updates. To give it its keys, choose Reinstall \
-             firmware over USB in its menu (the three dots on its card).\n\nIf it is a different display, {other} \
-             over USB again."
+            "\n\nThe display on {to} should check in as {called} within a minute or so.\n\nIf it is the display \
+             you just installed, plugged in again: it has no trusted firmware keys, so it can't accept updates yet. \
+             Choose Reinstall firmware over USB in its … menu.\n\nIf it is a different display: {other} Add a display \
+             and install its Display firmware over USB again."
         ),
         Next::None,
     )
@@ -611,7 +618,7 @@ pub fn sent_elsewhere(name: &str, from: &str, called: &str, to: &str, unsure: bo
 /// The warning that firmware isn't made for the display it is to go on: `whose` says "Hall's hardware".
 pub fn wrong_hardware(whose: &str) -> String {
     format!(
-        "This firmware isn't made for {whose}. It may not start, or its screen may stay blank. Go on only \
+        "This Display firmware isn't made for {whose}. It may not start, or its screen may stay blank. Go on only \
          if its maker says it works on this display."
     )
 }
@@ -624,7 +631,7 @@ pub fn not_checked_in() -> (&'static str, &'static str) {
         "Look at the display's own screen for how it is getting on. If it hasn't joined your Wi-Fi, the network's \
          name or password may be mistyped, or the network may be 5 GHz only. To type them again, hold the display's \
          BOOT button for 10 seconds, which clears its settings, then set it up again. That doesn't install its \
-         firmware again.",
+         Display firmware again.",
     )
 }
 
@@ -673,7 +680,7 @@ fn sentence(words: &str) -> String {
 pub fn from_package(detail: &str) -> Guidance {
     let d = sentence(&one_line(detail));
     Guidance::problem(
-        "This firmware file failed its checks",
+        "This Display firmware file failed its checks",
         format!(
             "{d}. Nothing was sent or written. The file may be damaged or incomplete: get a fresh copy from its \
              maker."
@@ -709,16 +716,16 @@ pub fn from_install(e: &InstallError, port: &str) -> Guidance {
     };
     let (title, what) = match e {
         InstallError::WrongChip { expected, found } => (
-            "This firmware is for a different chip".to_string(),
+            "This Display firmware is for a different chip".to_string(),
             format!(
-                "The package is built for an {expected}, and the board on {on} is an {found}. Check this is the \
-                 package for this display."
+                "The Display firmware file is built for an {expected}, and the board on {on} is an {found}. Check this \
+                 is the file for this display."
             ),
         ),
         InstallError::FlashTooSmall { needed, found } => (
             "This board's flash is too small".to_string(),
             format!(
-                "The package needs at least {} MB of flash, and the board on {on} has {} MB.",
+                "The Display firmware file needs at least {} MB of flash, and the board on {on} has {} MB.",
                 needed / (1024 * 1024),
                 found / (1024 * 1024)
             ),
@@ -744,7 +751,7 @@ pub fn from_install(e: &InstallError, port: &str) -> Guidance {
                 port_failed(PORT_BUSY, false),
             ),
             BoardError::NotInDownloadMode(_) => (
-                "The board didn't start its loader".to_string(),
+                "The board didn't get ready to be installed on".to_string(),
                 "Put it in download mode by hand: unplug the cable, hold the BOOT button while you plug it back \
                  in, then let go. Then try again. (If your board has a RESET button, holding BOOT and pressing \
                  RESET does the same.)"
@@ -785,9 +792,15 @@ pub fn all_of(names: &[String]) -> String {
 /// its fingerprint.
 pub fn signer_phrase(s: &Signer) -> String {
     match &s.kind {
-        SignerKind::Official => format!("{} ({})", s.name(), s.fingerprint),
-        SignerKind::Labelled(l) => format!("the key the hub calls \"{l}\" ({})", s.fingerprint),
-        SignerKind::Unknown => format!("a maker this app doesn't know ({})", s.fingerprint),
+        SignerKind::Official => format!("{} (key fingerprint {})", s.name(), s.fingerprint),
+        SignerKind::Labelled(l) => format!(
+            "the key the hub calls \"{l}\" (key fingerprint {})",
+            s.fingerprint
+        ),
+        SignerKind::Unknown => format!(
+            "a maker this app doesn't know (key fingerprint {})",
+            s.fingerprint
+        ),
     }
 }
 
@@ -812,7 +825,9 @@ pub fn paused_words(name: &str) -> String {
 /// What a display card says beside "Stop waiting" (`Model::update_overdue`).
 pub fn overdue_words(name: &str, at: CheckingIn) -> String {
     let why = match at {
-        CheckingIn::Silent => format!("{name} may be off or out of Wi-Fi range."),
+        CheckingIn::Silent => format!(
+            "{name} may be off or out of Wi-Fi range. Check that it is switched on and in range of its Wi-Fi."
+        ),
         _ => format!("{name} is still checking in, but hasn't said that it finished."),
     };
     format!(
@@ -824,7 +839,7 @@ pub fn overdue_words(name: &str, at: CheckingIn) -> String {
 /// A display card's quiet line while an update could be under way (`DisplayFirmware::under_way`) and the
 /// amber "Don't unplug" isn't there to say so. `known` is whether the hub is answering.
 pub fn leave_plugged_in(name: &str, fw: &DisplayFirmware, known: bool) -> Option<String> {
-    let until = "leave it plugged in until it shows its pages again or its card here changes.";
+    let until = "leave it plugged in until it shows its pages again.";
     let phase = fw.offer.as_ref().map(|(_, phase)| phase)?;
     Some(match (phase, fw.under_way) {
         (_, UnderWay::No) | (Phase::Downloading, _) => return None,
@@ -840,9 +855,17 @@ pub fn leave_plugged_in(name: &str, fw: &DisplayFirmware, known: bool) -> Option
         }
         (Phase::Waiting, _) => format!("Leave {name} plugged in: the update starts at its next check-in."),
         (Phase::Going(_), _) => format!("{name} may be part way through, so {until}"),
-        (_, UnderWay::Started) => format!("{name} had started the update, so it may still finish: {until}"),
+        (_, UnderWay::Started) => {
+            format!(
+                "{name} had started the update, so it may still finish: {until} You can update it again after its \
+                 next check-in."
+            )
+        }
         (_, UnderWay::Maybe) => {
-            format!("{name} may have started the update, and then it may still finish: {until}")
+            format!(
+                "{name} may have started the update, and then it may still finish: {until} You can update it again \
+                 after its next check-in."
+            )
         }
     })
 }
@@ -862,20 +885,20 @@ pub fn last_known(phase: &Phase, offer: &FirmwareOfferView, paused: bool) -> Str
         Phase::Waiting if paused => "Was waiting until it could try again when the hub last answered".into(),
         Phase::Waiting => "Was waiting for its next check-in when the hub last answered".into(),
         Phase::Downloading => {
-            format!("Was downloading and installing firmware {v} when the hub last answered")
+            format!("Was downloading and installing Display firmware {v} when the hub last answered")
         }
-        _ => format!("Was updating to firmware {v} when the hub last answered"),
+        _ => format!("Was updating to Display firmware {v} when the hub last answered"),
     }
 }
 
-/// How to try an offer's package again, by the button the card shows for it.
+/// How to try an offer's Display firmware file again, by the button the card shows for it.
 fn try_again(retry: Option<&Retry>) -> String {
     match retry {
         Some(Retry::Update(v)) => format!("Press Update over Wi-Fi to try {v} again."),
         Some(Retry::Install(v)) => {
             format!("To try again, choose Install another version in its … menu, then {v}.")
         }
-        None => "To try again, add its package to the hub again.".into(),
+        None => "To try again, add its Display firmware file to the hub again.".into(),
     }
 }
 
@@ -910,10 +933,10 @@ pub fn offer_words(
                 Some(poll) => format!("Waiting for its next check-in, within {poll}"),
                 None => "Waiting for its next check-in".into(),
             },
-            format!("It installs firmware {v} then."),
+            format!("It will install Display firmware {v} at that check-in."),
         ),
         Phase::Downloading => (
-            format!("Downloading and installing firmware {v}"),
+            format!("Downloading and installing Display firmware {v}"),
             format!(
                 "If it takes longer than {LONG_UPDATE_MINUTES} minutes, you can stop waiting for it here."
             ),
@@ -929,7 +952,7 @@ pub fn offer_words(
                 format!("The update to {v} didn't work"),
                 format!(
                     "This display went back to {back}, with its pages and settings kept. That happens when new \
-                     firmware doesn't start properly or can't reach the hub. {} Or leave it: it is working on \
+                     Display firmware doesn't start properly or can't reach the hub. {} Or leave it: it is working on \
                      {back}.",
                     try_again(retry)
                 ),
@@ -938,20 +961,20 @@ pub fn offer_words(
         Phase::Refused(r) => {
             let why = match r {
                 ReportReason::NoTrustedKeys => {
-                    "It trusts no firmware keys, so it refuses every update. To give it its maker's keys, choose \
-                     Reinstall firmware over USB in its … menu. You only need to do that once."
+                    "It has no trusted firmware keys, so it refuses every update. To give it its maker's trusted \
+                     firmware keys, choose Reinstall firmware over USB in its … menu. You only need to do that once."
                 }
-                ReportReason::TooLarge => "The firmware is too big for the display's spare space.",
+                ReportReason::TooLarge => "The Display firmware is too big for the display's spare space.",
                 ReportReason::BadFormat => {
-                    "The package wasn't in a form the display could read. It may be damaged: add the maker's \
-                     file to the hub again."
+                    "The display couldn't read the Display firmware file. It may be damaged: add the maker's file \
+                     to the hub again."
                 }
                 ReportReason::UntrustedKey => "It isn't signed by a key the display trusts.",
                 ReportReason::BadSignature => {
                     "Its signature didn't check out, so it may have been altered. Don't use it: get a fresh copy \
                      from the maker."
                 }
-                ReportReason::WrongDeviceType => "It is firmware for a different kind of display.",
+                ReportReason::WrongDeviceType => "It is Display firmware for a different kind of display.",
                 ReportReason::WrongHardware => "It isn't built for this display's hardware.",
                 ReportReason::Downgrade => {
                     "The display has already installed a security fix this release lacks, so it won't go back \
@@ -971,11 +994,11 @@ pub fn offer_words(
                     format!("The download didn't finish: the hub may have been busy, or the display's Wi-Fi dropped. {again}")
                 }
                 ReportReason::ImageHash => {
-                    format!("The firmware arrived damaged, so the display threw it away. {again}")
+                    format!("The Display firmware arrived damaged, so the display threw it away. {again}")
                 }
                 ReportReason::Flash => format!(
-                    "The display couldn't write the firmware to its memory. {again} If it keeps failing, use \
-                     Reinstall firmware over USB."
+                    "The display couldn't write the Display firmware to its memory. {again} If it keeps failing, \
+                     use Reinstall firmware over USB."
                 ),
                 _ => "The display reported a problem this app doesn't know.".into(),
             };
@@ -985,9 +1008,9 @@ pub fn offer_words(
             format!("The update to {v} was cancelled"),
             match reason.as_str() {
                 "replaced" => "A newer update replaced it.",
-                "package_deleted" => "Its package was removed from the hub.",
+                "package_deleted" => "Its Display firmware file was removed from the hub.",
                 "display_removed" => "The display was removed.",
-                "package_missing" => "Its package's file is missing from the hub. Add the file again.",
+                "package_missing" => "The hub no longer has its Display firmware file. Add the file again.",
                 _ => "If the display had already started it, it may still finish.",
             }
             .into(),
@@ -1000,7 +1023,7 @@ pub fn offer_words(
             ),
         ),
         Phase::Going(_) => (
-            format!("Updating to firmware {v}"),
+            format!("Updating to Display firmware {v}"),
             "The hub gives a step this app doesn't know. Update the app to see it here.".into(),
         ),
         Phase::Unknown(state) => (
@@ -1025,12 +1048,12 @@ pub fn install_stages(p: &Progress, waiting: bool) -> (Vec<String>, usize) {
     };
     let installing = if now == 2 && p.total > 0 {
         format!(
-            "Installing the firmware: {} of {}",
+            "Installing the Display firmware: {} of {}",
             size_text(p.written),
             size_text(p.total)
         )
     } else {
-        "Installing the firmware".into()
+        "Installing the Display firmware".into()
     };
     let connecting = if now == 0 {
         "Connecting to the display (nothing is erased yet)"
@@ -1112,12 +1135,13 @@ fn room_words(room: &OfficialRoom) -> String {
     match room {
         OfficialRoom::Free => String::new(),
         OfficialRoom::Replaces(gone) | OfficialRoom::PushesOut(gone) => format!(
-            "The hub keeps {SHELF_KEEPS} versions for each kind of display, so it would remove {gone} to \
-             make room for this one."
+            "The hub keeps {SHELF_KEEPS} versions for each kind of display, so copying this one would \
+             remove {gone}."
         ),
         OfficialRoom::AllOnOffer => format!(
             "The hub keeps {SHELF_KEEPS} versions for each kind of display, and each of those is on offer to a \
-             display, so it has no room for this one until one of those updates finishes or is cancelled."
+             display, so it has no room for this one until one of those updates finishes, or you cancel one \
+             on the Displays page."
         ),
     }
 }
@@ -1128,12 +1152,14 @@ pub fn official_hint(state: &OfficialState, room: &OfficialRoom) -> Option<Strin
     let does = match state {
         OfficialState::Settled => return None,
         OfficialState::CopiedBefore => {
-            "This version came with the app. Firmware that has been removed from the hub stays off it, so the app \
-             won't copy it back by itself. You can copy it with this button."
+            "This version came with the app. Display firmware that has been removed from the hub stays off it, so \
+             the app won't copy it back by itself. You can copy it with this button."
         }
-        OfficialState::NoRoom if *room == OfficialRoom::AllOnOffer => "This version came with the app.",
-        OfficialState::NoRoom => "This version came with the app, which leaves copying it to you.",
-        OfficialState::Copying => "This version came with the app, which is copying it to the hub now.",
+        OfficialState::NoRoom => "This version came with the app.",
+        OfficialState::Copying => {
+            "This version came with the app, which is copying it to the hub now. The other buttons work again when \
+             the copy ends."
+        }
         OfficialState::GaveUp => {
             "This version came with the app, which tried twice to copy it and couldn't. You can copy it with this \
              button, or the app tries again after it is next started."
@@ -1142,7 +1168,13 @@ pub fn official_hint(state: &OfficialState, room: &OfficialRoom) -> Option<Strin
             "This version came with the app, which copies it to the hub by itself when nothing else is going on."
         }
     };
-    let words = [does, &room_words(room), INSTALLS_NOTHING];
+    let by_hand = match (state, room) {
+        (OfficialState::NoRoom, OfficialRoom::PushesOut(_)) => {
+            "The app won't do that by itself: use the button if you want it."
+        }
+        _ => "",
+    };
+    let words = [does, &room_words(room), by_hand, INSTALLS_NOTHING];
     let said: Vec<&str> = words.into_iter().filter(|w| !w.is_empty()).collect();
     Some(said.join(" "))
 }
@@ -1181,7 +1213,7 @@ pub fn not_copied(why: &str) -> Guidance {
 /// The app can't remember that it has copied official firmware to this hub.
 pub fn official_not_saved(why: &str) -> Guidance {
     Guidance::problem(
-        "Couldn't save on this PC",
+        "Couldn't save on this computer",
         format!(
             "The app couldn't note that this hub has had its official Display firmware. If you remove that from the hub, \
              the app may copy it again after it is next started. Nothing was installed on a display. {why}"
@@ -1206,8 +1238,8 @@ mod tests {
             from_store("locked", Doing::Other).stopped_a_check().next,
             Next::Retry
         );
-        // Being told to pair again, or that something worked, stays as it is.
-        let done = Guidance::done("Paired", "").stopped_a_check();
+        // Being told to connect again, or that something worked, stays as it is.
+        let done = Guidance::done("Connected", "").stopped_a_check();
         assert_eq!(done.next, Next::None);
     }
 
@@ -1257,7 +1289,7 @@ mod tests {
             detail: "dns error\u{1b}".into(),
         };
         let g = from_client(&e, Doing::Pairing, "raspberrypi.local:8443");
-        assert_eq!(g.title, "This PC can't find the hub");
+        assert_eq!(g.title, "This computer can't find the hub");
         assert!(g.detail.contains("its name, raspberrypi.local"));
         assert!(g.detail.contains("with the Pi's address in it"));
         assert_eq!(
@@ -1292,12 +1324,12 @@ mod tests {
         let g = from_client(&ClientError::IdentityMismatch, Doing::Other, "pi.local:8443");
         assert_eq!((g.tone, g.next), (Tone::Danger, Next::None));
         assert!(g.detail.contains("pi.local:8443"));
-        // Before pairing there is no hub paired with, and no Settings to disconnect from it in.
+        // Before connecting there is no hub connected to, and no Settings to disconnect from it in.
         let g = from_client(&ClientError::IdentityMismatch, Doing::Pairing, "pi.local:8443");
         assert_eq!((g.tone, g.next), (Tone::Danger, Next::None));
-        assert!(g.detail.contains("pi.local:8443") && g.detail.contains("pairing string"));
+        assert!(g.detail.contains("pi.local:8443") && g.detail.contains("pairing code"));
         assert!(
-            !g.detail.contains("Settings") && !g.detail.contains("paired"),
+            !g.detail.contains("Settings") && !g.detail.contains("connected to"),
             "{}",
             g.detail
         );

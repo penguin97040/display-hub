@@ -151,7 +151,7 @@ impl Manager {
         cx.spawn(async move |this, cx| {
             let result = handle
                 .await
-                .unwrap_or_else(|e| Err(Failure::File(format!("the worker stopped: {e}"))));
+                .unwrap_or_else(|e| Err(Failure::File(format!("The app stopped that task part way: {e}"))));
             let _ = this.update(cx, |this, cx| {
                 let choosing = this.model.enrol.stage == crate::model::EnrolStage::Choose;
                 this.model.finish(result, Instant::now());
@@ -238,10 +238,10 @@ impl Manager {
                 (Section::Settings, _) => tab.icon(Icon::Gear),
                 (Section::Displays, _) => match updates {
                     (0, 0) => tab,
-                    (0, 1) => tab.state(kit::Tone::Warn, "1 display firmware update under way"),
-                    (0, n) => tab.state(kit::Tone::Warn, format!("{n} display firmware updates under way")),
-                    (1, _) => tab.state(kit::Tone::Warn, "1 display firmware update available"),
-                    (n, _) => tab.state(kit::Tone::Warn, format!("{n} display firmware updates available")),
+                    (0, 1) => tab.state(kit::Tone::Warn, "1 Display firmware update under way"),
+                    (0, n) => tab.state(kit::Tone::Warn, format!("{n} Display firmware updates under way")),
+                    (1, _) => tab.state(kit::Tone::Warn, "1 Display firmware update available"),
+                    (n, _) => tab.state(kit::Tone::Warn, format!("{n} Display firmware updates available")),
                 },
                 (Section::Hub, Some(true)) => tab.state(kit::Tone::Good, "Hub online"),
                 (Section::Hub, Some(false)) => tab.state(kit::Tone::Bad, "Can't reach the hub"),
@@ -270,7 +270,7 @@ impl Manager {
             return None;
         }
         let retry = (n.next == Next::Retry && self.model.connected()).then(|| {
-            Button::secondary("notice-retry", "Try again")
+            Button::secondary("notice-retry", "Check the hub again")
                 .small()
                 .enabled(self.model.busy.is_none())
                 .on_click(|this: &mut Self, _, cx| {

@@ -61,8 +61,8 @@ impl Manager {
         };
         let ids: Vec<String> = self.model.displays().iter().map(|d| d.id.clone()).collect();
         let several = |n: usize| match n {
-            1 => "1 firmware update".to_string(),
-            n => format!("{n} firmware updates"),
+            1 => "1 Display firmware update".to_string(),
+            n => format!("{n} Display firmware updates"),
         };
         let note = match (self.model.updates_waiting(now), self.model.updates_under_way(now)) {
             _ if ids.is_empty() => String::new(),
@@ -213,7 +213,7 @@ impl Manager {
         Some(
             card()
                 .child(card_head(
-                    "Finish setting up",
+                    "Setup checklist",
                     Some(text::small(count).flex_none().into_any_element()),
                     Some(close),
                 ))
@@ -234,8 +234,10 @@ impl Manager {
             .into_any_element();
         let menu = self.display_menu(d, window, cx);
         let fw = self.model.display_firmware(&d.id, now);
-        // While the hub can't be reached, whether it still is isn't known.
-        let updating = fw.as_ref().is_some_and(DisplayFirmware::started) && self.model.online != Some(false);
+        // While it is silent, or the hub can't be reached, whether it still is isn't known.
+        let updating = fw
+            .as_ref()
+            .is_some_and(|fw| fw.started() && fw.checks_in != CheckingIn::Silent);
         let pages = match self.model.tick_view(&d.id) {
             Some(ticks) => div()
                 .flex()
@@ -245,7 +247,7 @@ impl Manager {
             // A hub that doesn't say what a display shows can't have it changed from here: sending
             // ticks it never reported could untick everything.
             None => div().child(heading("Pages", None)).child(text::muted(
-                "Update the hub software to choose this display's pages here.",
+                "Update the Hub software to choose this display's pages here.",
             )),
         };
         card()
@@ -394,17 +396,22 @@ impl Manager {
         }
         if ticks.lost {
             // The notice about it may be gone before anyone reads it.
-            list = list.child(
-                text::small("Your last change here wasn't saved. The boxes show what the hub has.")
-                    .text_color(c(WARN_TEXT))
-                    .pt(px(6.0)),
-            );
+            let words = if self.model.online == Some(false) {
+                "Your last change here wasn't saved. The boxes show what the hub had when it last answered."
+            } else {
+                "Your last change here wasn't saved. The boxes show what the hub has."
+            };
+            list = list.child(text::small(words).text_color(c(WARN_TEXT)).pt(px(6.0)));
         }
         let hint = ticks.note().unwrap_or_else(|| {
-            format!(
-                "Tick the pages this display shows. Changes appear at its next check-in, within {}.",
-                self.model.poll_text()
-            )
+            // When that is can only be said of a display that is checking in as it should.
+            let fw = self.model.display_firmware(&d.id, Instant::now());
+            let within = if fw.is_some_and(|fw| fw.checks_in == CheckingIn::OnTime) {
+                format!(", within {}", self.model.poll_text())
+            } else {
+                String::new()
+            };
+            format!("Tick the pages this display shows. Changes appear at its next check-in{within}.")
         });
         list.child(text::meta(hint).mt_auto().pt(px(8.0)))
     }
@@ -430,7 +437,7 @@ impl Manager {
         let mut out = band(FIRMWARE, state.map(IntoElement::into_any_element));
         let Some(version) = &fw.version else {
             return out.child(text::muted(
-                "It hasn't reported its firmware yet. It does when it checks in.",
+                "It hasn't reported its Display firmware yet. It does when it checks in.",
             ));
         };
         // Each on one line, so a version is never left alone on the next.
@@ -478,18 +485,20 @@ impl Manager {
             out = out.child(paused(&d.name).pt(px(8.0)));
         }
         let why = if fw.hub_unaware {
-            Some("Update the hub software to update this display over Wi-Fi.")
+            Some("Update the Hub software to update this display over Wi-Fi.")
         } else {
             match fw.trust {
                 Trust::NotReported => Some(
-                    "It hasn't said which firmware keys it trusts, so it can't update over Wi-Fi. Unplug it and plug \
-                     it back in to try again. If this message is still here afterwards, its firmware may be older \
-                     than signed updates, or it was set up without keys. To give it new firmware and its maker's \
-                     keys, choose Reinstall firmware over USB in its … menu.",
+                    "It hasn't said whose updates it trusts, so it can't update over Wi-Fi. Unplug it and plug it \
+                     back in to try again. If this message is still here afterwards, its Display firmware may be \
+                     older than signed updates, or it was set up without keys, which show who made an update. To give \
+                     it new Display firmware and its maker's trusted firmware keys, choose Reinstall firmware over \
+                     USB in its … menu.",
                 ),
                 Trust::NoKeys => Some(
-                    "It trusts no firmware keys, so it refuses every update over Wi-Fi. To give it its maker's keys, \
-                     choose Reinstall firmware over USB in its … menu. You only need to do that once.",
+                    "It has no keys to check who made an update, so it refuses every update over Wi-Fi. To give it its \
+                     maker's trusted firmware keys, choose Reinstall firmware over USB in its … menu. You only need to \
+                     do that once.",
                 ),
                 Trust::Keys(_) => None,
             }

@@ -20,6 +20,7 @@ use crate::worker;
 const PORT_HINT: &str = "Such as COM5, /dev/ttyACM0 or /dev/cu.usbmodem1101. Enter adds it to the list.";
 const BOOT_HINT: &str =
     "If that doesn't help, unplug the cable, hold the display's BOOT button while you plug it back in, then let go.";
+const KEY_FINGERPRINT: &str = "Key fingerprint (a short code that identifies the key)";
 
 impl Manager {
     // ---- the ports ----------------------------------------------------------------------------------
@@ -79,7 +80,7 @@ impl Manager {
             EnrolStage::Form | EnrolStage::Ready if installed.is_some() => {
                 format!("Finish setting up {}", installed.unwrap_or_default())
             }
-            EnrolStage::Form | EnrolStage::Ready if file => "Save a setup file".into(),
+            EnrolStage::Form | EnrolStage::Ready if file => "Save the setup details as a file".into(),
             EnrolStage::Find if e.display.is_some() => "Reinstall firmware over USB".into(),
             EnrolStage::Find => "Add a display".to_string(),
             EnrolStage::Choose => "Choose what to install".into(),
@@ -98,16 +99,11 @@ impl Manager {
             EnrolStage::Waiting { .. } => (2, 5),
             EnrolStage::Joined { .. } => (3, 6),
         };
-        let does = if self.model.shows_install() {
-            "Install"
-        } else {
-            "Set up"
-        };
         let mut dialog = Dialog::new("enrol", title).width(Width::Wide);
         if file {
             dialog = dialog.start_on(field_key::<Self>(FieldId::EnrolName));
         } else {
-            dialog = dialog.steps(&["Connect", "Its details", does, "Done"], step);
+            dialog = dialog.steps(&["Connect", "Name and Wi-Fi", "Set up", "Done"], step);
         }
         dialog = dialog.at(screen);
         // Stopping part way would leave the display with no firmware.
@@ -156,7 +152,7 @@ impl Manager {
             );
         }
         // One that may be this display has checked in.
-        let joined = !self.model.joined_meanwhile().is_empty() || self.model.several_joined().is_some();
+        let joined = self.model.may_have_joined();
         let done = || {
             Button::main("enrol-done", "Done")
                 .enabled(can_leave)
@@ -212,10 +208,11 @@ impl Manager {
                     )
                 } else {
                     left.extend(self.another_link(idle));
-                    let words = if self.model.enrol.tried {
-                        "Send again"
-                    } else {
-                        "Send"
+                    let words = match (self.model.enrol.tried, self.leaves_keys_out()) {
+                        (false, false) => "Send",
+                        (false, true) => "Send without keys",
+                        (true, false) => "Send again",
+                        (true, true) => "Send again without keys",
                     };
                     let send = |b: Button<Self>, on| {
                         b.enabled(on).on_click(|this: &mut Self, _, cx| {
@@ -284,6 +281,17 @@ impl Manager {
         )
     }
 
+    /// Whether keys wait from an install, but won't go to the port that "Send" sends to.
+    fn leaves_keys_out(&self) -> bool {
+        let e = &self.model.enrol;
+        let port = match e.other_port.trimmed() {
+            "" => e.port.as_deref(),
+            typed => Some(typed),
+        };
+        let withheld = |include: bool| !include || port.is_some_and(|port| !self.model.keys_may_go(port));
+        self.model.pending_keys().is_some_and(|p| withheld(p.include))
+    }
+
     fn sending(&self) -> bool {
         matches!(self.model.busy, Some(Busy::Sending { .. }))
     }
@@ -300,9 +308,9 @@ impl Manager {
     fn find_step(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let words = match &self.model.enrol.display {
             Some(id) => format!(
-                "Plug {0} into this computer with a USB cable. This puts its firmware on again from the start, so it \
-                 trusts its maker's keys and can update over Wi-Fi. {0} comes back as a new card with every page \
-                 ticked, and you can then remove the old card.",
+                "Plug {0} into this computer with a USB cable. This installs its Display firmware again from the \
+                 start, with its maker's trusted firmware keys, so it can update over Wi-Fi. {0} comes back as a new \
+                 card with every page ticked, and you can then remove the old card.",
                 self.model.display_name(id)
             ),
             None => "Plug the display into this computer with a USB cable. The app sees it by itself.".into(),
@@ -437,7 +445,7 @@ impl Manager {
         let reinstall = self.model.enrol.display.is_some();
         let runs = |d: &hub_protocol::device::DeviceInfo| {
             let hardware = hardware_words(&d.device_type, std::slice::from_ref(&d.hardware_revision));
-            format!("It has firmware {} for {hardware}", d.firmware_version)
+            format!("It has Display firmware {} for {hardware}", d.firmware_version)
         };
         let notice = match self.model.port_state(&port) {
             PortState::Checking => {
@@ -462,7 +470,7 @@ impl Manager {
                 format!("The display on {port} is already set up."),
                 format!(
                     "{}. To set it up again as it is, hold its BOOT button for 10 seconds, which clears its settings, \
-                     then check again. Or install its firmware again.",
+                     then check again. Or install its Display firmware again.",
                     runs(&d)
                 ),
             ),
@@ -472,8 +480,8 @@ impl Manager {
                 } else {
                     format!("Nothing answered on {port}.")
                 },
-                "If it is your display, continue to install firmware on it. Check that it isn't something else \
-                 plugged in here, as installing erases it.",
+                "If it is your display, continue to install Display firmware on it. Check that it isn't something \
+                 else plugged in here, as installing erases it.",
             ),
             PortState::Away => {
                 return Some(
@@ -511,8 +519,8 @@ impl Manager {
         let link = match (self.model.port_state(port), self.model.find_next()) {
             (PortState::Checking | PortState::Away, _) => return None,
             (_, FindNext::Install) => check,
-            (PortState::Failed(_) | PortState::Unsteady, _) => install("Install firmware anyway…"),
-            _ => install("Install firmware again…"),
+            (PortState::Failed(_) | PortState::Unsteady, _) => install("Install Display firmware anyway…"),
+            _ => install("Install Display firmware again…"),
         };
         Some(link.enabled(!self.model.working()))
     }
@@ -584,18 +592,20 @@ impl Manager {
         );
         if let Some(u) = &man.usb_install {
             fits.push_str(&format!(
-                " It needs an {} board with at least {} MB of flash.",
+                " It needs an {} board with at least {} MB of flash memory.",
                 u.chip,
                 u.min_flash_bytes / (1024 * 1024)
             ));
         }
         let maker = self.model.asks_maker().then(|| {
             TextField::new(FieldId::InstallMaker, "Your name for this maker (optional)")
-                .hint("Saved on the hub, so displays and packages signed with this key show it.")
+                .hint(
+                    "Saved on the hub, and shown beside displays and Display firmware files from this maker.",
+                )
                 .error(self.wrong_with(FieldId::InstallMaker))
                 .draw(self, window, cx)
         });
-        let again = Button::link("install-again", "Choose other firmware")
+        let again = Button::link("install-again", "Choose other Display firmware")
             .enabled(self.model.busy.is_none())
             .on_click(|this: &mut Self, _, _| this.model.choose_again())
             .draw(self, window, cx)
@@ -618,7 +628,7 @@ impl Manager {
                 "Installing erases everything on the display on {port}. The app asks before it starts."
             )));
         let below = column()
-            .child(heading("About this firmware", None).mb_0())
+            .child(heading("About this Display firmware", None).mb_0())
             .child(text::small(fits))
             .children(man.summary.clone().map(maker_note))
             .child(who_signed(&signer))
@@ -629,7 +639,7 @@ impl Manager {
     fn install_choose(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let idle = self.model.busy.is_none();
         let mut out = out.child(text::muted(
-            "Afterwards the display trusts this firmware's maker, so it can update over Wi-Fi.",
+            "Afterwards the display trusts the maker of the Display firmware you choose, so it can update over Wi-Fi.",
         ));
         // The official firmware that came with the app goes first: no file to find.
         let official = self.model.bundled().map(|b| {
@@ -655,7 +665,7 @@ impl Manager {
                 )))
                 .children(made_for(fits))
                 .child(div().flex().child(button))
-                .child(heading("Firmware from another maker", None).mb_0());
+                .child(heading("Display firmware from another maker", None).mb_0());
         }
         let file = if has_official {
             Button::secondary("install-file", "Choose a file…")
@@ -746,7 +756,7 @@ impl Manager {
                 div()
                     .flex()
                     .flex_col()
-                    .child(text::small("Fingerprint of the key").text_color(c(TEXT_FAINT)))
+                    .child(text::small(KEY_FINGERPRINT).text_color(c(TEXT_FAINT)))
                     .child(text::fingerprint(k.fingerprint.clone()))
             })
             .collect();
@@ -754,8 +764,8 @@ impl Manager {
             (
                 format!("{} will accept updates signed by {}.", p.name, keys.join("; ")),
                 format!(
-                    "The keys go to it on {} with these details. Without them it accepts no updates until its firmware \
-                     is installed again.",
+                    "Its maker's trusted firmware keys, which show who made an update, go to it on {} with these \
+                     details. Without them it accepts no updates until its Display firmware is installed again.",
                     p.port
                 ),
                 "Leave them out",
@@ -763,10 +773,10 @@ impl Manager {
         } else {
             (
                 format!(
-                    "{} won't accept updates until its firmware is installed again.",
+                    "{} won't accept updates until its Display firmware is installed again.",
                     p.name
                 ),
-                "Its maker's keys are left out. With them, it accepts that maker's updates over Wi-Fi."
+                "Its maker's trusted firmware keys are left out. With them, it accepts that maker's updates over Wi-Fi."
                     .to_string(),
                 "Include them",
             )
@@ -821,7 +831,7 @@ impl Manager {
         .when(installing, |d| {
             d.child(progress(
                 "install-bar",
-                "Firmware installed",
+                "Display firmware installed",
                 guidance::install_done(&at),
             ))
         })
@@ -846,9 +856,13 @@ impl Manager {
         let left = hub_core::short_duration(left.max(0));
         if self.model.enrol.route == Route::File {
             return out.child(text::muted(format!(
-                "The setup details are ready, and work for {left} more. Save them, then give the file to the display \
-                 before they run out."
+                "The setup details are ready, and work for {left} more. Save them as a file, then load it on the \
+                 display before they run out. For how to do that, see the display maker's instructions."
             )));
+        }
+        if self.model.may_have_joined() {
+            // Most likely it has them, so only that is said, not how to send them again.
+            return out.children(self.several_joined());
         }
         let keys = self.pending_keys(window, cx);
         let gone = self.model.port_gone().map(|port| {
@@ -862,16 +876,14 @@ impl Manager {
         let not_taken = guidance::if_not_taken(waits.is_some_and(|p| self.model.keys_may_go(p)));
         let ports = self.port_list(false, window, cx);
         let other = self.other_port(window, cx);
-        let several = self.several_joined();
-        out.children(several)
-            .child(text::muted(format!(
-                "The setup details are ready, and work for {left} more. Sending them erases nothing. \
-                 {not_taken}"
-            )))
-            .children(keys)
-            .children(gone)
-            .child(ports)
-            .child(other)
+        out.child(text::muted(format!(
+            "The setup details are ready, and work for {left} more. Sending them erases nothing. \
+             {not_taken}"
+        )))
+        .children(keys)
+        .children(gone)
+        .child(ports)
+        .child(other)
     }
 
     /// That displays have joined which may be this one, when the app can't tell.
@@ -1003,7 +1015,7 @@ fn who_signed(s: &Signer) -> impl IntoElement {
         .id("install-signer")
         .role(Role::Group)
         .aria_label(format!(
-            "Who signed it: {}, fingerprint {}",
+            "Who signed it: {}, key fingerprint {}",
             s.name(),
             s.fingerprint
         ))
@@ -1011,7 +1023,7 @@ fn who_signed(s: &Signer) -> impl IntoElement {
         .flex_col()
         .gap(px(4.0))
         .child(text::body(lead))
-        .child(text::small("Key fingerprint").text_color(c(TEXT_FAINT)))
+        .child(text::small(KEY_FINGERPRINT).text_color(c(TEXT_FAINT)))
         .child(text::body(s.fingerprint.clone()).font_family(FONT_MONO))
         .when(s.kind != SignerKind::Official, |d| {
             d.child(

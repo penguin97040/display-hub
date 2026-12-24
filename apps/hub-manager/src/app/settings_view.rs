@@ -79,22 +79,23 @@ impl Manager {
                     .on_click(move |this: &mut Self, _, cx| {
                         this.copy(None, fingerprint.clone(), cx);
                         this.model.notice = Some(Guidance::done(
-                            "Copied the key fingerprint",
+                            "Copied the hub's key fingerprint",
                             "Compare it with the one the hub shows on the Pi.",
                         ));
                     })
                     .draw(self, window, cx);
                 body = body
-                    .child(fact_mono("Hub's key (SHA-256)", hub.fingerprint()))
+                    .child(fact_mono("Hub's key fingerprint", hub.fingerprint()))
                     .child(fact_under(div().flex().py(px(4.0)).child(copy)))
                     .child(
                         text::small(
-                            "This app accepts only this key from the hub. What this computer signs in with is in the \
-                             system's credential store, not in a file.",
+                            "A key fingerprint is a short code that identifies the hub's key. This app talks only to \
+                             the hub with this one. What this computer signs in with is kept in its password store, \
+                             not in a file.",
                         )
                         .pt(px(4.0)),
                     )
-                    .child(text::small("To see the hub's key on the Pi and compare the two, run this there:").py(px(8.0)))
+                    .child(text::small("To see the hub's key fingerprint on the Pi and compare the two, run this there:").py(px(8.0)))
                     .child(self.command("fingerprint-command", FINGERPRINT_COMMAND, window, cx));
             }
             body = body.child(div().flex().pt(px(4.0)).child(details));
@@ -109,21 +110,21 @@ impl Manager {
             .child(section_head("This computer", None))
             .child(body)
             .child(foot(
-                "The hub and your displays keep working. To connect again you need a new pairing string.",
+                "The hub and your displays keep working. To connect again you need a new pairing code.",
                 disconnect,
             ))
     }
 
     fn guide_again_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let show = Button::secondary("guide-again", "Show the guide")
+        let show = Button::secondary("guide-again", "Show the checklist")
             .on_click(|this: &mut Self, _, cx| {
                 let op = this.model.show_guide_again();
                 this.run(op, cx);
             })
             .draw(self, window, cx);
         action_card(
-            "Setup guide",
-            "The checklist under Displays, which shows what's left to set up: a display, a page, and what the \
+            "Setup checklist",
+            "The list under Displays that shows what's left to set up: a display, a page, and what the \
              display shows.",
             show,
         )

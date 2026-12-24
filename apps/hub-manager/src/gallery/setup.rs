@@ -13,13 +13,13 @@ use crate::settings::SavedHub;
 
 /// A made-up line of the shape a release build shows.
 pub(super) const INSTALL_LINE: &str =
-    "d=$(mktemp -d) && cd \"$d\" && curl -fsSL -o 'display-hub-pi-arm64-0.0.0.tar.gz' \
-     'https://example.com/releases/v0.0.0/display-hub-pi-arm64-0.0.0.tar.gz' && echo \
-     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  display-hub-pi-arm64-0.0.0.tar.gz' \
-     | sha256sum -c - && tar -xzf 'display-hub-pi-arm64-0.0.0.tar.gz' && sudo bash display-hub-pi/install.sh";
+    "d=$(mktemp -d) && cd \"$d\" && curl -fsSL -o 'display-hub-pi-arm64-0.1.1.tar.gz' \
+     'https://example.com/releases/v0.1.1/display-hub-pi-arm64-0.1.1.tar.gz' && echo \
+     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  display-hub-pi-arm64-0.1.1.tar.gz' \
+     | sha256sum -c - && tar -xzf 'display-hub-pi-arm64-0.1.1.tar.gz' && sudo bash display-hub-pi/install.sh";
 
 fn first(then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
-    let mut model = Model::new(None, "Study PC");
+    let mut model = Model::new(None, "Study computer");
     model.install_line = Some(INSTALL_LINE);
     then(&mut model);
     cx.new(|cx| Manager::for_gallery(model, cx)).into()
@@ -60,7 +60,7 @@ fn paired(refresh: Option<Refresh>, then: impl FnOnce(&mut Model), cx: &mut App)
         SetupStep::Connect,
         |m| {
             sent(m);
-            let hub = SavedHub::new("raspberrypi.local", 8443, &[0; 32], "Study PC", now());
+            let hub = SavedHub::new("raspberrypi.local", 8443, &[0; 32], "Study computer", now());
             m.finish(Ok(Outcome::Paired { hub, refresh }), Instant::now());
             then(m);
         },
@@ -92,7 +92,7 @@ pub fn connect_wrong(_: &mut Window, cx: &mut App) -> AnyView {
     step(
         SetupStep::Connect,
         |m| {
-            m.pairing.set("not a string");
+            m.pairing.set("not a code");
             m.submit_pairing();
         },
         cx,
@@ -141,7 +141,7 @@ pub fn connect_no_store(_: &mut Window, cx: &mut App) -> AnyView {
         |m| {
             sent(m);
             m.finish(
-                Err(Failure::Store("the credential store is locked".into())),
+                Err(Failure::Store("the password store is locked".into())),
                 Instant::now(),
             );
         },
@@ -280,7 +280,7 @@ pub fn again(_: &mut Window, cx: &mut App) -> AnyView {
 pub fn bad_string(_: &mut Window, cx: &mut App) -> AnyView {
     pair_again(
         |m| {
-            m.pairing.set("not a string");
+            m.pairing.set("not a code");
             m.submit_pairing();
         },
         cx,

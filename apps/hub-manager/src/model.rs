@@ -401,7 +401,7 @@ pub enum Busy {
 impl Busy {
     pub fn label(&self) -> &'static str {
         match self {
-            Busy::Pairing { .. } => "Pairing",
+            Busy::Pairing { .. } => "Connecting",
             Busy::Refreshing => "Checking the hub",
             Busy::Saving { .. } | Busy::SavingPage { .. } | Busy::Ticking { .. } | Busy::Naming { .. } => {
                 "Saving"
@@ -414,11 +414,11 @@ impl Busy {
             Busy::SavingFile => "Saving the file",
             Busy::SavingGuide => "Saving",
             Busy::Forgetting => "Disconnecting from the hub",
-            Busy::Uploading => "Uploading firmware",
-            Busy::CopyingOfficial => "Copying firmware to the hub, not to a display",
+            Busy::Uploading => "Uploading Display firmware",
+            Busy::CopyingOfficial => "Copying Display firmware to the hub, not to a display",
             Busy::SavingOfficial => "Saving",
-            Busy::Loading => "Checking the package",
-            Busy::Installing { .. } => "Installing firmware",
+            Busy::Loading => "Checking the Display firmware file",
+            Busy::Installing { .. } => "Installing Display firmware",
         }
     }
 }
@@ -618,10 +618,10 @@ impl Confirm {
             Confirm::RevokeDisplay { name, old: true, .. } => (
                 format!("Remove the old {name}?"),
                 format!(
-                    "This is the old {name} card, from before its firmware was installed again. It hasn't checked in \
-                     since. The new {name} stays. The pages ticked on the old one aren't copied to it. If a display \
-                     does still use this card, it loses access straight away. To use it again, hold its BOOT button \
-                     for 10 seconds, then add it over USB."
+                    "This is the old {name} card, from before its Display firmware was installed again. It hasn't \
+                     checked in since. The new {name} stays. The pages ticked on the old one aren't copied to it. If \
+                     a display does still use this card, it loses access straight away. To use it again, hold its \
+                     BOOT button for 10 seconds, then add it over USB."
                 ),
                 "Remove old display",
             ),
@@ -635,12 +635,13 @@ impl Confirm {
             ),
             Confirm::RevokeHelper { label, .. } => (
                 format!("Remove the helper on {label}?"),
-                "Its credential stops working straight away. Pages it fed keep their last figures, and go stale."
+                "The helper, a small program that sends figures to the hub, can't send anything from now on. Pages \
+                 it fed keep their last figures, and go out of date."
                     .into(),
                 "Remove helper",
             ),
             Confirm::RemovePackage { title, detail, .. } => {
-                (format!("Remove {title}?"), detail.clone(), "Remove package")
+                (format!("Remove {title}?"), detail.clone(), "Remove file")
             }
             Confirm::Update {
                 title,
@@ -659,7 +660,7 @@ impl Confirm {
                 format!("Copy {} to the hub?", official_title(version)),
                 format!(
                     "The hub keeps {SHELF_KEEPS} versions for each kind of display, so it removes {gone} to make \
-                     room for this one. Displays already running that keep it. {}",
+                     room for this one. A display already running {gone} keeps it. {}",
                     guidance::INSTALLS_NOTHING
                 ),
                 "Copy and remove",
@@ -667,25 +668,24 @@ impl Confirm {
             Confirm::UpdateAgain { title, detail, .. } => (title.clone(), detail.clone(), "Install anyway"),
             Confirm::RevokePublisher { label, .. } => (
                 format!("Remove the publisher {label}?"),
-                "Its credential stops working straight away, so it can't add packages any more. Packages it added \
-                 stay on the hub."
+                "This publisher can't add Display firmware files any more. Files they added stay on the hub."
                     .into(),
                 "Remove publisher",
             ),
             Confirm::Install { title, detail, .. } => (title.clone(), detail.clone(), "Erase and install"),
             Confirm::Forget { changed } => {
-                let mut detail = "This computer deletes its credential and the hub's details. The hub and your \
-                                  displays keep working. To connect again you need a new pairing string."
+                let mut detail = "This computer forgets your hub and its own access to it. The hub and your displays \
+                                  keep working. To connect again you need a new pairing code."
                     .to_string();
                 detail.push_str(&changes_lost(changed));
                 ("Disconnect from hub?".into(), detail, "Disconnect")
             }
             Confirm::CloseWindow(Closing { leaves, changed }) => match leaves {
                 Some(Unfinished::Installing { port }) => (
-                    "Close while firmware is installing?".into(),
+                    "Close while Display firmware is installing?".into(),
                     format!(
                         "Closing the app stops the install. The display on {port} is then left without working \
-                         firmware, and you need to install it again.{}",
+                         Display firmware, and you need to install it again.{}",
                         changes_lost(changed)
                     ),
                     "Stop and close",
@@ -1502,8 +1502,8 @@ impl Model {
         let Some(label) = clean_title(self.pc_name.trimmed()) else {
             return self.wrong(
                 FieldId::PcName,
-                "Give this computer a name. The hub lists each paired computer by name, so you can tell them apart \
-                 later.",
+                "Give this computer a name. The hub lists each connected computer by name, so you can tell them \
+                 apart later.",
             );
         };
         self.clear_said();
@@ -1569,13 +1569,17 @@ impl Model {
         self.pages().len() < HUB_PAGE_LIMIT
     }
 
-    /// How soon displays pick up a change, for the confirmation message.
+    /// How soon displays pick up a change, for the confirmation message: a time only while every display is
+    /// checking in as it should.
     fn next_poll_text(&self) -> String {
-        let s = self
-            .last
-            .as_ref()
-            .map_or(300, |r| r.preview.refresh_after_seconds);
-        format!("Displays show it at their next check-in, within {}.", minutes(s))
+        if self.all_on_time() {
+            format!(
+                "Displays show it at their next check-in, within {}.",
+                self.poll_text()
+            )
+        } else {
+            "Displays show it at their next check-in.".into()
+        }
     }
 
     /// The hub is full, or adding this many pages would fill it past its limit.
@@ -1719,7 +1723,8 @@ impl Model {
         }
         let feed = page.feed.clone().unwrap_or_default();
         let done = format!(
-            "Added {}. It stays empty until a helper sends to the feed {feed}.",
+            "Added {}. It stays empty until a helper, a small program that sends figures to the hub, sends to the \
+             feed {feed}. A feed is the name a helper sends data to.",
             page.title
         );
         let steps = FeedSteps::new(&feed, &page.kind);
@@ -2611,12 +2616,12 @@ impl Model {
                 "The setup details it was to hold have been used or have run out, or their dialog was closed.",
             ),
             Picked::Package(..) => (
-                "The firmware file wasn't loaded",
+                "The Display firmware file wasn't loaded",
                 "The dialog it was chosen for has closed or moved on. To use it, choose it again there.",
             ),
             Picked::Upload(_) => (
-                "The firmware file wasn't added",
-                "This computer has to be paired with the hub first. Once it is, choose the file again.",
+                "The Display firmware file wasn't added",
+                "This computer has to be connected to the hub first. Once it is, choose the file again.",
             ),
         };
         match &mut self.notice {
@@ -2667,7 +2672,8 @@ impl Model {
         if !joined.is_empty() {
             let (title, if_so) = guidance::joined_since(&joined, &port);
             let detail = format!(
-                "{if_so} and nothing more is needed. If not, install firmware on the display on {port} over USB again."
+                "{if_so} and nothing more is needed. If not, choose Add a display and install Display \
+                 firmware on the display on {port} over USB again."
             );
             self.notice = Some(Guidance::done(title, detail));
             self.say_whats_left_too();
@@ -2823,8 +2829,9 @@ impl Model {
             return Err(Refusal::Form(Guidance {
                 tone: Tone::Problem,
                 title: "Choose what the helper sends to".into(),
-                detail: "Claude Max (from Claude Code), ChatGPT Plus (from Codex), or a feed of your own: tick one \
-                         of your helper pages' feeds, or type its name."
+                detail: "A feed is the name a helper, a small program that sends figures to the hub, sends data to. \
+                         Choose Claude Max (from Claude Code), ChatGPT Plus (from Codex), or a feed of your own: tick \
+                         one of your helper pages' feeds, or type its name."
                     .into(),
                 next: Next::None,
             }));
@@ -3084,9 +3091,9 @@ impl Model {
         let why = guidance::from_client(&e, Doing::Other, &self.address());
         self.notice = Some(Guidance {
             tone: Tone::Problem,
-            title: "Couldn't read the firmware lists".into(),
+            title: "Couldn't read the Display firmware lists".into(),
             detail: format!(
-                "{}. {} The app shows the display firmware the hub held when it last answered.",
+                "{}. {} The app shows the Display firmware the hub held when it last answered.",
                 why.title, why.detail
             ),
             next: Next::None,
@@ -3120,9 +3127,9 @@ impl Model {
                 self.notice = self.setup_step().is_none().then(|| {
                     let mut detail = "This computer can now manage your hub.".to_string();
                     if self.guide_items().is_some() {
-                        detail.push_str(" The checklist under Displays shows what's left to do.");
+                        detail.push_str(" The Setup checklist under Displays shows what's left to do.");
                     }
-                    Guidance::done("Paired", detail)
+                    Guidance::done("Connected", detail)
                 });
             }
             Ok(Outcome::Refreshed(r)) => {
@@ -3274,7 +3281,7 @@ impl Model {
                         self.notice = Some(Guidance {
                             tone: Tone::Problem,
                             title: "The hub's answer wasn't understood".into(),
-                            detail: "Update the hub and this app to the same release.".into(),
+                            detail: "Update the Hub software and this app to the same release.".into(),
                             next: Next::None,
                         })
                     }
@@ -3305,8 +3312,10 @@ impl Model {
                     return unreadable;
                 }
                 let keys = match keys {
-                    Some(true) => " It now trusts the keys from the firmware just installed.",
-                    Some(false) => " The keys from the firmware just installed weren't sent with them.",
+                    Some(true) => " It now trusts the keys from the Display firmware just installed.",
+                    Some(false) => {
+                        " The keys from the Display firmware just installed weren't sent with them."
+                    }
                     None => "",
                 };
                 self.notice = Some(Guidance::done(
@@ -3346,7 +3355,7 @@ impl Model {
                 self.start_at_pairing();
                 self.notice = Some(Guidance::done(
                     "Disconnected from the hub",
-                    "Paste a new pairing string to connect again.",
+                    "Paste a new pairing code to connect again.",
                 ));
                 self.say_whats_left_too();
             }
@@ -3428,7 +3437,7 @@ impl Model {
             Failure::NoCredential => guidance::credential_missing(),
             Failure::Settings(d) | Failure::File(d) => Guidance {
                 tone: Tone::Problem,
-                title: "Couldn't save on this PC".into(),
+                title: "Couldn't save on this computer".into(),
                 detail: d.clone(),
                 next: Next::None,
             },
@@ -3574,17 +3583,17 @@ impl Model {
 
     /// For Settings: a summary to paste into a support message. Never a credential or Wi-Fi details.
     pub fn diagnostics(&self, app_version: &str, os: &str) -> String {
-        let mut out = vec![format!("Display Hub manager {app_version} on {os}")];
+        let mut out = vec![format!("Display Hub app {app_version} on {os}")];
         if let Some(h) = &self.hub {
             out.push(format!("Hub: {}:{}", h.host, h.port));
             out.push(format!("Hub key: {}", h.fingerprint()));
         } else {
-            out.push("Hub: not paired".into());
+            out.push("Hub: not connected".into());
         }
         if let Some(r) = &self.last {
             let s = &r.status;
             out.push(format!(
-                "Hub version {}; clock {}; {} pages, {} displays, {} admins",
+                "Hub software {}; clock {}; {} pages, {} displays, {} connected computers",
                 s.version,
                 match s.clock_synchronised {
                     Some(true) => "synchronised",
@@ -3855,7 +3864,7 @@ pub(crate) mod tests {
         assert!(m.submit_pairing().is_none());
         let wrong = m.form_error().unwrap();
         assert_eq!(wrong.at, Some(FieldId::Pairing));
-        assert!(wrong.words.contains("isn't a pairing string"));
+        assert!(wrong.words.contains("isn't a pairing code"));
         assert!(m.notice.is_none(), "said once, under the field");
         m.typing();
         assert!(m.form_error().is_none());
@@ -3935,7 +3944,7 @@ pub(crate) mod tests {
         let n = m.notice.clone().unwrap();
         assert_eq!(n.tone, Tone::Done);
         assert!(
-            n.title.contains("Added Water used") && n.title.contains("5 minutes"),
+            n.title.contains("Added Water used") && n.title.ends_with("at their next check-in."),
             "{}",
             n.title
         );

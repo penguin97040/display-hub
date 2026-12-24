@@ -657,7 +657,7 @@ mod tests {
         assert!(m.notice.is_none(), "{:?}", m.notice);
         let hint = guidance::official_hint(&m.official_state(), &m.official_room()).unwrap();
         assert!(
-            hint.contains(name) && hint.contains("leaves copying it to you"),
+            hint.contains(name) && hint.contains("The app won't do that by itself"),
             "{hint}"
         );
         // By hand it goes, once the owner has agreed to what goes with it.

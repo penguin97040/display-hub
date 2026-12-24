@@ -95,11 +95,14 @@ impl Render for Sheet {
             let bar = top_bar(1, true, true).draw(this, window, cx);
             let (title, note) = match this.shown {
                 Shown::Components => ("Components", "Every part in every state"),
-                Shown::Kinds => ("Previews", "Each kind of page, as firmware 0.1.1 draws it"),
+                Shown::Kinds => (
+                    "Previews",
+                    "Each kind of page, as Display firmware 0.1.1 draws it",
+                ),
                 Shown::Full => ("Previews, full pages", "Pages at their limits"),
                 Shown::States => ("Previews, states", "What a display says about a page"),
                 Shown::Sizes => ("Previews, sizes", "The same pages at every size"),
-                Shown::Planned => ("Previews, planned", "Planned, not in firmware 0.1.1"),
+                Shown::Planned => ("Previews, planned", "Planned, not in Display firmware 0.1.1"),
             };
             let head = kit::screen_head(title, note, window);
             let cards = match this.shown {
@@ -220,7 +223,7 @@ impl Sheet {
             TextField::new(FieldId::Shown, "Wi-Fi password, shown"),
             TextField::new(FieldId::Code, "Pairing code")
                 .mono()
-                .hint("It works once and lasts 10 minutes."),
+                .hint("It works once, within 10 minutes."),
         ];
         let mut body = titled("Text fields");
         for f in fields {

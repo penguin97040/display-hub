@@ -32,10 +32,11 @@ pub enum UsbError {
     NoAnswer,
     #[error("the display answered something this app doesn't understand")]
     Unexpected,
-    #[error("the display speaks protocol version {0}, which this app doesn't")]
+    #[error("the display uses version {0} of the way the app and a display talk, which this app doesn't")]
     Incompatible(u32),
     #[error(
-        "the display is already set up. To point it at this hub, factory-reset it on the device itself, then try again."
+        "the display is already set up. To point it at this hub, hold its BOOT button for 10 seconds, \
+         which clears its settings, then try again."
     )]
     AlreadyProvisioned,
     #[error("the display refused the setup details: {0}")]
@@ -43,8 +44,9 @@ pub enum UsbError {
     #[error("the display couldn't save the setup details: {0}")]
     StorageFailed(String),
     #[error(
-        "the display already trusts firmware from a different maker's keys, so it refused these setup \
-         details. Only Install firmware, which erases the display, can change whose firmware it accepts."
+        "the display already trusts a different maker's Display firmware, so it refused these setup \
+         details. Only installing Display firmware over USB, which erases the display, can change \
+         whose Display firmware it accepts."
     )]
     FirmwareKeysLocked,
     #[error("the display refused the setup details ({0})")]

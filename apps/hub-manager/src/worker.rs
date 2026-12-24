@@ -131,7 +131,7 @@ impl Ctx {
         };
         let pin = hub
             .pin()
-            .ok_or_else(|| Failure::Settings("the saved hub key is unreadable".into()))?;
+            .ok_or_else(|| Failure::Settings("the saved key for the hub can't be read".into()))?;
         let client = HubClient::pinned(&hub.host, hub.port, vec![pin]).map_err(Failure::Client)?;
         *self.session.lock().unwrap() = Some(Session {
             client,
@@ -248,7 +248,7 @@ fn read_package(path: &Path) -> Result<Vec<u8>, Failure> {
     let len = std::fs::metadata(path).map_err(fail)?.len();
     if len > hub_protocol::limits::MAX_FIRMWARE_PACKAGE_BYTES {
         return Err(Failure::Package(format!(
-            "the file is {len} bytes, more than a package can be"
+            "the file is {len} bytes, more than a Display firmware file can be"
         )));
     }
     std::fs::read(path).map_err(fail)
@@ -1677,7 +1677,10 @@ mod tests {
         let op = m.create_helper();
         run(&mut m, &ctx, op).await;
         assert!(m.connected(), "{:?}", m.notice);
-        assert_eq!(said(&m).0, "No safe place to keep the hub's credential");
+        assert_eq!(
+            said(&m).0,
+            "No safe place to keep this computer's access to the hub"
+        );
         assert_eq!(said(&m).1, Next::Retry);
         assert_eq!(store.reads.load(Ordering::Relaxed), 1, "only at start-up");
     }
@@ -1723,7 +1726,7 @@ mod tests {
         let op = m.refresh();
         run(&mut m, &ctx, op).await;
         assert!(m.needs_pairing);
-        assert_eq!(said(&m).0, "This PC's credential is missing");
+        assert_eq!(said(&m).0, "This computer has lost its access to the hub");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2362,12 +2365,13 @@ mod install_tests {
         let n = m.notice.as_ref().unwrap();
         assert_eq!(
             n.title,
-            "The firmware is installed, but the setup details weren't sent"
+            "The Display firmware is installed, but the setup details weren't sent"
         );
         assert!(
-            n.detail.contains("This display trusts another maker's firmware")
+            n.detail
+                .contains("This display trusts another maker's Display firmware")
                 && n.detail
-                    .contains("Only installing firmware over USB, which erases the display"),
+                    .contains("Only installing Display firmware over USB, which erases the display"),
             "{}",
             n.detail
         );

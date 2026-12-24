@@ -7,7 +7,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 
 use super::dialogs::{column, maker_note, signed_by};
 use super::{nz_date, FieldId, Manager};
-use crate::firmware::{self, hardware_words, SignerKind};
+use crate::firmware::{self, hardware_words, Signer, SignerKind};
 use crate::guidance::{self, size_text};
 use crate::kit::icon::Icon;
 use crate::kit::tokens::*;
@@ -67,7 +67,7 @@ impl Manager {
     pub(super) fn firmware(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Vec<Div>, Vec<Div>) {
         if self.model.last.is_none() {
             let words = if self.model.online == Some(false) {
-                "The hub hasn't answered yet. Its firmware appears here when it does."
+                "The hub hasn't answered yet. Its Display firmware appears here when it does."
             } else {
                 "Checking the hub."
             };
@@ -75,9 +75,9 @@ impl Manager {
         }
         if self.model.shelf().is_none() {
             // Installing from a file over USB needs nothing new from the hub, so it stays available.
-            let words = "This hub doesn't handle firmware updates yet. Update the hub software to the same version as \
-                         this app to keep firmware on it and update displays over Wi-Fi. Installing from a file over \
-                         USB works already, from a display's menu.";
+            let words = "This hub doesn't handle Display firmware updates yet. Update the Hub software to the same \
+                         version as this app to keep Display firmware on it and update displays over Wi-Fi. Installing \
+                         from a file over USB already works, from a display's menu.";
             return (vec![firmware_card(text::muted(words))], Vec::new());
         }
         (
@@ -93,8 +93,8 @@ impl Manager {
         if rows.is_empty() {
             list = list.child(
                 text::small(
-                    "No firmware on the hub yet. Add a .dhfw file from your display's maker, or they can add it \
-                     themselves as a publisher.",
+                    "No Display firmware on the hub yet. Add a .dhfw file from your display's maker, or let them add \
+                     it themselves as a publisher.",
                 )
                 .py(px(8.0)),
             );
@@ -114,7 +114,7 @@ impl Manager {
                 vec![remove.into_any_element()],
             ));
         }
-        let add = Button::secondary("fw-add", "Add a firmware file")
+        let add = Button::secondary("fw-add", "Add a Display firmware file")
             .icon(Icon::Plus)
             .enabled(idle)
             .on_click(|this: &mut Self, _, cx| this.prompt_open(cx, Picked::Upload))
@@ -148,10 +148,10 @@ impl Manager {
                 .flex()
                 .flex_col()
                 .child(text::small(format!(
-                    "The hub keeps up to {SHELF_KEEPS} versions of the firmware for each kind of display, so \
+                    "The hub keeps up to {SHELF_KEEPS} versions of Display firmware for each kind of display, so \
                      displays can update over Wi-Fi. The app checks a file before it goes to the hub, and each \
-                     display checks it again with its own keys. Nothing installs until you start an update on a \
-                     display."
+                     display checks again that it comes from a maker it trusts. Nothing installs until you start an \
+                     update on a display."
                 )))
                 .child(list)
                 .child(
@@ -172,8 +172,10 @@ impl Manager {
         let rows = self.model.key_rows();
         let mut list = div().flex().flex_col().pt(px(4.0));
         if rows.is_empty() {
-            list =
-                list.child(text::small("No keys yet. They appear with firmware and displays.").py(px(8.0)));
+            list = list.child(
+                text::small("No keys yet. They appear once there is Display firmware or a display.")
+                    .py(px(8.0)),
+            );
         }
         for (i, k) in rows.into_iter().enumerate() {
             list = list.child(self.key_row(i == 0, k, window, cx));
@@ -182,7 +184,8 @@ impl Manager {
             card_body()
                 .pt(px(4.0))
                 .child(text::small(
-                    "A display only installs firmware signed with a key it trusts.",
+                    "A display only installs Display firmware signed with a key it trusts. A key shows who made it, \
+                     and a key's fingerprint is a short code that identifies it.",
                 ))
                 .child(list),
         )
@@ -198,7 +201,7 @@ impl Manager {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(text::body(k.signer.name()).min_w_0().truncate())
+            .child(text::body(key_name(&k.signer)).min_w_0().truncate())
             .when(official, |d| d.child(pill(Tone::Quiet, "Built into this app")))
             .when(matches!(k.signer.kind, SignerKind::Labelled(_)), |d| {
                 d.child(pill(Tone::Quiet, "The hub's name for it"))
@@ -206,7 +209,7 @@ impl Manager {
         let mut lines: Vec<AnyElement> = Vec::new();
         lines.push(
             text::small(if k.trusted_by.is_empty() {
-                "No display trusts it".to_string()
+                "No display has said it trusts this key".to_string()
             } else {
                 format!("Trusted by {}", guidance::all_of(&k.trusted_by))
             })
@@ -217,7 +220,11 @@ impl Manager {
             if k.packages > 0 {
                 let s = if k.packages == 1 { "" } else { "s" };
                 lines.push(
-                    text::small(format!("Signs {} package{s} on the hub", k.packages)).into_any_element(),
+                    text::small(format!(
+                        "Signs {} Display firmware file{s} on the hub",
+                        k.packages
+                    ))
+                    .into_any_element(),
                 );
             }
         }
@@ -324,13 +331,13 @@ impl Manager {
             .enabled(!self.model.working())
             .on_click(|this: &mut Self, _, _| this.model.open_publisher())
             .draw(self, window, cx);
-        card().child(section_head("Firmware publishers", None)).child(
+        card().child(section_head("Display firmware publishers", None)).child(
             card_body()
                 .pt(px(4.0))
                 .child(text::small(
-                    "For people who build their own firmware. A publisher's build tool can add firmware files to this \
-                     hub and list them. It can't install anything: you still choose each update, and each display \
-                     still makes its own checks.",
+                    "A publisher is someone who makes Display firmware and adds it to this hub themselves, using a \
+                     publisher code you give them. They can add Display firmware files and list them. They can't \
+                     install anything: you still choose each update, and each display still makes its own checks.",
                 ))
                 .child(list)
                 .child(div().flex().pt(px(8.0)).child(add)),
@@ -346,7 +353,7 @@ impl Manager {
         let (id, title, start) = if made {
             (
                 "publisher-string",
-                "Give this string to the publisher",
+                "Give this code to the publisher",
                 SharedString::from("publisher-copy"),
             )
         } else {
@@ -364,26 +371,27 @@ impl Manager {
                 let out = column();
                 let Some(s) = string else {
                     let name = TextField::new(FieldId::PublisherLabel, "Publisher's name")
-                        .hint("Such as the maker, or the computer they build firmware on.")
+                        .hint("Such as the maker, or the computer they build Display firmware on.")
                         .error(this.wrong_with(FieldId::PublisherLabel))
                         .draw(this, window, cx);
                     return out
                         .child(text::muted_code(
-                            "A publisher is a firmware maker's `hub-firmware` tool. It can add packages to this hub \
-                             and list them, and nothing else.",
+                            "A publisher is someone who makes Display firmware. With a publisher code and the \
+                             `hub-firmware` tool, they can add Display firmware files to this hub and list them, and \
+                             nothing else.",
                         ))
                         .child(name);
                 };
-                let shown = this.one_time_string("publisher-copy", "Publisher string", &s, window, cx);
+                let shown = this.one_time_string("publisher-copy", "Publisher code", &s, window, cx);
                 out.child(text::muted(
                     "It works once, within 10 minutes. It isn't shown again after you close this.",
                 ))
                 .child(shown)
-                .child(heading("On the maker's computer", None).mb_0())
-                .child(text::muted("Run this and paste the string:"))
+                .child(heading("On the publisher's computer", None).mb_0())
+                .child(text::muted("Run this and paste the code:"))
                 .child(this.command("publisher-login", "hub-firmware login", window, cx))
                 .child(text::muted(
-                    "Then send a package here with this, putting its file's name in place of <file>:",
+                    "Then send a Display firmware file here with this, putting its name in place of <file>:",
                 ))
                 .child(this.command("publisher-add-command", "hub-firmware add <file>", window, cx))
             })
@@ -391,13 +399,21 @@ impl Manager {
                 if made {
                     return vec![this.close_button("Done", window, cx)];
                 }
-                let create = Button::main("publisher-create", "Create publisher string")
+                let create = Button::main("publisher-create", "Create publisher code")
                     .enabled(this.model.busy.is_none())
                     .on_click(|this: &mut Self, _, cx| this.send_form(FieldId::PublisherLabel, cx))
                     .draw(this, window, cx)
                     .into_any_element();
                 vec![this.close_button("Cancel", window, cx), create]
             })
+    }
+}
+
+/// What a key is called where keys are listed: the app's own can't be taken for the Display firmware it signs.
+pub(super) fn key_name(s: &Signer) -> String {
+    match s.kind {
+        SignerKind::Official => "Key for official Display firmware".into(),
+        _ => s.name(),
     }
 }
 
@@ -437,11 +453,9 @@ fn package_lines(p: &PackageRow) -> Vec<AnyElement> {
     }
     if p.damaged {
         lines.push(
-            text::small(
-                "The hub couldn't read this package's details. Add the same file again to repair it.",
-            )
-            .text_color(c(WARN_TEXT))
-            .into_any_element(),
+            text::small("The hub couldn't read this file's details. Add the same file again to repair it.")
+                .text_color(c(WARN_TEXT))
+                .into_any_element(),
         );
     }
     lines.extend(

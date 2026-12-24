@@ -112,7 +112,7 @@ pub fn top_bar(current: usize, hub_online: bool, update: bool) -> TopBar {
         working: None,
         tabs: vec![
             if update {
-                Tab::new("Displays").state(Tone::Warn, "An update is available")
+                Tab::new("Displays").state(Tone::Warn, "1 Display firmware update available")
             } else {
                 Tab::new("Displays")
             },

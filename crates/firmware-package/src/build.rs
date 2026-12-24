@@ -55,12 +55,12 @@ pub enum BuildError {
     Layout(LayoutError),
     #[error("the manifest would be {0} bytes, over the limit of {MAX_MANIFEST_LEN}; shorten the summary or list fewer revisions")]
     ManifestTooLong(usize),
-    #[error("the package would be {0} bytes, over the limit of {MAX_PACKAGE_LEN}")]
+    #[error("the Display firmware file would be {0} bytes, over the limit of {MAX_PACKAGE_LEN}")]
     PackageTooLarge(u64),
     #[error("signing failed")]
     Signing,
     /// The package built didn't pass its own check. This would be a fault in this crate.
-    #[error("the package built doesn't pass its own check: {0}")]
+    #[error("the Display firmware file built doesn't pass its own check: {0}")]
     SelfCheck(PackageError),
 }
 

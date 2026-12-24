@@ -349,7 +349,7 @@ fn publishers(m: &mut Model) {
     if let Some(shelf) = m.last.as_mut().and_then(|r| r.firmware.as_mut()) {
         shelf.publishers = vec![
             publisher("1", "Kea Displays", false),
-            publisher("2", "Old build computer", true),
+            publisher("2", "Kea Displays, old computer", true),
         ];
     }
 }
@@ -364,11 +364,23 @@ pub fn many(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// The one that came with the app, on offer to a display: the app won't copy it back by itself.
+fn ask_remove_official(m: &mut Model) {
+    let shelf = m.last.as_ref().and_then(|r| r.firmware.as_ref());
+    let mut packages = shelf.expect("a shelf").packages.clone();
+    copied_it(m);
+    m.notice = None;
+    let id = came_with_app(m).package_id;
+    packages[0].package_id = id.clone();
+    holds(m, packages);
+    m.ask_remove_package(&id);
+}
+
 pub fn remove(_: &mut Window, cx: &mut App) -> AnyView {
     on(
         SettingsTab::Advanced,
         |hub, displays| plenty(hub, displays),
-        |m| m.ask_remove_package(&"b".repeat(64)),
+        ask_remove_official,
         cx,
     )
 }
@@ -394,7 +406,7 @@ pub fn naming_problem(_: &mut Window, cx: &mut App) -> AnyView {
         |m| {
             m.begin_label(UNNAMED_KEY);
             if let Some(e) = &mut m.fw.label_edit {
-                e.field.set("Official Display Hub firmware");
+                e.field.set("Official Display firmware");
             }
             m.save_label();
         },
@@ -444,4 +456,18 @@ pub fn publisher_remove(_: &mut Window, cx: &mut App) -> AnyView {
 
 pub fn about(_: &mut Window, cx: &mut App) -> AnyView {
     on(SettingsTab::About, |_, _| {}, |_| {}, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_the_official_file_says_the_app_wont_copy_it_back() {
+        let mut m = model(|hub, displays| plenty(hub, displays));
+        ask_remove_official(&mut m);
+        let (_, detail, _) = m.confirm.expect("a question").question();
+        assert!(detail.contains("won't copy it back by itself"), "{detail}");
+        assert!(detail.contains("Kitchen"), "{detail}");
+    }
 }

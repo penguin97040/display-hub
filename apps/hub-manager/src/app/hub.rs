@@ -41,7 +41,7 @@ impl Manager {
             .child(self.columns("hub", left, right, window, cx))
     }
 
-    /// Opens "How to update the hub".
+    /// Opens "How to update the Hub software".
     pub fn show_update_hub(&mut self) {
         self.over = Some(Over::UpdateHub);
     }
@@ -54,7 +54,7 @@ impl Manager {
         };
         let mut facts = card_body()
             .pt(px(6.0))
-            .child(fact_wide_mono("Address", self.model.address()));
+            .child(fact_wide_mono("Hub address", self.model.address()));
         let status = self.model.last.as_ref().map(|r| r.status.clone());
         match status {
             Some(s) => {
@@ -113,7 +113,7 @@ impl Manager {
                 facts = facts.child(text::muted(words).pt(px(6.0)));
             }
         }
-        let how = Button::secondary("update-hub", "How to update the hub")
+        let how = Button::secondary("update-hub", "How to update the Hub software")
             .small()
             .on_click(|this: &mut Self, _, _| this.show_update_hub())
             .draw(self, window, cx);
@@ -121,7 +121,7 @@ impl Manager {
             .child(section_head("Status", Some(state.into_any_element())))
             .child(facts)
             .child(foot(
-                "The hub is updated separately from your displays, with one command on the Pi.",
+                "The Hub software is updated separately from your displays, with one command on the Pi.",
                 how,
             ))
     }
@@ -230,7 +230,7 @@ impl Manager {
         let string = self.model.helper.string.clone();
         let made = string.is_some();
         let title = if made {
-            "Paste this string into the helper"
+            "Paste this code into the helper"
         } else {
             "Connect a helper"
         };
@@ -255,7 +255,7 @@ impl Manager {
                 if made {
                     return vec![this.close_button("Done", window, cx)];
                 }
-                let create = Button::main("helper-create", "Create helper string")
+                let create = Button::main("helper-create", "Create helper code")
                     .enabled(this.model.busy.is_none())
                     .on_click(|this: &mut Self, _, cx| this.send_form(FieldId::HelperOther, cx))
                     .draw(this, window, cx)
@@ -297,13 +297,13 @@ impl Manager {
             })
             .collect();
         let other = TextField::new(FieldId::HelperOther, "Other feeds (optional)")
-            .hint("Feeds no page has yet, separated by spaces, such as garden-weather.")
+            .hint("Feeds no page shows yet, separated by spaces, such as garden-weather.")
             .error(self.wrong_with(FieldId::HelperOther))
             .mono()
             .draw(self, window, cx);
         out.child(text::muted_code(
-            "Choose the feeds the helper may send to, then make a helper string for it here. Helpers on the hub's Pi \
-             are set up there, with `display-hub-helper`, and need no string.",
+            "A feed is the name a helper sends data to. Choose the feeds this helper may use, then make a helper code \
+             for it here. Helpers on the hub's Pi are set up there, with `display-hub-helper`, and need no code.",
         ))
         .child(
             div()
@@ -313,7 +313,7 @@ impl Manager {
                 .child(
                     text::small_code(
                         "Sent by `usage-helper`. It runs on a computer where Claude Code or Codex is signed in, and passes on the plan limits \
-                         they report there. It reads nothing else: no browser data, passwords or other apps' tokens.",
+                         they report there. It reads nothing else: no browser data, passwords or other apps' sign-ins.",
                     )
                     .pb(px(6.0)),
                 )
@@ -329,8 +329,8 @@ impl Manager {
                 .when(none, |d| {
                     d.child(
                         text::small(
-                            "No page takes a feed of your own yet. Make one under Pages, with A page for your own \
-                             helper, or type its feed below.",
+                            "No page shows a feed of your own yet. To make one, choose New page under Pages, then Make a \
+                             page for it. Or type the feed below.",
                         )
                         .pb(px(6.0)),
                     )
@@ -342,37 +342,39 @@ impl Manager {
 
     /// The one-time string, and what to do with it.
     fn helper_string(&mut self, out: Div, string: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let shown = self.one_time_string("helper-copy", "Helper string", string, window, cx);
+        let shown = self.one_time_string("helper-copy", "Helper code", string, window, cx);
         let (usage, own) = self.model.invite_programs();
         let mut how = column();
         if usage {
             how = how
                 .child(text::muted(
-                    "For the usage limits, run this on the helper's computer and paste the string:",
+                    "For the usage limits, run this on the helper's computer and paste the code:",
                 ))
                 .child(self.command("usage-login", USAGE_LOGIN, window, cx))
                 .child(text::muted("For Claude Code, then set this as its status line:"))
                 .child(self.command("usage-statusline", USAGE_STATUS_LINE, window, cx))
                 .child(text::muted("For Codex, then set this to run every 15 minutes:"))
                 .child(self.command("usage-sync", USAGE_SYNC, window, cx))
-                .child(text::small_code("The steps for each are in `docs/providers.md`."));
+                .child(text::small_code(
+                    "The steps for each are in this project's guide, `docs/providers.md`.",
+                ));
         }
         if own {
             how = how
                 .child(text::muted(format!(
-                    "For your own helper (feeds: {}), run this on its computer and paste the string:",
+                    "For your own helper (feeds: {}), run this on its computer and paste the code:",
                     self.model.invited_own_feeds().join(", ")
                 )))
                 .child(self.command("own-login", OWN_LOGIN, window, cx))
                 .child(text::muted("Your helper then sends each page with this:"))
                 .child(self.command("own-send", OWN_SEND, window, cx))
                 .child(text::small_code(
-                    "The steps, and what goes after it, are in `docs/helpers.md`.",
+                    "The steps, and what goes after it, are in this project's guide, `docs/helpers.md`.",
                 ));
         }
         if usage && own {
             how = how.child(text::muted(
-                "A string works once, for one program: to set up both, make a string for each.",
+                "Each code works once, for one program. To set up both, make a code for each.",
             ));
         }
         out.child(text::muted(

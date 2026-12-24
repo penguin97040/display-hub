@@ -145,8 +145,8 @@ pub(super) fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
         }),
         firmware_error: None,
     };
-    let saved = SavedHub::new("raspberrypi.local", 8443, &[0xab; 32], "Study PC", now());
-    let mut model = Model::new(Some(saved), "Study PC").with_guide_dismissed(!hub.checklist);
+    let saved = SavedHub::new("raspberrypi.local", 8443, &[0xab; 32], "Study computer", now());
+    let mut model = Model::new(Some(saved), "Study computer").with_guide_dismissed(!hub.checklist);
     model.finish(Ok(Outcome::Refreshed(Some(refresh))), Instant::now());
     model
 }
@@ -1059,7 +1059,7 @@ pub fn add_late(_: &mut Window, cx: &mut App) -> AnyView {
         |_, _| {},
         |m| {
             waiting_for(m, 240);
-            joined(m, &[]);
+            joined(m, "Shed", &[]);
         },
         cx,
     )
@@ -1100,13 +1100,14 @@ pub fn add_late_offline(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
-/// The hub's answer with new displays called Desk, by id.
-fn joined(m: &mut Model, ids: &[&str]) {
+/// The hub's answer with new displays of this name, by id.
+fn joined(m: &mut Model, name: &str, ids: &[&str]) {
     let mut hub = m.last.clone().expect("the hub's answer");
     for id in ids {
+        // The hub ticks every page on a new display.
         let every = hub.pages.iter().map(|p| p.id.clone()).collect();
         hub.ticks.insert((*id).into(), every);
-        hub.displays.push(display(id, "Shed", NEW, 5, &[]).view);
+        hub.displays.push(display(id, name, NEW, 5, &[]).view);
     }
     m.refresh();
     m.finish(Ok(Outcome::Refreshed(Some(hub))), Instant::now());
@@ -1124,7 +1125,7 @@ fn shed(m: &mut Model, ids: &[&str]) {
         Instant::now(),
     );
     m.notice = None;
-    joined(m, ids);
+    joined(m, "Shed", ids);
 }
 
 /// Two joined that could be it.
@@ -1446,11 +1447,7 @@ pub fn maybe_sent_joined(_: &mut Window, cx: &mut App) -> AnyView {
         |_, _| {},
         |m| {
             unanswered(m);
-            let hub = m.last.as_mut().expect("the hub's answer");
-            // The hub ticks every page on a new display.
-            let every = hub.pages.iter().map(|p| p.id.clone()).collect();
-            hub.ticks.insert("hall".into(), every);
-            hub.displays.push(display("hall", "Hall", NEW, 5, &[]).view);
+            joined(m, "Hall", &["hall"]);
         },
         cx,
     )

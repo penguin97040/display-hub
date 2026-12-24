@@ -1203,7 +1203,13 @@ impl Model {
 
     /// Looks for the display waited for among those the hub now has, and at which left earlier have joined.
     pub(super) fn look_for_joined(&mut self, displays: &[DisplayView], now: Timestamp) {
+        let had = self.may_have_joined();
         self.settle_names(displays, now);
+        let sending = matches!(self.enrol.stage, EnrolStage::Ready | EnrolStage::Form);
+        if sending && !had && self.joined_among(displays) {
+            // Most likely it has its details, so what went wrong with sending them is over.
+            self.notice = self.whats_left();
+        }
         if !self.awaiting() {
             return;
         }
@@ -1306,10 +1312,28 @@ impl Model {
     /// How many displays that joined since could be the one being waited for, when the app can't tell: more
     /// than one, or one whose name also went to another display that is still to join.
     pub fn several_joined(&self) -> Option<usize> {
+        self.several_among(self.displays())
+    }
+
+    /// Whether one or more displays have joined that may be the one being set up, though the app can't say
+    /// that it is: then there is most likely nothing left to send.
+    pub fn may_have_joined(&self) -> bool {
+        self.joined_among(self.displays())
+    }
+
+    fn joined_among(&self, displays: &[DisplayView]) -> bool {
+        let installed = self.pending_firmware.as_ref().is_some_and(|p| {
+            let sent = |d: &DisplayView| self.ours(Some(&p.port)).any(|o| o.may_be(d));
+            displays.iter().any(sent)
+        });
+        installed || self.several_among(displays).is_some()
+    }
+
+    fn several_among(&self, displays: &[DisplayView]) -> Option<usize> {
         if !self.awaiting() {
             return None;
         }
-        let may = self.may_be_it(self.displays());
+        let may = self.may_be_it(displays);
         let doubt = may.len() > 1 || may.iter().any(|d| self.name_is_shared(&d.name));
         doubt.then_some(may.len())
     }
@@ -2533,11 +2557,16 @@ mod tests {
     fn ends_unfinished(mut m: Model, now: Instant) {
         assert!(!keys_go(&mut m), "another display may be there");
         m.finish(Ok(Outcome::Sent(new_display().unwrap())), now);
-        for part in ["without the firmware's keys", "Desk", "COM5", "over USB again"] {
+        for part in [
+            "without its maker's trusted firmware keys",
+            "Desk",
+            "COM5",
+            "over USB again",
+        ] {
             assert!(said(&m).contains(part), "{part}: {}", said(&m));
         }
         m.escape();
-        assert!(said(&m).contains("without the firmware's keys"));
+        assert!(said(&m).contains("without its maker's trusted firmware keys"));
     }
 
     #[test]
@@ -2729,6 +2758,30 @@ mod tests {
         assert_eq!(checked_in(&m), None);
         hub_says(&mut m, now + secs(10), &[("b", "Hall")]);
         assert_eq!(checked_in(&m), Some("Hall"));
+    }
+
+    #[test]
+    fn once_the_display_may_have_joined_how_to_send_again_isnt_said_any_more() {
+        let (mut m, now) = desk_installed(KEA);
+        m.send_chosen().unwrap();
+        m.finish(Err(Failure::Usb(UsbError::NoAnswer)), now);
+        let failed = m.notice.clone().expect("what went wrong");
+        assert!(!m.may_have_joined());
+        // Another display joining changes nothing.
+        hub_says(&mut m, now + secs(5), &[("a", "Kitchen")]);
+        assert!(!m.may_have_joined());
+        assert_eq!(m.notice.as_ref(), Some(&failed));
+        // One with the name sent does.
+        hub_says(&mut m, now + secs(10), &[("b", "Desk")]);
+        assert_eq!(m.enrol.stage, EnrolStage::Ready, "which one it is isn't known");
+        assert!(m.may_have_joined());
+        assert_eq!(m.notice, None);
+        // Sending again after that has an answer of its own, which stays.
+        m.send_chosen().unwrap();
+        m.finish(Err(Failure::Usb(UsbError::AlreadyProvisioned)), now + secs(12));
+        let failed = m.notice.clone().expect("what went wrong this time");
+        hub_says(&mut m, now + secs(15), &[]);
+        assert_eq!(m.notice, Some(failed));
     }
 
     #[test]

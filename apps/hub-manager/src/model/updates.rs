@@ -363,6 +363,14 @@ impl Model {
         }
     }
 
+    /// Whether every display is checking in as often as it should, going by the hub's last answer.
+    pub(super) fn all_on_time(&self) -> bool {
+        self.answered_at.is_some_and(|at| {
+            let on_time = |d| self.checking_in(d, at) == CheckingIn::OnTime;
+            !self.displays().is_empty() && self.displays().iter().all(on_time)
+        })
+    }
+
     /// How many displays have an update waiting for someone to start it.
     pub fn updates_waiting(&self, now: Instant) -> usize {
         self.displays()
@@ -471,8 +479,10 @@ impl Model {
             return;
         };
         let mut detail = format!(
-            "The hub deletes its copy of this firmware, which is for {}. Displays already running it keep it.",
-            firmware::hardware_words(&p.device_type, &p.hardware_revisions)
+            "The hub deletes its copy of this Display firmware, which is for {}. A display already running {} \
+             keeps it.",
+            firmware::hardware_words(&p.device_type, &p.hardware_revisions),
+            p.version
         );
         if !p.offered_to.is_empty() {
             detail.push_str(&format!(
@@ -568,7 +578,8 @@ impl Model {
         let fallback = format!("If the update doesn't work, {name} goes back to {current} by itself.");
         let signed = (!official).then(|| {
             format!(
-                "This isn't official firmware. It's signed by {}.",
+                "This isn't official Display firmware. It's signed by {}. The key fingerprint is a short code that \
+                 identifies the key. Go on only if you trust where it came from.",
                 signer_phrase(&choice.signer)
             )
         });
@@ -609,7 +620,7 @@ impl Model {
         } else if choice.unsure {
             format!("Install {} on {name}?", choice.version)
         } else {
-            format!("Update {name} to firmware {}?", choice.version)
+            format!("Update {name} to Display firmware {}?", choice.version)
         };
         self.confirm = Some(Confirm::Update {
             display: display.to_string(),
@@ -638,7 +649,10 @@ impl Model {
             )
         } else {
             // It may have started since the hub last answered, and then the hub can't stop it.
-            format!("Cancelled the update for {name}. If {name} had already started it, it may still finish.")
+            format!(
+                "Cancelled the update for {name}. If {name} had already started it, it may still finish: leave it \
+                 plugged in until it shows its pages again."
+            )
         };
         self.start(
             Busy::Saving { done },
@@ -767,7 +781,8 @@ impl Model {
         let Some(label) = clean_title(self.fw.publisher_label.trimmed()) else {
             return self.wrong(
                 FieldId::PublisherLabel,
-                "Give the publisher a name, such as the maker, or the computer they build firmware on.",
+                "Give the publisher (who may add Display firmware to the hub) a name, such as the maker, or the \
+                 computer they build it on.",
             );
         };
         let op = self.start_asked(Busy::Saving { done: String::new() }, Op::NewPublisher { label })?;
@@ -832,10 +847,10 @@ impl Model {
         if Plan::of(&loaded.checked).is_err() {
             self.notice = Some(Guidance {
                 tone: Tone::Problem,
-                title: "This package can't be installed over USB".into(),
+                title: "This Display firmware file can't be installed over USB".into(),
                 detail: format!(
                     "{} has no USB-install parts, which a first install needs. It can still update displays that \
-                     already trust its maker. Ask the maker for a package made for USB installs.",
+                     already trust its maker. Ask the maker for a file made for USB installs.",
                     loaded.title()
                 ),
                 next: Next::None,
@@ -900,19 +915,20 @@ impl Model {
         let m = &loaded.checked.manifest;
         let who = match signer.kind {
             SignerKind::Official => format!(
-                "It is signed by {} (key fingerprint {}).",
+                "It is signed by {} (key fingerprint, a short code that identifies the key: {}).",
                 signer.name(),
                 signer.fingerprint
             ),
             SignerKind::Labelled(ref l) => format!(
-                "It is signed by the key the hub calls \"{l}\", fingerprint {}. The hub keeps that name, so it is \
-                 only as trustworthy as the hub: check the fingerprint against the one the maker publishes.",
+                "It is signed by the key the hub calls \"{l}\", key fingerprint (a short code that identifies the \
+                 key) {}. The hub keeps that name, so it is only as trustworthy as the hub: check the fingerprint \
+                 against the one the maker publishes.",
                 signer.fingerprint
             ),
             SignerKind::Unknown => format!(
-                "It is signed by a maker this app doesn't know, with key fingerprint {}. Compare it with the \
-                 fingerprint the maker publishes, such as on their website or release page, and go on only if \
-                 they match.",
+                "It is signed by a maker this app doesn't know. Its key fingerprint (a short code that identifies \
+                 the key) is {}. Compare it with the fingerprint the maker publishes, such as on their website or \
+                 release page, and go on only if they match.",
                 signer.fingerprint
             ),
         };
@@ -922,7 +938,7 @@ impl Model {
             .map(|k| {
                 // Its maker and fingerprint are above.
                 if k.key_id == signer.key_id {
-                    "the key that signed this package".into()
+                    "the key that signed this Display firmware file".into()
                 } else {
                     signer_phrase(k)
                 }
@@ -951,10 +967,10 @@ impl Model {
         self.clear_said();
         self.confirm = Some(Confirm::Install {
             port: port.clone(),
-            title: format!("Erase the display on {port} and install this firmware?"),
+            title: format!("Erase the display on {port} and install this Display firmware?"),
             detail: format!(
-                "{who}\n\nEverything on the display is erased: its hub details, Wi-Fi settings and trusted keys. \
-                 {trusts}"
+                "{who}\n\nEverything on the display is erased: its hub details, Wi-Fi settings and trusted firmware \
+                 keys. {trusts}"
             ),
             wrong_hardware: self.wrong_hardware(),
             says: PackageSays {
@@ -1112,13 +1128,13 @@ impl Model {
             AfterFlash::Sent(shown) => {
                 self.wait_for_it(
                     Some(&port),
-                    format!("Installed firmware and sent the setup details to {port}"),
+                    format!("Installed Display firmware and sent the setup details to {port}"),
                     Some(shown.device.clone()),
                     now,
                 );
                 let mut detail = format!(
-                    "{} {} on {port} accepted its setup details and its maker's keys, as {name}. It should join Wi-Fi \
-                     and check in within a minute or so.",
+                    "{} {} on {port} accepted its setup details and its maker's trusted firmware keys, as {name}. It \
+                     should join Wi-Fi and check in within a minute or so.",
                     shown.device.device_type, shown.device.firmware_version
                 );
                 detail.push_str(&unsaved);
@@ -1142,11 +1158,11 @@ impl Model {
                 };
                 let (title, again) = match error.and_then(|e| self.doubt_details(&port, &e)) {
                     Some(words) => (
-                        "The firmware is installed, but the display may not have received its setup details",
+                        "The Display firmware is installed, but the display may not have received its setup details",
                         format!("{words} If it doesn't, send them to {port} again below"),
                     ),
                     None => (
-                        "The firmware is installed, but the setup details weren't sent",
+                        "The Display firmware is installed, but the setup details weren't sent",
                         format!("Send them to {port} again below"),
                     ),
                 };
@@ -1170,7 +1186,7 @@ impl Model {
                 let why = crate::guidance::from_client(&e, crate::guidance::Doing::Other, &self.address());
                 let says = Guidance {
                     tone: Tone::Problem,
-                    title: "The firmware is installed, but the hub couldn't make setup details".into(),
+                    title: "The Display firmware is installed, but the hub couldn't make setup details".into(),
                     detail: format!(
                         "{}. {} The name is kept, but the app doesn't keep your Wi-Fi details: type them again, then \
                          try again to send them to {port}.{unsaved}",
@@ -1316,8 +1332,8 @@ impl Model {
 /// A name the app keeps for its own official keys.
 fn reserved_name() -> String {
     format!(
-        "That name is kept for official firmware. \"{}\" is what the app calls keys built into it, so a key you \
-         name can't use it or anything like it. Name the key after its maker instead.",
+        "That name is kept for official Display firmware. \"{}\" is what the app calls keys built into it, so a key \
+         you name can't use it or anything like it. Name the key after its maker instead.",
         firmware::OFFICIAL_NAME
     )
 }
@@ -1326,7 +1342,7 @@ fn not_understood() -> Guidance {
     Guidance {
         tone: Tone::Problem,
         title: "The hub's answer wasn't understood".into(),
-        detail: "Update the hub and this app to the same release.".into(),
+        detail: "Update the Hub software and this app to the same release.".into(),
         next: Next::None,
     }
 }
@@ -1537,7 +1553,7 @@ pub(super) mod tests {
         assert_eq!(up.version, "1.3.0-beta.1");
         m.ask_update("d", &up.package_id, now);
         let (title, detail, action) = m.confirm.as_ref().unwrap().question();
-        assert_eq!(title, "Update D to firmware 1.3.0-beta.1?");
+        assert_eq!(title, "Update D to Display firmware 1.3.0-beta.1?");
         assert_eq!(
             detail,
             "The update starts at D's next check-in, within 5 minutes."
@@ -1552,7 +1568,7 @@ pub(super) mod tests {
         );
         let signed = signed.as_deref().unwrap();
         assert!(
-            signed.contains("signed by the key the hub calls \"Kea Displays\" (kkkk-"),
+            signed.contains("signed by the key the hub calls \"Kea Displays\" (key fingerprint kkkk-"),
             "{signed}"
         );
         assert!(!signed.contains("Release 1.3.0-beta.1."), "{signed}");
@@ -1598,7 +1614,12 @@ pub(super) mod tests {
             }
         };
         let (warning, detail) = signed(&mut m);
-        assert!(warning.unwrap().contains("isn't official firmware"));
+        let warning = warning.unwrap();
+        assert!(
+            warning.contains("isn't official Display firmware")
+                && warning.ends_with("Go on only if you trust where it came from."),
+            "{warning}"
+        );
         assert!(!detail.contains("official"), "{detail}");
         let shelf = m.last.as_mut().unwrap().firmware.as_mut().unwrap();
         for p in &mut shelf.packages {
@@ -1687,9 +1708,9 @@ pub(super) mod tests {
         assert_eq!(title, "The update to 1.3.0-beta.1 didn't work");
         assert_eq!(
             detail,
-            "This display went back to 1.2.0, with its pages and settings kept. That happens when new firmware \
-             doesn't start properly or can't reach the hub. To try again, add its package to the hub again. Or \
-             leave it: it is working on 1.2.0."
+            "This display went back to 1.2.0, with its pages and settings kept. That happens when new Display \
+             firmware doesn't start properly or can't reach the hub. To try again, add its Display firmware file \
+             to the hub again. Or leave it: it is working on 1.2.0."
         );
         let words = |p: Phase| crate::guidance::offer_words(&p, &o, Some("1.2.0"), Some("5 minutes"), None);
         assert_eq!(
@@ -1703,7 +1724,7 @@ pub(super) mod tests {
         assert_eq!(title, "Waiting for its next check-in");
         assert_eq!(
             words(Phase::Downloading).0,
-            "Downloading and installing firmware 1.3.0-beta.1"
+            "Downloading and installing Display firmware 1.3.0-beta.1"
         );
         assert_eq!(words(Phase::Installed).0, "Updated to 1.3.0-beta.1");
         // While the hub can't be reached, each is only the last thing it said.
@@ -1817,7 +1838,7 @@ pub(super) mod tests {
             m.fw.label_edit.as_mut().unwrap().field.set(bad);
             assert!(m.save_label().is_none(), "{bad}");
             let words = &m.form_error().unwrap().words;
-            assert!(words.starts_with("That name is kept for official firmware"));
+            assert!(words.starts_with("That name is kept for official Display firmware"));
         }
         m.fw.label_edit.as_mut().unwrap().field.set("Kea Displays");
         assert!(matches!(m.save_label(), Some(Op::SetSignerLabel { .. })));
@@ -1845,7 +1866,9 @@ pub(super) mod tests {
         assert!(m.ask_install("COM5").is_none());
         assert!(m.confirm.is_none());
         let wrong = m.form_error().unwrap();
-        assert!(wrong.words.starts_with("That name is kept for official firmware"));
+        assert!(wrong
+            .words
+            .starts_with("That name is kept for official Display firmware"));
         assert_eq!(wrong.at, Some(FieldId::InstallMaker));
     }
 
@@ -1952,7 +1975,7 @@ pub(super) mod tests {
         assert_eq!(m.firmware_packages().len(), 3, "the lists it had");
         assert_eq!(
             m.notice.as_ref().unwrap().title,
-            "Couldn't read the firmware lists"
+            "Couldn't read the Display firmware lists"
         );
         // From a fresh start there is nothing to keep, but it still isn't an older hub.
         let (mut m, now) = connected(vec![]);
@@ -1971,7 +1994,7 @@ pub(super) mod tests {
             r
         };
         let title = |m: &Model| m.notice.as_ref().map(|n| n.title.clone());
-        let lists = "Couldn't read the firmware lists".to_string();
+        let lists = "Couldn't read the Display firmware lists".to_string();
         let (mut m, now) = with_firmware();
         let readable = m.last.clone().unwrap();
         // Another notice is showing: it stays, and the failure is told once it has been dismissed.
@@ -2017,7 +2040,10 @@ pub(super) mod tests {
         assert!(!m.lists_told);
         // The next refresh that still can't read them does.
         m.finish(Ok(Outcome::Refreshed(Some(failing(&m)))), now);
-        assert_eq!(title(&m).as_deref(), Some("Couldn't read the firmware lists"));
+        assert_eq!(
+            title(&m).as_deref(),
+            Some("Couldn't read the Display firmware lists")
+        );
         assert!(m.lists_told);
     }
 
@@ -2056,11 +2082,14 @@ pub(super) mod tests {
         let hub = m.hub.clone().unwrap();
         let refresh = Some(failing(&m));
         m.finish(Ok(Outcome::Paired { hub, refresh }), now);
-        assert_eq!(title(&m).as_deref(), Some("Paired"));
+        assert_eq!(title(&m).as_deref(), Some("Connected"));
         assert!(!m.lists_told);
         m.notice = None;
         m.finish(Ok(Outcome::Refreshed(Some(failing(&m)))), now);
-        assert_eq!(title(&m).as_deref(), Some("Couldn't read the firmware lists"));
+        assert_eq!(
+            title(&m).as_deref(),
+            Some("Couldn't read the Display firmware lists")
+        );
     }
 
     #[test]
@@ -2100,7 +2129,7 @@ pub(super) mod tests {
             now,
         );
         let n = m.notice.as_ref().unwrap();
-        assert_eq!(n.title, "The hub has no room for this package");
+        assert_eq!(n.title, "The hub has no room for this Display firmware file");
         assert!(n.detail.contains("64 MiB"));
 
         assert!(m.upload_firmware("x.dhfw".into()).is_some());
@@ -2255,7 +2284,7 @@ pub(super) mod tests {
         assert_eq!(m.enrol.stage, EnrolStage::Choose);
         assert_eq!(
             m.notice.as_ref().unwrap().title,
-            "This package can't be installed over USB"
+            "This Display firmware file can't be installed over USB"
         );
     }
 
@@ -2312,7 +2341,10 @@ pub(super) mod tests {
         m.enrol.maker.set("Kea Displays");
         assert!(m.ask_install("COM5").is_none(), "only a question so far");
         let (title, detail, action) = m.confirm.as_ref().unwrap().question();
-        assert_eq!(title, "Erase the display on COM5 and install this firmware?");
+        assert_eq!(
+            title,
+            "Erase the display on COM5 and install this Display firmware?"
+        );
         assert!(detail.contains("a maker this app doesn't know"));
         assert!(detail.contains(&signer.fingerprint));
         assert!(detail.contains("erased"));
@@ -2373,7 +2405,7 @@ pub(super) mod tests {
             now,
         );
         let n = m.notice.as_ref().unwrap();
-        assert_eq!(n.title, "The board didn't start its loader");
+        assert_eq!(n.title, "The board didn't get ready to be installed on");
         assert!(
             n.detail
                 .contains("hold the BOOT button while you plug it back in"),
@@ -2405,7 +2437,7 @@ pub(super) mod tests {
                     expected: "esp32s3".into(),
                     found: "esp32c3".into(),
                 },
-                "This firmware is for a different chip",
+                "This Display firmware is for a different chip",
             ),
             (
                 InstallError::FlashTooSmall {
@@ -2603,15 +2635,16 @@ pub(super) mod tests {
         let n = m.notice.as_ref().unwrap();
         assert_eq!(
             n.title,
-            "The firmware is installed, but the setup details weren't sent"
+            "The Display firmware is installed, but the setup details weren't sent"
         );
         assert!(
-            n.detail.contains("This display trusts another maker's firmware"),
+            n.detail
+                .contains("This display trusts another maker's Display firmware"),
             "{}",
             n.detail
         );
         assert!(
-            n.detail.contains("Only installing firmware over USB"),
+            n.detail.contains("Only installing Display firmware over USB"),
             "{}",
             n.detail
         );
@@ -2760,7 +2793,7 @@ pub(super) mod tests {
                 .as_ref()
                 .unwrap()
                 .title
-                .contains("without the firmware's keys"),
+                .contains("without its maker's trusted firmware keys"),
             "{:?}",
             m.notice
         );
@@ -3088,7 +3121,8 @@ pub(super) mod tests {
         };
         assert_eq!(
             done,
-            "Cancelled the update for D. If D had already started it, it may still finish."
+            "Cancelled the update for D. If D had already started it, it may still finish: leave it plugged in \
+             until it shows its pages again."
         );
     }
 
@@ -3170,8 +3204,8 @@ pub(super) mod tests {
         // Called off before the display said anything, and after it said that it was starting: only that
         // report gives its version.
         let mut o = ended(v, "cancelled", Some("by_admin"));
-        assert_eq!(at(&mut m, o.clone(), before), (UnderWay::Maybe, true));
-        assert_eq!(at(&mut m, o.clone(), None), (UnderWay::Maybe, true));
+        assert_eq!(at(&mut m, o.clone(), before), (UnderWay::Maybe, false));
+        assert_eq!(at(&mut m, o.clone(), None), (UnderWay::Maybe, false));
         assert_eq!(at(&mut m, o.clone(), after), (UnderWay::No, true));
         o.reported_version = Some("1.2.0".into());
         assert_eq!(at(&mut m, o.clone(), before), (UnderWay::Started, false));
@@ -3197,6 +3231,54 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn an_update_called_off_while_it_waited_is_offered_again_after_the_next_check_in() {
+        let (mut m, now) = with_firmware();
+        let package = "c".repeat(64);
+        let offers = |m: &mut Model, seen: &str| {
+            m.last.as_mut().unwrap().displays[0].last_seen_at = Some(ts(seen));
+            m.ask_update("d", &package, now);
+            let fw = m.display_firmware("d", now).unwrap();
+            let line = guidance::leave_plugged_in("D", &fw, true);
+            (m.updates_waiting(now), m.confirm.take().is_some(), line)
+        };
+        give_offer(&mut m, ended("1.3.0-beta.1", "cancelled", Some("by_admin")));
+        let (waiting, asks, line) = offers(&mut m, "2026-11-10T19:57:00Z");
+        assert_eq!((waiting, asks), (0, false), "it may have started");
+        assert!(!m.up_to_date("d", now));
+        let line = line.unwrap();
+        assert!(
+            line.ends_with("You can update it again after its next check-in."),
+            "{line}"
+        );
+        // It checked in and still runs what it did, so no download had begun.
+        assert_eq!(offers(&mut m, "2026-11-10T19:59:00Z"), (1, true, None));
+    }
+
+    #[test]
+    fn a_saved_change_gives_a_time_only_while_every_display_checks_in_on_time() {
+        let (mut m, _) = with_firmware();
+        let timed = "Displays show it at their next check-in, within 5 minutes.";
+        let untimed = "Displays show it at their next check-in.";
+        let seen = |m: &mut Model, at: Option<&str>| {
+            m.last.as_mut().unwrap().displays[0].last_seen_at = at.map(ts);
+        };
+        for d in &mut m.last.as_mut().unwrap().displays {
+            d.last_seen_at = Some(ts("2026-11-10T19:59:00Z"));
+        }
+        assert_eq!(m.next_poll_text(), timed);
+        for at in [Some("2026-11-10T19:53:00Z"), Some("2026-11-10T17:00:00Z"), None] {
+            seen(&mut m, at);
+            assert_eq!(m.next_poll_text(), untimed, "{at:?}");
+        }
+        seen(&mut m, Some("2026-11-10T19:59:00Z"));
+        m.online = Some(false);
+        assert_eq!(m.next_poll_text(), untimed, "the hub can't be reached");
+        m.online = Some(true);
+        m.last.as_mut().unwrap().displays.clear();
+        assert_eq!(m.next_poll_text(), untimed, "no display is known to check in");
+    }
+
+    #[test]
     fn a_state_from_a_later_hub_is_an_update_going_on_not_a_failure() {
         let (mut m, now) = with_firmware();
         give_offer(&mut m, offered("1.3.0-beta.1", "verifying"));
@@ -3205,7 +3287,7 @@ pub(super) mod tests {
         assert_eq!((m.updates_waiting(now), m.updates_under_way(now)), (0, 1));
         let (offer, phase) = fw.offer.as_ref().unwrap();
         let (title, _) = guidance::offer_words(phase, offer, None, None, None);
-        assert_eq!(title, "Updating to firmware 1.3.0-beta.1");
+        assert_eq!(title, "Updating to Display firmware 1.3.0-beta.1");
         assert!(guidance::leave_plugged_in("D", &fw, true)
             .unwrap()
             .contains("plugged in"));
@@ -3236,16 +3318,16 @@ pub(super) mod tests {
             "{silent}"
         );
         let mut off = ended("1.3.0-beta.1", "cancelled", Some("by_admin"));
-        let until = "leave it plugged in until it shows its pages again or its card here changes.";
+        let until = "leave it plugged in until it shows its pages again.";
         let maybe = words(off.clone(), "2026-11-10T19:57:00Z", true);
         assert!(
-            maybe.contains("may have started") && maybe.ends_with(until),
+            maybe.contains("may have started") && maybe.contains(until),
             "{maybe}"
         );
         off.reported_version = Some("1.2.0".into());
         let started = words(off.clone(), "2026-11-10T19:57:00Z", true);
         assert!(
-            started.contains("had started") && started.ends_with(until),
+            started.contains("had started") && started.contains(until),
             "{started}"
         );
         assert_eq!(words(off, "2026-11-10T19:59:00Z", true), "", "it is over");
@@ -3403,7 +3485,7 @@ pub(super) mod tests {
         assert!(matches!(op, Some(Op::UploadFirmware { .. })));
         m.finish(Err(Failure::Package("the package ended early".into())), now);
         let n = m.notice.as_ref().unwrap();
-        assert_eq!(n.title, "This firmware file failed its checks");
+        assert_eq!(n.title, "This Display firmware file failed its checks");
         assert!(n
             .detail
             .starts_with("The package ended early. Nothing was sent or written."));
@@ -4215,7 +4297,7 @@ pub(super) mod tests {
         running(&mut m);
         assert!(!m.may_close());
         let (_, detail, _) = m.confirm.as_ref().unwrap().question();
-        assert!(detail.contains("COM5") && detail.contains("without working firmware"));
+        assert!(detail.contains("COM5") && detail.contains("without working Display firmware"));
         m.confirm_no();
         assert!(!m.closing && !m.may_close());
         assert!(m.confirm_yes().is_none() && m.closing);
@@ -4330,7 +4412,7 @@ pub(super) mod tests {
         assert_eq!(words.matches(&print).count(), 1, "{words}");
         assert_eq!(words.matches("doesn't know").count(), 1, "{words}");
         assert!(
-            words.contains("signed by the key that signed this package"),
+            words.contains("signed by the key that signed this Display firmware file"),
             "{words}"
         );
     }
@@ -4513,8 +4595,8 @@ pub(super) mod tests {
         assert!(m.needs_pairing && m.take_picked().is_none());
         let said = format!("{:?}", m.notice);
         for part in [
-            "isn't paired any more",
-            "Desk's firmware is installed",
+            "isn't connected to the hub any more",
+            "Desk's Display firmware is installed",
             "wasn't saved",
         ] {
             assert!(said.contains(part), "{part}: {said}");
@@ -4523,7 +4605,7 @@ pub(super) mod tests {
         m.pick(Picked::Upload("x.dhfw".into()));
         let said = format!("{:?}", m.notice);
         assert!(
-            said.contains("isn't paired any more") && said.contains("wasn't added"),
+            said.contains("isn't connected to the hub any more") && said.contains("wasn't added"),
             "{said}"
         );
         // Nor one that a check that failed is said beside.

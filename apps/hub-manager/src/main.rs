@@ -82,7 +82,7 @@ fn pc_name() -> String {
         .ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
         .unwrap_or_default();
-    hub_core::model::clean_title(raw.trim()).unwrap_or_else(|| "This PC".into())
+    hub_core::model::clean_title(raw.trim()).unwrap_or_else(|| "This computer".into())
 }
 
 fn main() {

@@ -89,7 +89,7 @@ fn usage_limits_offers_the_helper_only_where_something_reports() {
             json!({"service": "opencode-go-plus", "source": "helper"}),
         ))
         .unwrap_err();
-    assert_eq!(e, "Helper isn't available when Service is OpenCode Go Plus.");
+    assert_eq!(e, "A helper isn't available when Service is OpenCode Go Plus.");
     // Not answering takes the defaults, as the manager's form starts.
     let pages = t.make_pages(&Settings::new()).unwrap();
     assert_eq!(

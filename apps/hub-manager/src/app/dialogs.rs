@@ -6,8 +6,9 @@ use std::time::Instant;
 use gpui::accesskit::Role;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 
+use super::firmware_view::key_name;
 use super::{nz_date, Manager, Over};
-use crate::firmware::{known_board, Signer, SignerKind, Trust, LONG_UPDATE_MINUTES, OFFICIAL_NAME};
+use crate::firmware::{known_board, Signer, SignerKind, Trust, UnderWay, LONG_UPDATE_MINUTES};
 use crate::guidance::{self, Tone as Said};
 use crate::kit::tokens::*;
 use crate::kit::{fact, fact_mono, fact_under, heading, list_row, text, Button, Dialog, Notice, Width};
@@ -129,15 +130,20 @@ impl Manager {
                 )
             }
         } else if !fw.can_be_offered() {
-            "It had started its last update, which may still finish. Wait until it shows its pages again or its card \
-             here changes."
+            if fw.under_way == UnderWay::Started {
+                "It had started its last update, which may still finish. Leave it plugged in, and wait until it shows \
+                 its pages again."
+            } else {
+                "It may have started its last update, which may still finish. Leave it plugged in. You can update it \
+                 again after its next check-in."
+            }
         } else if fw.hub_unaware {
-            "Update the hub software to update displays over Wi-Fi."
+            "Update the Hub software to update displays over Wi-Fi."
         } else if choices.is_empty() {
-            "The hub has no other firmware this display would accept. You can add a firmware file under \
-             Settings, Advanced."
+            "The hub has no other Display firmware this display would accept. You can add a Display firmware file \
+             under Settings, Advanced."
         } else {
-            "These are on the hub, made for this display's hardware and signed with a key it trusts."
+            "These are on the hub, made for this display's hardware and signed by a maker it trusts."
         };
         let words = words.to_string();
         // Cancel is for a dialog with something to choose.
@@ -258,10 +264,12 @@ impl Manager {
                         )),
                         (None, None) => firmware,
                     };
+                    let keys_shown = fw.signed_by.is_some() || matches!(fw.trust, Trust::Keys(_));
                     firmware = match &fw.trust {
-                        Trust::NotReported => {
-                            firmware.child(fact("Trusts", "It hasn't said which keys it trusts."))
-                        }
+                        Trust::NotReported => firmware.child(fact(
+                            "Trusts",
+                            "It hasn't said which keys it trusts (a key shows who made an update).",
+                        )),
                         Trust::NoKeys => {
                             firmware.child(fact("Trusts", "No keys, so it refuses every update over Wi-Fi."))
                         }
@@ -275,12 +283,18 @@ impl Manager {
                         .child(facts)
                         .child(heading("Display firmware", None).mb_0())
                         .child(firmware)
+                        .when(keys_shown, |d| {
+                            d.child(text::small(
+                                "A key shows who made Display firmware. The code under it is its fingerprint, a short \
+                                 code that identifies the key.",
+                            ))
+                        })
                 })
                 .buttons(|this, window, cx| vec![this.over_button("Close", window, cx)]),
         )
     }
 
-    /// "How to update the hub": the installer upgrades a hub it finds (`docs/install.md`, Upgrading).
+    /// "How to update the Hub software": the installer upgrades a hub it finds (`docs/install.md`, Upgrading).
     fn update_hub_dialog(&mut self) -> Dialog<Self> {
         let version = env!("CARGO_PKG_VERSION");
         let update = self.model.hub_update(version);
@@ -290,7 +304,7 @@ impl Manager {
             .as_ref()
             .map(|r| r.status.version.clone())
             .unwrap_or_default();
-        let dialog = Dialog::new("update-hub", "How to update the hub")
+        let dialog = Dialog::new("update-hub", "How to update the Hub software")
             .width(Width::Wide)
             .on_close(|this: &mut Self, _, _| this.close_over());
         let dialog = match update {
@@ -302,12 +316,12 @@ impl Manager {
                     .child(
                         Notice::warning(
                             "Update this app first.",
-                            format!("The hub runs {hub}, which is newer than this app ({version})."),
+                            format!("The hub runs Hub software {hub}, which is newer than this app ({version})."),
                         )
                         .draw("update-app-first"),
                     )
                     .child(text::muted(
-                        "This app's update command would put older hub software on the Pi. That can't read the newer \
+                        "This app's update command would put older Hub software on the Pi. That can't read the newer \
                          hub's data, so the hub would stop. Get the newest app, then come back here for its command.",
                     ))
             }),
@@ -317,7 +331,7 @@ impl Manager {
                         "The hub gives its version as \"{hub}\", which this app can't compare with its own ({version})."
                     )))
                     .child(text::muted_code(
-                        "If the hub is newer, this app's update command would put older hub software on the Pi, which \
+                        "If the hub is newer, this app's update command would put older Hub software on the Pi, which \
                          can't read the newer hub's data. So the app only gives that command for a hub it knows isn't \
                          newer. The steps for upgrading by hand are in `docs/deploy-raspberry-pi.md`.",
                     ))
@@ -336,8 +350,9 @@ impl Manager {
     fn update_hub_steps(&mut self, version: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let how = if self.model.install_downloads() {
             format!(
-                "Run this on the Pi, in a terminal there or over SSH. It downloads the hub software {version}, the \
-                 same version as this app, checks the download and installs it."
+                "Run this on the Pi, in a terminal there or over SSH (typing commands on the Pi from this computer). \
+                 It downloads Hub software {version}, the same version as this app, checks the download and installs \
+                 it."
             )
         } else {
             "Copy the new `display-hub-pi` folder onto the Pi, as in `docs/deploy-raspberry-pi.md`. Then run this on \
@@ -355,8 +370,8 @@ impl Manager {
                  carry on by themselves at their next check-in.",
             ))
             .child(text::small(
-                "Keep the app and the hub on the same version. To move to a newer one, update this app first, then come \
-                 back here for that version's command.",
+                "Keep the app and the Hub software on the same version. To move to a newer one, update this app first, \
+                 then come back here for that version's command.",
             ))
     }
 
@@ -409,7 +424,7 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         Confirm::Install { wrong_hardware, .. } => wrong_hardware.clone(),
         _ => None,
     };
-    // An update's question, in order: when it starts, who signed firmware that isn't official, the
+    // An update's question, in order: when it starts, who signed Display firmware that isn't official, the
     // warning, and what happens if it goes wrong.
     let (fallback, signed) = match &confirm {
         Confirm::Update { fallback, signed, .. } => (Some(fallback.clone()), signed.clone()),
@@ -521,13 +536,7 @@ fn key(name: &'static str, s: &Signer) -> Div {
     div()
         .flex()
         .flex_col()
-        .child(fact(
-            name,
-            match &s.kind {
-                SignerKind::Official => OFFICIAL_NAME.to_string(),
-                _ => s.name(),
-            },
-        ))
+        .child(fact(name, key_name(s)))
         .child(fact_under(text::fingerprint(s.fingerprint.clone())))
 }
 
@@ -550,12 +559,12 @@ fn package_says(says: &PackageSays) -> impl IntoElement {
     let mut out = div()
         .id("package-says")
         .role(Role::Group)
-        .aria_label("What the package says about itself")
+        .aria_label("What the Display firmware file says about itself")
         .flex()
         .flex_col()
         .gap(px(6.0));
     if !says.facts.is_empty() {
-        out = out.child(heading("What the package says about itself", None).mb_0());
+        out = out.child(heading("What the Display firmware file says about itself", None).mb_0());
     }
     for (what, value) in &says.facts {
         out = out.child(

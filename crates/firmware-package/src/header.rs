@@ -15,7 +15,7 @@ pub struct Header {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HeaderError {
-    #[error("it doesn't start with DHFW, so it isn't a firmware package")]
+    #[error("it doesn't start with DHFW, so it isn't a Display firmware file")]
     BadMagic,
     #[error("its format version is {0}; only version {FORMAT_VERSION} is known")]
     BadFormatVersion(u8),

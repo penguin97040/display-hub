@@ -476,8 +476,8 @@ impl Manager {
         if let Some(t) = unknown_template {
             out.push(
                 text::small(format!(
-                    "This app doesn't have the template this page was made from ({t}), so the template's own \
-                     settings aren't shown. Everything here can still be changed."
+                    "This app doesn't have the template (starting design) this page was made from ({t}), so the \
+                     template's own settings aren't shown. Everything else can still be changed."
                 ))
                 .into_any_element(),
             );
@@ -703,7 +703,7 @@ impl Manager {
                 // An older hub, which can't have it changed from here either.
                 return labelled(
                     "Shown on",
-                    text::small("This hub doesn't say. Update the hub software."),
+                    text::small("This hub doesn't say. Update the Hub software."),
                     "",
                 );
             }
@@ -1014,8 +1014,8 @@ impl Manager {
         let custom = form.shape.is_none().then(|| {
             self.box_for(FieldId::HelperPageKind, "Your kind")
                 .hint(
-                    "A name, a slash and a version, such as nearby-flights/1. Only a display whose firmware knows \
-                     this kind can draw it.",
+                    "A name, a slash and a version, such as nearby-flights/1. Only a display whose Display \
+                     firmware knows this kind can draw it.",
                 )
                 .draw(self, window, cx)
         });
@@ -1026,8 +1026,8 @@ impl Manager {
             .draw(self, window, cx);
         steps_body()
             .child(text::muted(
-                "A page your own helper fills. Choose the kind of page it sends, and the feed it sends to. Every \
-                 display draws a meter, a big number, short text and a list.",
+                "A page your own helper fills. Choose the kind of page it sends, and its feed. A feed is the name a \
+                 helper sends data to. Every display draws a meter, a big number, short text and a list.",
             ))
             .child(title)
             .child(labelled("Kind of page", kind, ""))
@@ -1056,8 +1056,8 @@ impl Manager {
                     .child(text::body(setup.help))
                     .child(copy)
                     .child(text::small(
-                        "Open a terminal on the Pi (for example over SSH), paste the command and press Enter. The \
-                         page stays empty until the helper has run.",
+                        "Open a terminal on the Pi, there or over SSH (typing commands on the Pi from this computer). \
+                         Paste the command and press Enter. The page stays empty until the helper has run.",
                     ))
             })
             .buttons(|this, window, cx| vec![this.done_button(window, cx)])
@@ -1068,7 +1068,10 @@ impl Manager {
         let kind = kind_label(&steps.kind).to_lowercase();
         let example = match steps.example {
             Some(e) => format!("Data for a {kind} page looks like this: {e}"),
-            None => "The data is in the shape your kind needs, which your display's firmware draws.".into(),
+            None => {
+                "The data is in the shape your kind needs, which the Display firmware on your display draws."
+                    .into()
+            }
         };
         let shape = if steps.example.is_some() {
             kind
@@ -1096,28 +1099,28 @@ impl Manager {
                 steps_body()
                     .children(this.said_here())
                     .child(text::muted_code(&format!(
-                        "The page shows what a helper sends to the feed `{}`, as {shape} pages. Set the helper up in \
-                         one of these two places.",
+                        "A feed is the name a helper sends data to. This page shows what a helper sends to the feed \
+                         `{}`, as {shape} pages. Set the helper up in one of these two places.",
                         steps.feed
                     )))
                     .child(heading("On the hub's Raspberry Pi", None).mb_0().mt(px(4.0)))
                     .child(text::muted(pi_help))
                     .child(pi)
                     .child(text::small(
-                        "That pairs the helper, runs it once and then every 5 minutes, in a sandbox of its own. It \
-                         needs no invite.",
+                        "That connects the helper, runs it once and then every 5 minutes, kept apart from the rest of \
+                         the Pi. It needs no helper code.",
                     ))
                     .child(heading("On another computer", None).mb_0().mt(px(4.0)))
                     .child(text::muted_code(&format!(
-                        "1. Connect a helper for `{}`, under Hub, to get its helper string.",
+                        "1. Connect a helper for `{}`, under Hub, to get its helper code.",
                         steps.feed
                     )))
                     .child(div().flex().child(invite))
-                    .child(text::muted("2. On that computer, run this and paste the string:"))
+                    .child(text::muted("2. On that computer, run this and paste the code:"))
                     .child(this.command("feed-login", super::hub::OWN_LOGIN, window, cx))
                     .child(text::muted(
-                        "3. Your helper sends each page with this command, giving the page's data as JSON on \
-                         standard input:",
+                        "3. Your helper sends each page with this command, passing the page's data into it as JSON (a \
+                         text format for data):",
                     ))
                     .child(send)
                     .child(text::small(example))
@@ -1217,13 +1220,15 @@ fn nothing_to_type(source: Source, kind: &str, feed: Option<&str>) -> String {
     };
     match source {
         Source::Helper => {
-            let from = feed.map_or(String::new(), |f| format!(" from the feed `{f}`"));
+            let its_feed = feed.map_or(String::new(), |f| {
+                format!(" Its feed, the name it sends data to, is `{f}`.")
+            });
             let drawn = if own {
                 ", and the display's own design draws it"
             } else {
                 ""
             };
-            format!("A helper fills in {what}{from}{drawn}, so there's nothing to type here.")
+            format!("A helper fills in {what}{drawn}, so there's nothing to type here.{its_feed}")
         }
         Source::Demo => "This page shows sample data, so there's nothing to type here.".into(),
         Source::Manual => {
@@ -1327,7 +1332,8 @@ mod tests {
     fn a_page_with_nothing_to_type_says_why() {
         assert_eq!(
             nothing_to_type(Source::Helper, "meter", Some("claude-max")),
-            "A helper fills in this page's bars from the feed `claude-max`, so there's nothing to type here."
+            "A helper fills in this page's bars, so there's nothing to type here. Its feed, the name it sends data \
+             to, is `claude-max`."
         );
         assert!(nothing_to_type(Source::Helper, "weather/1", Some("weather")).contains("own design"));
         assert!(nothing_to_type(Source::Demo, "meter", None).contains("sample data"));
