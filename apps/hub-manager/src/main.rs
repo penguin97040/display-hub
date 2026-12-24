@@ -14,6 +14,9 @@ mod kit;
 mod model;
 mod settings;
 mod shown;
+// Step 5 contract: removed by the lane that fills this in.
+#[allow(dead_code)]
+mod templates_store;
 mod worker;
 
 use std::path::PathBuf;

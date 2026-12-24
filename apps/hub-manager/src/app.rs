@@ -24,6 +24,7 @@ mod dialogs;
 mod displays;
 mod firmware_view;
 mod hub;
+mod import_view;
 mod pages;
 mod settings_view;
 mod setup;

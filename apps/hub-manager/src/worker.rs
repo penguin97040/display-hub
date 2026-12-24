@@ -594,6 +594,11 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 .map_err(Failure::File)?;
             Ok(Outcome::Saved(out))
         }
+        // Step 5 contract: replaced by the lane that fills these in.
+        Op::ReadTemplate { .. } => Err(Failure::ReadFile("importing isn't ready yet".into())),
+        Op::SaveTemplate { .. } | Op::RemoveTemplate { .. } | Op::SaveExport { .. } => {
+            Err(Failure::File("templates can't be saved yet".into()))
+        }
         Op::Forget => {
             let hub = settings::load(&ctx.settings_dir).ok().flatten();
             if let Some(h) = hub {
@@ -2027,7 +2032,7 @@ mod own_helper_tests {
             let op = m.submit_helper_page();
             run(&mut m, &ctx, op).await;
             assert_eq!(
-                m.add.feed.as_ref().map(|s| s.feed.as_str()),
+                m.add.feed.first().map(|s| s.feed.as_str()),
                 Some(feed),
                 "{:?}",
                 m.notice
@@ -2038,7 +2043,7 @@ mod own_helper_tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].origin, "Filled by a helper (feed bus-times)");
         assert_eq!(rows[0].freshness, "Waiting for its helper");
-        assert_eq!(rows[1].kind, "Custom layout");
+        assert_eq!(rows[1].kind, "Own design");
 
         // A helper invited for both feeds, from the manager's Settings.
         m.invite_for_feed("bus-times");

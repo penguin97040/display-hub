@@ -841,7 +841,7 @@ impl Manager {
         if let Some(setup) = add.setup.clone() {
             return self.setup_step(setup);
         }
-        if let Some(steps) = add.feed.clone() {
+        if let Some(steps) = add.feed.first().cloned() {
             return self.feed_step(steps);
         }
         if let Some(form) = &add.form {
@@ -1066,7 +1066,7 @@ impl Manager {
     /// How to feed a page just made for the maker's own helper: on the Pi, or on another computer.
     fn feed_step(&mut self, steps: FeedSteps) -> Dialog<Self> {
         let kind = kind_label(&steps.kind).to_lowercase();
-        let example = match steps.example {
+        let example = match &steps.example {
             Some(e) => format!("Data for a {kind} page looks like this: {e}"),
             None => {
                 "The data is in the shape your kind needs, which the Display firmware on your display draws."

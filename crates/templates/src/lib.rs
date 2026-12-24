@@ -7,15 +7,22 @@
 //! and `{key}` placeholders.
 
 mod check;
+mod export;
 mod fill;
+mod import;
 mod placeholder;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use export::{export, ExportPage};
 pub use fill::number_text;
 pub use hub_core::Settings;
+pub use import::{import, quoted, Imported, Refusal};
+
+/// The version of the template format this reads and writes.
+pub const FORMAT: u32 = 1;
 
 /// The largest template file read.
 pub const MAX_TEMPLATE_BYTES: usize = 16 * 1024;
@@ -41,6 +48,9 @@ pub const MAX_COMMAND_LEN: usize = 500;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
+    /// The version of the format it is written in: [`FORMAT`]. An imported file must say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
     /// `name/version`, written like a custom kind, such as `usage-limits/1`. A changed template
     /// gets a new version, so pages made from the old one can still be told apart.
     pub id: String,
@@ -152,6 +162,9 @@ pub struct PageRecipe {
     /// Made only when the answers match this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Condition>,
+    /// Made-up data of the page's kind, for a picture of it before it has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<serde_json::Value>,
 }
 
 impl Template {
