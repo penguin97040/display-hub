@@ -14,7 +14,7 @@ use hub_protocol::provisioning::{Bundle, Wifi};
 use hub_protocol::Timestamp;
 use zeroize::Zeroizing;
 
-use super::{minutes, wifi_of, Busy, Confirm, EnrolStage, Model, Op, PackageSays, Refresh, NAME_A_DISPLAY};
+use super::{minutes, Busy, Confirm, EnrolStage, Model, Op, PackageSays, Refresh, Replaced, Route};
 use crate::field::{Field, FieldId};
 use crate::firmware::{
     self, bundle_firmware, display_firmware, friendly_title, Bundled, DisplayFirmware, Loaded, Plan,
@@ -101,69 +101,7 @@ pub enum MakerName {
     Unreachable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InstallStage {
-    /// Choose a package.
-    Choose,
-    /// A package is checked: fill in the details and choose the port.
-    Ready,
-    Running {
-        port: String,
-    },
-    Done {
-        name: String,
-        port: String,
-    },
-}
-
-/// Install firmware over USB.
-pub struct InstallFlow {
-    pub open: bool,
-    /// Tells this dialog from any opened before or after it, for `Picked::Package`.
-    pub opened: u32,
-    /// The display whose "…" menu it was opened from, by id.
-    pub display: Option<String>,
-    pub stage: InstallStage,
-    pub loaded: Option<Loaded>,
-    pub name: Field,
-    pub ssid: Field,
-    pub password: Field,
-    /// The owner's name for an unknown signer, optional.
-    pub maker: Field,
-    pub other_port: Field,
-    pub progress: ProgressCell,
-    /// Whether the ports have been looked for since a package was chosen.
-    pub scanned: bool,
-    /// The displays there were when the install started, to notice the new one.
-    pub known: Vec<String>,
-    /// When it started, by the hub's clock.
-    began: Option<Timestamp>,
-}
-
-impl Default for InstallFlow {
-    fn default() -> Self {
-        let mut name = Field::new(48);
-        name.set("Desk");
-        Self {
-            open: false,
-            opened: 0,
-            display: None,
-            stage: InstallStage::Choose,
-            loaded: None,
-            name,
-            ssid: Field::new(32),
-            password: Field::secret(63),
-            maker: Field::new(48),
-            other_port: Field::new(256),
-            progress: ProgressCell::default(),
-            scanned: false,
-            known: Vec::new(),
-            began: None,
-        }
-    }
-}
-
-/// Keys from an install whose setup details weren't sent, waiting for them in Add a display. They go
+/// Keys from an install whose setup details weren't sent, waiting for them in the wizard. They go
 /// only to the port the firmware was installed through, and only while the owner leaves them in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingKeys {
@@ -223,7 +161,6 @@ pub struct LabelEdit {
 pub struct FirmwareUi {
     /// The official firmware package that came with the app, if one did and it checked out.
     pub bundled: Option<Bundled>,
-    pub install: InstallFlow,
     pub label_edit: Option<LabelEdit>,
     /// The "Add a publisher" dialog is showing.
     pub publisher_open: bool,
@@ -237,7 +174,6 @@ impl Default for FirmwareUi {
     fn default() -> Self {
         Self {
             bundled: None,
-            install: InstallFlow::default(),
             label_edit: None,
             publisher_open: false,
             publisher_label: Field::new(48),
@@ -423,18 +359,6 @@ impl Model {
             .filter_map(|d| self.display_firmware(&d.id, now))
             .filter(DisplayFirmware::updating)
             .count()
-    }
-
-    /// Whether a package is for a display's kind of hardware, by its last report. `None` when the
-    /// display hasn't said what it is.
-    pub fn made_for(&self, display: &str, device_type: &str, revisions: &[String]) -> Option<bool> {
-        let info = self
-            .displays()
-            .iter()
-            .find(|d| d.id == display)?
-            .device
-            .as_ref()?;
-        Some(info.device_type == device_type && revisions.contains(&info.hardware_revision))
     }
 
     /// Whether a display is known to run the newest firmware there is for it. With nothing to
@@ -790,70 +714,36 @@ impl Model {
         }
     }
 
-    // ---- Install firmware --------------------------------------------------------------------------
-
-    pub fn open_install(&mut self) {
-        if matches!(self.fw.install.stage, InstallStage::Running { .. }) {
-            return;
-        }
-        self.fw.install = InstallFlow {
-            open: true,
-            opened: self.next_number(),
-            ..InstallFlow::default()
-        };
-        // As for `open_enrol`.
-        self.clear_said();
-        self.section = super::Section::Displays;
-    }
-
-    /// Install firmware for a display that is already set up: it keeps its name, and the packages for
-    /// its hardware can be told apart.
-    pub fn open_reinstall(&mut self, display: &str) {
-        self.open_install();
-        let i = &mut self.fw.install;
-        if i.stage == InstallStage::Choose {
-            i.display = Some(display.to_string());
-            let name = self.display_name(display);
-            self.fw.install.name.set(&name);
-        }
-    }
-
-    pub fn close_install(&mut self) {
-        if !matches!(self.fw.install.stage, InstallStage::Running { .. }) {
-            self.fw.install = InstallFlow::default();
-            self.drop_form_notice();
-        }
-    }
+    // ---- installing firmware --------------------------------------------------------------------------
 
     /// Reads and checks a package for a USB install, from a file or the hub.
     pub fn load_package(&mut self, from: PackageSource) -> Option<Op> {
         self.start_asked(Busy::Loading, Op::LoadPackage { from })
     }
 
-    /// Whether the package chosen is made for the display the install was opened for. `None` if it wasn't
-    /// opened for one, or that hasn't said what it is.
-    pub fn install_fits(&self) -> Option<bool> {
-        let i = &self.fw.install;
-        let m = &i.loaded.as_ref()?.checked.manifest;
-        self.made_for(i.display.as_ref()?, &m.device_type, &m.hardware_revisions)
-    }
-
-    /// The warning for one that isn't.
+    /// The warning for a package that isn't made for the display it is to go on.
     pub fn wrong_hardware(&self) -> Option<String> {
-        let display = self.fw.install.display.as_ref()?;
-        (self.install_fits() == Some(false)).then(|| guidance::wrong_hardware(&self.display_name(display)))
-    }
-
-    /// Install firmware with the official package that came with the app. It is already read and
-    /// checked, so the next thing is to look for the display's port.
-    pub fn use_bundled(&mut self) -> Option<Op> {
-        if self.busy.is_some() || self.fw.install.stage != InstallStage::Choose {
+        let m = &self.enrol.loaded.as_ref()?.checked.manifest;
+        if self.fits_here(&m.device_type, &m.hardware_revisions) != Some(false) {
             return None;
         }
-        let loaded = self.bundled()?.loaded.clone();
-        self.notice = None;
-        self.take_loaded(loaded);
-        self.first_install_scan()
+        // By what the display on the port says it is, or else by the card this was opened from.
+        let whose = match (self.answered_port(), &self.enrol.display) {
+            (Some(port), _) => format!("the hardware of the display on {port}"),
+            (None, id) => format!("{}'s hardware", self.display_name(id.as_ref()?)),
+        };
+        Some(guidance::wrong_hardware(&whose))
+    }
+
+    /// Install firmware with the official package that came with the app. It is already read and checked.
+    pub fn use_bundled(&mut self) {
+        if self.busy.is_some() || self.enrol.stage != EnrolStage::Choose {
+            return;
+        }
+        if let Some(loaded) = self.bundled().map(|b| b.loaded.clone()) {
+            self.clear_said();
+            self.take_loaded(loaded);
+        }
     }
 
     pub(super) fn take_loaded(&mut self, loaded: Loaded) {
@@ -870,31 +760,21 @@ impl Model {
             });
             return;
         }
-        let i = &mut self.fw.install;
-        i.open = true;
-        i.loaded = Some(loaded);
-        i.maker.clear();
-        i.stage = InstallStage::Ready;
+        let e = &mut self.enrol;
+        e.open = true;
+        e.route = Route::Install;
+        e.loaded = Some(loaded);
+        // It was for the package before.
+        e.maker.clear();
+        e.stage = EnrolStage::Form;
         self.section = super::Section::Displays;
     }
 
-    /// Looks for ports once, as soon as a package is ready to install.
-    pub fn first_install_scan(&mut self) -> Option<Op> {
-        if self.fw.install.stage == InstallStage::Ready && !self.fw.install.scanned && self.busy.is_none() {
-            self.fw.install.scanned = true;
-            return self.list_ports();
-        }
-        None
-    }
-
-    /// Back to choosing a package.
+    /// Goes to choosing another package. The one chosen stays until then.
     pub fn choose_again(&mut self) {
-        if self.fw.install.stage == InstallStage::Ready {
-            self.field_error = None;
-            self.fw.install.loaded = None;
-            // It was for that package's maker.
-            self.fw.install.maker.clear();
-            self.fw.install.stage = InstallStage::Choose;
+        if self.enrol.stage == EnrolStage::Form && self.installs() {
+            self.clear_said();
+            self.enrol.stage = EnrolStage::Choose;
         }
     }
 
@@ -909,18 +789,18 @@ impl Model {
 
     /// The signer of the package chosen for installing.
     pub fn install_signer(&self) -> Option<Signer> {
-        Some(self.fw.install.loaded.as_ref()?.signer(self.signer_labels()))
+        Some(self.enrol.loaded.as_ref()?.signer(self.signer_labels()))
     }
 
     pub fn install_progress(&self) -> Progress {
-        self.fw.install.progress.get()
+        self.enrol.progress.get()
     }
 
     /// "Erase and install" on a port: checks the details, then asks, showing the fingerprint again.
     pub fn ask_install(&mut self, port: &str) -> Option<Op> {
         let port = self.listed_port(port);
-        let loaded = self.fw.install.loaded.clone()?;
-        if port.is_empty() {
+        let loaded = self.enrol.loaded.clone()?;
+        if port.is_empty() || self.port_taken(&port) {
             return None;
         }
         if let Err(e) = self.install_details() {
@@ -998,22 +878,13 @@ impl Model {
     /// The display's name, its Wi-Fi details and any maker's name, checked.
     #[allow(clippy::type_complexity)]
     fn install_details(&self) -> Result<(String, Wifi, Option<String>), FormError> {
-        let i = &self.fw.install;
         let wrong = |at, words: &str| FormError::new(Some(at), words);
-        let name =
-            clean_title(i.name.trimmed()).ok_or_else(|| wrong(FieldId::InstallName, NAME_A_DISPLAY))?;
-        let wifi = wifi_of(
-            (FieldId::InstallSsid, &i.ssid),
-            (FieldId::InstallPassword, &i.password),
-        )?
-        .ok_or_else(|| {
-            wrong(
-                FieldId::InstallSsid,
-                "Enter the Wi-Fi network's name. Installing erases the display's Wi-Fi settings, so it needs them \
-                 again.",
-            )
-        })?;
-        let typed = if self.asks_maker() { i.maker.trimmed() } else { "" };
+        let (name, wifi) = self.typed_details()?;
+        let typed = if self.asks_maker() {
+            self.enrol.maker.trimmed()
+        } else {
+            ""
+        };
         let maker = if typed.is_empty() {
             None
         } else {
@@ -1033,7 +904,7 @@ impl Model {
 
     /// The confirmation was accepted: flash, then provision.
     pub(super) fn start_install(&mut self, port: String) -> Option<Op> {
-        let loaded = self.fw.install.loaded.clone()?;
+        let loaded = self.enrol.loaded.clone()?;
         let plan = Plan::of(&loaded.checked).ok()?;
         let (name, wifi, maker) = match self.install_details() {
             Ok(d) => d,
@@ -1064,18 +935,16 @@ impl Model {
         )?;
         // Keys and setup details left from an earlier install are for that display, not this one.
         self.pending_firmware = None;
-        // The ports are the install dialog's too, and it shows them again if the install fails.
-        self.enrol = super::Enrol {
-            ports: std::mem::take(&mut self.enrol.ports),
-            ..super::Enrol::default()
-        };
-        self.fw.install.progress = progress;
-        self.fw.install.stage = InstallStage::Running { port };
+        let known = self.displays().iter().map(|d| d.id.clone()).collect();
+        let e = &mut self.enrol;
+        (e.bundle, e.left) = (None, None);
+        e.progress = progress;
+        e.stage = EnrolStage::Installing { port };
         // Together: a network's name with no password would be taken for an open network.
-        self.fw.install.ssid.clear();
-        self.fw.install.password.clear();
-        self.fw.install.known = self.displays().iter().map(|d| d.id.clone()).collect();
-        self.fw.install.began = self.hub_now(Instant::now());
+        e.ssid.clear();
+        e.password.clear();
+        e.known = known;
+        self.enrol.began = self.hub_now(Instant::now());
         Some(op)
     }
 
@@ -1090,14 +959,14 @@ impl Model {
         label: MakerName,
         now: Instant,
     ) -> bool {
-        let port = match &self.fw.install.stage {
-            InstallStage::Running { port } => port.clone(),
+        let port = match &self.enrol.stage {
+            EnrolStage::Installing { port } => port.clone(),
             _ => String::new(),
         };
-        let known = std::mem::take(&mut self.fw.install.known);
+        let known = self.enrol.known.clone();
         let labels = self.signer_labels().to_vec();
-        let name = clean_title(self.fw.install.name.trimmed()).unwrap_or_default();
-        let pending = self.fw.install.loaded.as_ref().map(|l| PendingKeys {
+        let name = clean_title(self.enrol.name.trimmed()).unwrap_or_default();
+        let pending = self.enrol.loaded.as_ref().map(|l| PendingKeys {
             name: name.clone(),
             firmware: bundle_firmware(&l.checked),
             port: port.clone(),
@@ -1108,35 +977,32 @@ impl Model {
             sent_as: Vec::new(),
         });
         let title = self
-            .fw
-            .install
+            .enrol
             .loaded
             .as_ref()
             .map(|l| l.friendly_title(&labels))
             .unwrap_or_default();
-        let maker = clean_title(self.fw.install.maker.trimmed()).unwrap_or_default();
+        let maker = clean_title(self.enrol.maker.trimmed()).unwrap_or_default();
         let unsaved = self.maker_not_saved(&maker, label);
         let unreadable = self.take_refresh_opt(refresh, now);
-        // The Displays screen watches for the new display, as after an ordinary setup.
-        self.enrol = super::Enrol {
-            open: true,
-            known,
-            called: Some(name.clone()),
-            replaces: self.fw.install.display.clone().map(|id| super::Replaced {
-                id,
-                since: self.fw.install.began,
-            }),
-            ..super::Enrol::default()
-        };
+        self.enrol.called = Some(name.clone());
+        // Set up again after no check-in, it may already have a card from before.
+        if let Some(id) = self.enrol.display.clone() {
+            let since = self.enrol.began;
+            self.enrol.replaces = Some(Replaced { id, since });
+        }
+        // Anything more to do is on the port just installed on.
+        self.choose_port(&port);
+        // The firmware is in, and its maker named.
+        self.enrol.loaded = None;
+        self.enrol.maker.clear();
         match after {
             AfterFlash::Sent(shown) => {
-                self.enrol.stage = EnrolStage::Waiting {
-                    how: format!("Installed firmware and sent the setup details to {port}"),
-                };
-                self.fw.install.stage = InstallStage::Done {
-                    name: name.clone(),
-                    port: port.clone(),
-                };
+                self.wait_for_it(
+                    format!("Installed firmware and sent the setup details to {port}"),
+                    Some(shown.device.clone()),
+                    now,
+                );
                 let mut detail = format!(
                     "{} {} on {port} accepted its setup details and its maker's keys, as {name}. It joins Wi-Fi and \
                      checks in with the hub; its card appears under Displays when it does.",
@@ -1149,15 +1015,13 @@ impl Model {
                 ));
             }
             AfterFlash::Usb { error, mut bundle } => {
-                // The firmware is in; only the setup details are missing. Add a display has them to
+                // The firmware is in; only the setup details are missing. The wizard has them to
                 // send again, and the keys wait to go with them to this port.
                 bundle.firmware = None;
-                self.enrol.name.set(&name);
                 self.enrol.bundle = Some(*bundle);
                 self.enrol.details = self.next_number();
                 self.enrol.stage = EnrolStage::Ready;
                 self.pending_firmware = pending;
-                self.fw.install = InstallFlow::default();
                 let why = crate::guidance::from_usb(&error);
                 let (title, again) = match self.doubt_details(&port, &error) {
                     Some(words) => (
@@ -1181,18 +1045,16 @@ impl Model {
                 self.section = super::Section::Displays;
             }
             AfterFlash::Hub(e) => {
-                // Add a display makes the setup details instead, and sends the firmware's keys to this
+                // The details step makes the setup details instead, and sends the firmware's keys to this
                 // port with them.
                 self.pending_firmware = pending;
                 self.enrol.stage = EnrolStage::Form;
-                self.enrol.name.set(&name);
-                self.fw.install = InstallFlow::default();
                 let why = crate::guidance::from_client(&e, crate::guidance::Doing::Other, &self.address());
                 self.notice = Some(Guidance {
                     tone: Tone::Problem,
                     title: "The firmware is installed, but the hub couldn't make setup details".into(),
                     detail: format!(
-                        "{}. {} Then create them below and send them to {port}: the app adds the firmware's \
+                        "{}. {} Then try again below to send them to {port}: the app adds the firmware's \
                          keys.{unsaved}",
                         why.title, why.detail
                     ),
@@ -1227,10 +1089,10 @@ impl Model {
 
     /// An install that stopped: back to choosing a port, the package kept.
     pub(super) fn install_failed(&mut self) {
-        if matches!(self.fw.install.stage, InstallStage::Running { .. }) {
-            self.fw.install.stage = InstallStage::Ready;
+        if matches!(self.enrol.stage, EnrolStage::Installing { .. }) {
+            self.enrol.stage = EnrolStage::Form;
         }
-        self.fw.install.known.clear();
+        self.enrol.known.clear();
     }
 
     /// Setup details with the keys waiting from an install, unless the owner left them out. The
@@ -1327,7 +1189,7 @@ mod tests {
     use super::*;
     use crate::firmware::tests::usb_package;
     use crate::firmware::{BoardError, InstallError, Phase, Step};
-    use crate::model::{Failure, Outcome, Section, SettingsTab};
+    use crate::model::{Failure, Outcome, PortNews, Section, SettingsTab};
     use hub_core::api::{DisplayFirmware as HubFirmware, DisplayView, FirmwareOfferView};
     use hub_core::model::Source;
     use hub_protocol::device::DeviceInfo;
@@ -1709,7 +1571,7 @@ mod tests {
         m.section = Section::Settings;
         m.open_install();
         assert_eq!(m.section, Section::Displays);
-        assert!(m.fw.install.open);
+        assert!(m.enrol.open);
     }
 
     #[test]
@@ -1796,8 +1658,8 @@ mod tests {
         // And as the maker's name typed during Install firmware.
         let (mut m, _) = with_firmware();
         ready_to_install(&mut m, false);
-        m.fw.install.ssid.set("Home");
-        m.fw.install.maker.set("Official Display Hub Firmware!");
+        m.enrol.ssid.set("Home");
+        m.enrol.maker.set("Official Display Hub Firmware!");
         assert!(m.ask_install("COM5").is_none());
         assert!(m.confirm.is_none());
         let wrong = m.form_error().unwrap();
@@ -2111,7 +1973,7 @@ mod tests {
     fn ready_to_install(m: &mut Model, key_set: bool) {
         let (loaded, _) = usb_package("esp32s3", key_set);
         m.finish(Ok(Outcome::PackageLoaded(Box::new(loaded))), Instant::now());
-        assert_eq!(m.fw.install.stage, InstallStage::Ready);
+        assert_eq!(m.enrol.stage, EnrolStage::Form);
     }
 
     #[test]
@@ -2121,9 +1983,12 @@ mod tests {
         assert!(m.bundled().is_none());
         assert!(!m.bundled_on_hub());
         assert!(m.upload_bundled().is_none());
-        assert!(m.use_bundled().is_none());
-        assert_eq!(m.fw.install.stage, InstallStage::Choose);
-        assert!(!m.fw.install.open);
+        m.use_bundled();
+        assert!(m.enrol.loaded.is_none());
+        m.open_install();
+        assert_eq!(m.enrol.stage, EnrolStage::Choose);
+        m.use_bundled();
+        assert_eq!(m.enrol.stage, EnrolStage::Choose, "there is none");
 
         let (loaded, _) = usb_package("esp32s3", true);
         let (m0, now) = with_firmware();
@@ -2133,19 +1998,17 @@ mod tests {
         }));
         assert_eq!(m.bundled().map(|b| b.version()), Some("1.0.0"));
 
-        // Install firmware: straight to the details, with the very package that was checked, and
-        // looking for the display's port as after choosing a file.
-        assert!(matches!(m.use_bundled(), Some(Op::ListPorts)));
-        assert_eq!(m.fw.install.stage, InstallStage::Ready);
-        assert!(m.fw.install.open);
-        m.finish(Ok(Outcome::Ports(vec![])), now);
-        assert!(m.use_bundled().is_none(), "one is already chosen");
+        // Straight to the details, with the very package that was checked.
+        m.open_install();
+        m.use_bundled();
+        assert_eq!(m.enrol.stage, EnrolStage::Form);
+        assert!(m.enrol.open);
         assert_eq!(
-            m.fw.install.loaded.as_ref().map(|l| l.checked.package_id),
+            m.enrol.loaded.as_ref().map(|l| l.checked.package_id),
             Some(loaded.checked.package_id)
         );
         // Closing the install keeps the package for next time.
-        m.close_install();
+        m.close_enrol();
         assert!(m.bundled().is_some());
 
         // While something else runs, adding it is refused and what was said stays up.
@@ -2183,6 +2046,7 @@ mod tests {
     #[test]
     fn a_package_without_usb_parts_cant_be_installed() {
         let (mut m, _) = connected(vec![]);
+        m.open_install();
         let key = firmware_package::SigningKey::generate().unwrap().0;
         let built = firmware_package::build_and_sign(
             &key,
@@ -2197,7 +2061,7 @@ mod tests {
         .unwrap();
         let loaded = Loaded::check(built.bytes).unwrap();
         m.finish(Ok(Outcome::PackageLoaded(Box::new(loaded))), Instant::now());
-        assert_eq!(m.fw.install.stage, InstallStage::Choose);
+        assert_eq!(m.enrol.stage, EnrolStage::Choose);
         assert_eq!(
             m.notice.as_ref().unwrap().title,
             "This package can't be installed over USB"
@@ -2216,9 +2080,9 @@ mod tests {
         assert!(m.confirm.is_none());
         let words = &m.form_error().unwrap().words;
         assert!(words.starts_with("Enter the Wi-Fi network's name"));
-        m.fw.install.ssid.set("Home");
-        m.fw.install.password.set("correct horse");
-        m.fw.install.maker.set("Kea Displays");
+        m.enrol.ssid.set("Home");
+        m.enrol.password.set("correct horse");
+        m.enrol.maker.set("Kea Displays");
         assert!(m.ask_install("COM5").is_none(), "only a question so far");
         let (title, detail, action) = m.confirm.as_ref().unwrap().question();
         assert_eq!(title, "Erase the display on COM5 and install this firmware?");
@@ -2227,7 +2091,7 @@ mod tests {
         assert!(detail.contains("erased"));
         assert_eq!(action, "Erase and install");
         // Every key the display will trust, and the package's own words kept apart.
-        let keys = m.fw.install.loaded.as_ref().unwrap().trusted_keys(&[]);
+        let keys = m.enrol.loaded.as_ref().unwrap().trusted_keys(&[]);
         assert_eq!(keys.len(), 2);
         for k in &keys {
             assert!(detail.contains(&k.fingerprint), "{detail}");
@@ -2251,8 +2115,8 @@ mod tests {
         assert_eq!(job.label, Some((signer.key_id.clone(), "Kea Displays".into())));
         assert_eq!(job.hosts.last().map(String::as_str), Some("192.168.1.20"));
         assert!(!format!("{job:?}").contains("correct horse"));
-        assert!(m.fw.install.password.text.is_empty(), "the password isn't kept");
-        assert_eq!(m.fw.install.stage, InstallStage::Running { port: "COM5".into() });
+        assert!(m.enrol.password.text.is_empty(), "the password isn't kept");
+        assert_eq!(m.enrol.stage, EnrolStage::Installing { port: "COM5".into() });
         job.progress.set(Step::Erasing);
         assert_eq!(
             m.install_progress().step,
@@ -2263,7 +2127,7 @@ mod tests {
 
     fn running(m: &mut Model) {
         ready_to_install(m, false);
-        m.fw.install.ssid.set("Home");
+        m.enrol.ssid.set("Home");
         m.ask_install("COM5");
         assert!(matches!(m.confirm_yes(), Some(Op::Install(_))));
     }
@@ -2289,8 +2153,8 @@ mod tests {
         );
         assert!(n.detail.contains("If your board has a RESET button"));
         assert!(n.detail.contains("Nothing was written"));
-        assert_eq!(m.fw.install.stage, InstallStage::Ready);
-        assert!(m.fw.install.loaded.is_some());
+        assert_eq!(m.enrol.stage, EnrolStage::Form);
+        assert!(m.enrol.loaded.is_some());
 
         for (e, title) in [
             (
@@ -2367,7 +2231,7 @@ mod tests {
             }),
             now,
         );
-        assert!(matches!(m.fw.install.stage, InstallStage::Done { .. }));
+        assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
         assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
         assert!(m
             .notice
@@ -2382,7 +2246,7 @@ mod tests {
         let (mut m, now) = connected(vec![]);
         m.last.as_mut().unwrap().firmware = Some(Shelf::default());
         running(&mut m);
-        m.fw.install.maker.set("Kea Displays");
+        m.enrol.maker.set("Kea Displays");
         let refused = ClientError::Status {
             status: 409,
             body: Some(hub_protocol::ErrorBody::new(
@@ -2398,7 +2262,7 @@ mod tests {
             }),
             now,
         );
-        assert!(matches!(m.fw.install.stage, InstallStage::Done { .. }));
+        assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
         let n = m.notice.as_ref().unwrap();
         assert_eq!(n.tone, Tone::Done);
         assert!(
@@ -2423,7 +2287,7 @@ mod tests {
         let (mut m, now) = connected(vec![]);
         m.last.as_mut().unwrap().firmware = Some(Shelf::default());
         running(&mut m);
-        m.fw.install.maker.set("Kea Displays");
+        m.enrol.maker.set("Kea Displays");
         let bundle: Bundle = serde_json::from_str(include_str!(
             "../../../../protocol/v1/examples/device/provisioning-bundle.json"
         ))
@@ -2449,7 +2313,7 @@ mod tests {
         let (mut m, now) = connected(vec![]);
         m.last.as_mut().unwrap().firmware = Some(Shelf::default());
         running(&mut m);
-        m.fw.install.maker.set("Kea Displays");
+        m.enrol.maker.set("Kea Displays");
         let after = AfterFlash::Hub(ClientError::Timeout);
         assert!(!after.hub_reachable());
         m.finish(
@@ -2475,8 +2339,8 @@ mod tests {
         let (mut m, _) = connected(vec![]);
         assert!(!m.hub_has_firmware());
         ready_to_install(&mut m, false);
-        m.fw.install.ssid.set("Home");
-        m.fw.install.maker.set("Kea Displays");
+        m.enrol.ssid.set("Home");
+        m.enrol.maker.set("Kea Displays");
         m.ask_install("COM5");
         let Some(Op::Install(job)) = m.confirm_yes() else {
             panic!("an install")
@@ -2492,7 +2356,7 @@ mod tests {
             "../../../../protocol/v1/examples/device/provisioning-bundle.json"
         ))
         .unwrap();
-        bundle.firmware = m.fw.install.loaded.as_ref().map(|l| bundle_firmware(&l.checked));
+        bundle.firmware = m.enrol.loaded.as_ref().map(|l| bundle_firmware(&l.checked));
         m.finish(
             Ok(Outcome::Installed {
                 after: AfterFlash::Usb {
@@ -2514,7 +2378,11 @@ mod tests {
             "{}",
             n.detail
         );
-        assert!(n.detail.contains("Only Install firmware"), "{}", n.detail);
+        assert!(
+            n.detail.contains("Only installing firmware over USB"),
+            "{}",
+            n.detail
+        );
         assert_eq!(m.section, Section::Displays);
         assert_eq!(m.enrol.stage, EnrolStage::Ready);
         // The keys wait for the same port, and go with the details sent there.
@@ -2533,7 +2401,7 @@ mod tests {
     fn when_the_hub_cant_make_setup_details_the_next_setup_carries_the_keys() {
         let (mut m, now) = connected(vec![]);
         running(&mut m);
-        let fw = bundle_firmware(&m.fw.install.loaded.as_ref().unwrap().checked);
+        let fw = bundle_firmware(&m.enrol.loaded.as_ref().unwrap().checked);
         m.finish(
             Ok(Outcome::Installed {
                 after: AfterFlash::Hub(ClientError::Timeout),
@@ -2685,7 +2553,7 @@ mod tests {
         let (mut m, _) = keys_waiting();
         m.set_up_another();
         assert!(m.pending_keys().is_none() && m.enrol.bundle.is_none());
-        assert!(m.enrol.open && m.enrol.stage == EnrolStage::Form);
+        assert!(m.enrol.open && m.enrol.stage == EnrolStage::Find);
         let (mut m, _) = keys_waiting();
         running(&mut m);
         assert!(m.pending_keys().is_none());
@@ -2704,6 +2572,7 @@ mod tests {
         m.enrol.ports = vec![crate::model::PortInfo {
             name: "COM5".into(),
             description: String::new(),
+            usb: true,
         }];
         // Typed over since: the keys are still for the display that was installed.
         m.enrol.name.set("Hall");
@@ -2731,7 +2600,7 @@ mod tests {
         assert!(!n.detail.contains("ready"), "{}", n.detail);
         // Add a display is an ordinary one again.
         m.open_enrol();
-        assert!(m.enrol.stage == EnrolStage::Form && m.pending_keys().is_none());
+        assert!(m.enrol.stage == EnrolStage::Find && m.pending_keys().is_none());
         m.escape();
         assert!(!m.enrol.open && m.confirm.is_none());
 
@@ -2776,26 +2645,21 @@ mod tests {
         m.send_usb("COM5").unwrap();
         assert!(!m.expire_setup(now));
 
-        // An ordinary Add a display may still leave the network out.
+        // Any other display needs one too: the app can't tell whether it has one.
         let (mut m, _) = connected(vec![]);
         m.open_enrol();
-        assert!(matches!(m.create_setup(), Some(Op::NewEnrolment { .. })));
+        assert!(m.create_setup().is_none());
+        let wrong = m.form_error().unwrap();
+        assert!(wrong.at == Some(FieldId::Ssid) && !wrong.words.contains("erase"));
     }
 
     #[test]
     fn a_failed_install_still_lists_the_ports_and_asks_for_the_network_again() {
         let (mut m, now) = connected(vec![]);
         ready_to_install(&mut m, false);
-        m.fw.install.ssid.set("Home");
-        m.fw.install.password.set("correct horse");
-        m.first_install_scan();
-        m.finish(
-            Ok(Outcome::Ports(vec![crate::model::PortInfo {
-                name: "COM5".into(),
-                description: String::new(),
-            }])),
-            now,
-        );
+        m.enrol.ssid.set("Home");
+        m.enrol.password.set("correct horse");
+        m.port_news(PortNews::List(vec![port("COM5")]), now);
         m.ask_install("COM5");
         m.confirm_yes().unwrap();
         m.finish(
@@ -2805,10 +2669,10 @@ mod tests {
             })),
             now,
         );
-        assert_eq!(m.fw.install.stage, InstallStage::Ready);
+        assert_eq!(m.enrol.stage, EnrolStage::Form);
         assert_eq!(m.enrol.ports.len(), 1, "the board is still there to try again");
         // The password isn't kept. The network's name alone would install for an open network.
-        assert!(m.fw.install.password.text.is_empty());
+        assert!(m.enrol.password.text.is_empty());
         m.ask_install("COM5");
         assert!(m.confirm.is_none(), "the Wi-Fi details have to be typed again");
     }
@@ -2819,22 +2683,22 @@ mod tests {
         let (mut m, _) = connected(vec![]);
         m.last.as_mut().unwrap().firmware = Some(Shelf::default());
         ready_to_install(&mut m, false);
-        m.fw.install.ssid.clear();
+        m.enrol.ssid.clear();
         m.ask_install("COM5");
-        assert_eq!(at(&m), Some(FieldId::InstallSsid));
-        m.fw.install.ssid.set("Home");
-        m.fw.install.password.set("short");
+        assert_eq!(at(&m), Some(FieldId::Ssid));
+        m.enrol.ssid.set("Home");
+        m.enrol.password.set("short");
         m.ask_install("COM5");
-        assert_eq!(at(&m), Some(FieldId::InstallPassword));
-        m.fw.install.password.set("correct horse");
-        m.fw.install.maker.set(firmware::OFFICIAL_NAME);
+        assert_eq!(at(&m), Some(FieldId::Password));
+        m.enrol.password.set("correct horse");
+        m.enrol.maker.set(firmware::OFFICIAL_NAME);
         m.ask_install("COM5");
         assert_eq!(at(&m), Some(FieldId::InstallMaker));
-        m.fw.install.name.clear();
+        m.enrol.name.clear();
         m.ask_install("COM5");
-        assert_eq!(at(&m), Some(FieldId::InstallName));
+        assert_eq!(at(&m), Some(FieldId::EnrolName));
         assert!(m.notice.is_none() && m.confirm.is_none());
-        m.close_install();
+        m.close_enrol();
         assert_eq!(at(&m), None, "it goes with the form");
 
         m.section = Section::Settings;
@@ -2914,17 +2778,23 @@ mod tests {
     fn a_package_is_matched_to_a_displays_hardware_and_a_reinstall_keeps_its_name() {
         let (mut m, _) = with_firmware();
         let revs = |r: &str| vec![r.to_string()];
-        assert_eq!(m.made_for("d", "desk", &revs("rev-a")), Some(true));
-        assert_eq!(m.made_for("d", "desk", &revs("rev-b")), Some(false));
-        assert_eq!(m.made_for("d", "wall", &revs("rev-a")), Some(false));
         m.open_reinstall("d");
-        assert_eq!(m.fw.install.display.as_deref(), Some("d"));
-        assert_eq!(m.fw.install.name.text, "D");
-        m.close_install();
+        assert_eq!(m.fits_here("desk", &revs("rev-a")), Some(true));
+        assert_eq!(m.fits_here("desk", &revs("rev-b")), Some(false));
+        assert_eq!(m.fits_here("wall", &revs("rev-a")), Some(false));
+        assert_eq!(m.enrol.display.as_deref(), Some("d"));
+        assert_eq!(m.enrol.name.text, "D");
+        m.close_enrol();
         m.open_install();
-        assert!(m.fw.install.display.is_none());
+        assert!(m.enrol.display.is_none());
+        assert_eq!(
+            m.fits_here("desk", &revs("rev-a")),
+            None,
+            "for no display in particular"
+        );
+        m.open_reinstall("d");
         m.last.as_mut().unwrap().displays[0].device = None;
-        assert_eq!(m.made_for("d", "desk", &revs("rev-a")), None, "it hasn't said");
+        assert_eq!(m.fits_here("desk", &revs("rev-a")), None, "it hasn't said");
     }
 
     #[test]
@@ -2958,6 +2828,7 @@ mod tests {
         crate::model::PortInfo {
             name: name.into(),
             description: String::new(),
+            usb: true,
         }
     }
 
@@ -2965,16 +2836,16 @@ mod tests {
     fn a_makers_name_counts_only_for_the_unknown_maker_it_was_typed_for() {
         let (mut m, now) = with_firmware();
         ready_to_install(&mut m, false);
-        m.fw.install.ssid.set("Home");
-        m.fw.install.maker.set(firmware::OFFICIAL_NAME);
+        m.enrol.ssid.set("Home");
+        m.enrol.maker.set(firmware::OFFICIAL_NAME);
         m.ask_install("COM5");
         assert!(m.confirm.is_none());
         assert_eq!(m.form_error().unwrap().at, Some(FieldId::InstallMaker));
 
         // Another package: the name goes with the one it was for.
         m.choose_again();
-        assert!(m.fw.install.maker.text.is_empty());
         ready_to_install(&mut m, false);
+        assert!(m.enrol.maker.text.is_empty());
         m.ask_install("COM5");
         assert!(
             matches!(m.confirm, Some(Confirm::Install { .. })),
@@ -2984,7 +2855,7 @@ mod tests {
 
         // Its key is named meanwhile, from another computer, so nothing asks for a name any more.
         m.confirm_no();
-        m.fw.install.maker.set(firmware::OFFICIAL_NAME);
+        m.enrol.maker.set(firmware::OFFICIAL_NAME);
         let signer = m.install_signer().unwrap();
         let mut r = m.last.clone().unwrap();
         r.firmware.as_mut().unwrap().signers.push(SignerView {
@@ -3010,17 +2881,17 @@ mod tests {
     fn a_mistake_at_a_field_that_isnt_drawn_is_still_told() {
         let (mut m, _) = with_firmware();
         ready_to_install(&mut m, false);
-        m.fw.install.ssid.set("Home");
-        m.fw.install.maker.set(firmware::OFFICIAL_NAME);
+        m.enrol.ssid.set("Home");
+        m.enrol.maker.set(firmware::OFFICIAL_NAME);
         m.ask_install("COM5");
         // Drawn with its field: told there, and nowhere else.
         m.start_drawing();
-        assert!(m.error_at(FieldId::InstallName).is_none());
+        assert!(m.error_at(FieldId::EnrolName).is_none());
         assert!(m.error_at(FieldId::InstallMaker).is_some());
         assert!(m.unplaced_error().is_none());
         // Drawn without it: told as the whole form's, once.
         m.start_drawing();
-        assert!(m.error_at(FieldId::InstallName).is_none());
+        assert!(m.error_at(FieldId::EnrolName).is_none());
         let told = m.unplaced_error().expect("told somewhere");
         assert_eq!(told.at, Some(FieldId::InstallMaker));
         assert!(m.unplaced_error().is_none(), "once");
@@ -3098,8 +2969,7 @@ mod tests {
             },
             |m, now| {
                 m.busy = None;
-                m.list_ports();
-                m.finish(Ok(Outcome::Ports(vec![port("COM3"), port("COM5")])), now);
+                m.port_news(PortNews::List(vec![port("COM3"), port("COM5")]), now);
             },
             |m, now| {
                 if let Some(b) = m.enrol.bundle.as_mut() {
@@ -3159,7 +3029,7 @@ mod tests {
 
         let (mut m, _) = connected(vec![]);
         ready_to_install(&mut m, false);
-        m.fw.install.ssid.set("Home");
+        m.enrol.ssid.set("Home");
         m.enrol.ports = vec![port("COM3"), port("COM5")];
         m.ask_install("com5");
         assert!(matches!(&m.confirm, Some(Confirm::Install { port, .. }) if port == "COM5"));
@@ -3174,6 +3044,9 @@ mod tests {
             .map(|(id, name)| {
                 let mut d = display(id, vec![], "1.0.0", None);
                 d.name = (*name).into();
+                // Checked in, and as the display on USB says of itself.
+                d.last_seen_at = Some(d.enrolled_at);
+                d.device.as_mut().unwrap().hardware_revision = usb_display().device.hardware_revision;
                 d
             })
             .collect();
@@ -3320,7 +3193,7 @@ mod tests {
         m.enrol.ssid.set("Home");
         m.create_setup().unwrap();
         m.finish(Err(Failure::Client(ClientError::Timeout)), now);
-        m.enrol.ssid.clear();
+        m.enrol.ssid.set("Shed");
         m.create_setup().unwrap();
         m.finish(
             Ok(Outcome::Enrolment {
@@ -3329,19 +3202,22 @@ mod tests {
             }),
             now,
         );
-        assert!(m.enrol.bundle.as_ref().unwrap().wifi.is_none());
+        let wifi = m.enrol.bundle.as_ref().unwrap().wifi.as_ref().unwrap();
+        assert!(wifi.ssid == "Shed" && wifi.password.is_empty());
     }
 
     #[test]
-    fn new_setup_details_look_for_the_ports_again() {
+    fn setup_details_made_again_after_an_install_go_to_its_port_by_themselves() {
         let (mut m, now) = keys_waiting();
-        assert!(matches!(m.first_scan(), Some(Op::ListPorts)));
-        m.finish(Ok(Outcome::Ports(vec![port("COM5")])), now);
+        assert!(
+            m.first_send().is_none(),
+            "sending these again is for the person to say"
+        );
         m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
         assert!(m.expire_setup(now));
         m.enrol.ssid.set("Home");
-        m.create_setup().unwrap();
-        assert!(m.first_scan().is_none(), "not before they are made");
+        m.submit_details().unwrap();
+        assert!(m.first_send().is_none(), "not before they are made");
         m.finish(
             Ok(Outcome::Enrolment {
                 grant: grant(),
@@ -3349,7 +3225,12 @@ mod tests {
             }),
             now,
         );
-        assert!(matches!(m.first_scan(), Some(Op::ListPorts)));
+        let Some(Op::SendUsb { port, bundle }) = m.first_send() else {
+            panic!("sent")
+        };
+        assert!(port == "COM5" && bundle.firmware.is_some(), "with their keys");
+        m.finish(Err(Failure::Usb(UsbError::Stopped)), now);
+        assert!(m.first_send().is_none(), "once");
     }
 
     /// Every way a request to the hub can fail.
@@ -3591,7 +3472,7 @@ mod tests {
                 m.open_install();
             }
             ready_to_install(&mut m, false);
-            m.fw.install.ssid.set("Home");
+            m.enrol.ssid.set("Home");
             m.ask_install("COM5");
             format!("{:?}", m.confirm.expect("the question"))
         };
@@ -3612,6 +3493,7 @@ mod tests {
         let (mut m, now) = connected(vec![]);
         m.open_enrol();
         m.enrol.name.set("  Hall ");
+        m.enrol.ssid.set("Home");
         m.create_setup().unwrap();
         m.finish(
             Ok(Outcome::Enrolment {
@@ -3717,7 +3599,7 @@ mod tests {
         m.open_install();
         m.notice = Some(Guidance::done("Saved", ""));
         m.refresh().unwrap();
-        assert!(m.pick(Picked::Package(file(), m.fw.install.opened)).is_none() && m.notice.is_some());
+        assert!(m.pick(Picked::Package(file(), m.enrol.opened)).is_none() && m.notice.is_some());
         m.finish(Err(Failure::Client(ClientError::Timeout)), now);
         assert!(matches!(m.take_picked(), Some(Op::LoadPackage { .. })));
         assert!(m.take_picked().is_none(), "once");
@@ -3734,8 +3616,8 @@ mod tests {
         let (mut m, now) = with_firmware();
         m.open_install();
         m.refresh().unwrap();
-        m.pick(Picked::Package(file(), m.fw.install.opened));
-        m.close_install();
+        m.pick(Picked::Package(file(), m.enrol.opened));
+        m.close_enrol();
         done(&mut m, now);
         assert!(m.take_picked().is_none());
     }
@@ -3857,7 +3739,7 @@ mod tests {
     fn the_install_question_gives_an_unknown_makers_key_once() {
         let (mut m, _) = connected(vec![]);
         ready_to_install(&mut m, false);
-        m.fw.install.ssid.set("Home");
+        m.enrol.ssid.set("Home");
         let print = m.install_signer().unwrap().fingerprint;
         m.ask_install("COM5");
         let words = asked(&m);
@@ -3980,6 +3862,7 @@ mod tests {
             }),
             ("setup", |m| {
                 m.open_enrol();
+                m.enrol.ssid.set("Home");
                 true
             }),
             ("send", |m| {
@@ -3997,7 +3880,7 @@ mod tests {
             ("install", |m| {
                 m.open_install();
                 ready_to_install(m, false);
-                m.fw.install.ssid.set("Home");
+                m.enrol.ssid.set("Home");
                 m.ask_install("COM5");
                 true
             }),
@@ -4063,8 +3946,8 @@ mod tests {
         let (mut m, now) = with_firmware();
         m.open_install();
         m.refresh().unwrap();
-        m.pick(Picked::Package("x.dhfw".into(), m.fw.install.opened));
-        m.close_install();
+        m.pick(Picked::Package("x.dhfw".into(), m.enrol.opened));
+        m.close_enrol();
         m.finish(Err(Failure::Client(ClientError::Timeout)), now);
         assert!(m.take_picked().is_none());
         let said = format!("{:?}", m.notice);
@@ -4080,6 +3963,7 @@ mod tests {
         let details = |m: &mut Model, name: &str, now| {
             m.open_enrol();
             m.enrol.name.set(name);
+            m.enrol.ssid.set("Home");
             m.create_setup().unwrap();
             m.finish(
                 Ok(Outcome::Enrolment {
@@ -4099,8 +3983,8 @@ mod tests {
 
         let (mut m, _) = with_firmware();
         m.open_install();
-        let first = Picked::Package("x.dhfw".into(), m.fw.install.opened);
-        m.close_install();
+        let first = Picked::Package("x.dhfw".into(), m.enrol.opened);
+        m.close_enrol();
         m.open_reinstall("d");
         assert!(m.pick(first.clone()).is_none());
         assert!(m.notice.as_ref().unwrap().title.contains("wasn't loaded"));
@@ -4110,7 +3994,7 @@ mod tests {
         m.hub = connected(vec![]).0.hub;
         m.fw.bundled = bundled;
         m.open_install();
-        assert!(m.fw.install.open && m.pick(first).is_none());
+        assert!(m.enrol.open && m.pick(first).is_none());
     }
 
     #[test]
@@ -4158,9 +4042,7 @@ mod tests {
             .is_none());
         assert!(format!("{:?}", m.notice).contains("wasn't saved"));
         let (mut m, _) = with_firmware();
-        assert!(m
-            .pick(Picked::Package("x.dhfw".into(), m.fw.install.opened))
-            .is_none());
+        assert!(m.pick(Picked::Package("x.dhfw".into(), m.enrol.opened)).is_none());
         assert!(m.notice.as_ref().unwrap().title.contains("wasn't loaded"));
     }
 }

@@ -128,9 +128,7 @@ impl Notice {
     }
 }
 
-/// A progress bar, from 0 to 1. `label` says what of. Drawn in the gallery only, until installing
-/// over USB and updating show how far they are.
-#[cfg_attr(not(feature = "dev-gallery"), allow(dead_code))]
+/// A progress bar, from 0 to 1. `label` says what of.
 pub fn progress(id: impl Into<SharedString>, label: impl Into<SharedString>, done: f32) -> Stateful<Div> {
     let done = done.clamp(0.0, 1.0);
     let r = px(SIZE_PROGRESS / 2.0);
@@ -157,9 +155,7 @@ pub fn progress(id: impl Into<SharedString>, label: impl Into<SharedString>, don
         })
 }
 
-/// The numbered steps down the side of first-time setup, one of them current, counted from 0. The
-/// ones before it are done. Drawn in the gallery only, until first-time setup has more steps than one.
-#[cfg_attr(not(feature = "dev-gallery"), allow(dead_code))]
+/// Numbered steps under each other, one of them current, counted from 0. The ones before it are done.
 pub fn step_rail(id: impl Into<SharedString>, steps: &[&str], now: usize) -> Stateful<Div> {
     const CIRCLE: f32 = 20.0;
     let id: SharedString = id.into();

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use hub_client::usb::{UsbDisplay, UsbError};
 use hub_client::HubClient;
 use hub_core::{Clock, SystemClock};
 use hub_protocol::pairing::hex;
@@ -15,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::firmware::{self, Board, Loaded};
 use crate::model::{
     checked_in_since, AddFailure, AfterFlash, Failure, InstallJob, MakerName, Op, Outcome, PackageSource,
-    PortInfo, Refresh, Shelf,
+    PortInfo, PortNews, PortOp, Refresh, Shelf,
 };
 use crate::settings::{self, SavedHub};
 use os_secrets::TokenStore;
@@ -50,6 +51,39 @@ struct Session {
 /// Makes the board on a serial port, for a first install. Tests put a fake one in.
 pub type Boards = Arc<dyn Fn(&str) -> Box<dyn Board> + Send + Sync>;
 
+/// The computer's serial ports, as far as finding a display on one goes. Tests put fake ones in.
+pub trait Ports: Send + Sync {
+    fn list(&self) -> Vec<PortInfo>;
+    /// Asks what is on a port. Blocks, for up to about ten seconds.
+    fn hello(&self, port: &str) -> Result<UsbDisplay, UsbError>;
+}
+
+struct SerialPorts;
+
+impl Ports for SerialPorts {
+    fn list(&self) -> Vec<PortInfo> {
+        list_ports()
+    }
+
+    fn hello(&self, port: &str) -> Result<UsbDisplay, UsbError> {
+        hub_client::usb::hello(&mut open_port(port)?)
+    }
+}
+
+/// Lists the ports, or asks what is on one. It needs no hub, and runs beside [`execute`]: the model sees
+/// to it that nothing else uses a port meanwhile.
+pub async fn look(ctx: Arc<Ctx>, op: PortOp) -> PortNews {
+    let ports = ctx.ports.clone();
+    blocking(move || match op {
+        PortOp::List => PortNews::List(ports.list()),
+        PortOp::Probe(port) => PortNews::Probe {
+            said: ports.hello(&port),
+            port,
+        },
+    })
+    .await
+}
+
 /// What the worker needs: where to keep things, and the current connection.
 pub struct Ctx {
     pub store: Arc<dyn TokenStore>,
@@ -58,6 +92,7 @@ pub struct Ctx {
     /// Why the saved hub's credential couldn't be read, while that is why there is no session.
     unread: Mutex<Option<String>>,
     boards: Boards,
+    ports: Arc<dyn Ports>,
 }
 
 impl Ctx {
@@ -66,16 +101,23 @@ impl Ctx {
             store,
             settings_dir,
             Arc::new(|port: &str| Box::new(crate::flasher::EspBoard::new(port)) as Box<dyn Board>),
+            Arc::new(SerialPorts),
         )
     }
 
-    pub fn with_boards(store: Arc<dyn TokenStore>, settings_dir: PathBuf, boards: Boards) -> Arc<Self> {
+    pub fn with_boards(
+        store: Arc<dyn TokenStore>,
+        settings_dir: PathBuf,
+        boards: Boards,
+        ports: Arc<dyn Ports>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store,
             settings_dir,
             session: Mutex::new(None),
             unread: Mutex::new(None),
             boards,
+            ports,
         })
     }
 
@@ -233,11 +275,7 @@ async fn upload(s: &Session, bytes: Arc<Vec<u8>>) -> Result<Outcome, Failure> {
 
 /// After a first install the board restarts, and a board with the chip's own USB disappears from the
 /// PC and comes back. Opens the port again until the display answers, for up to 40 seconds.
-pub fn send_after_install(
-    port: &str,
-    bundle: &Bundle,
-) -> Result<hub_client::usb::UsbDisplay, hub_client::usb::UsbError> {
-    use hub_client::usb::UsbError;
+pub fn send_after_install(port: &str, bundle: &Bundle) -> Result<UsbDisplay, UsbError> {
     let deadline = std::time::Instant::now() + Duration::from_secs(40);
     std::thread::sleep(Duration::from_millis(1500));
     loop {
@@ -442,7 +480,6 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 .map_err(Failure::Settings)?;
             Ok(Outcome::GuideSaved)
         }
-        Op::ListPorts => Ok(Outcome::Ports(blocking(list_ports).await)),
         Op::SendUsb { port, bundle } => blocking(move || send_usb(&port, &bundle))
             .await
             .map(Outcome::Sent)
@@ -573,6 +610,7 @@ fn list_ports() -> Vec<PortInfo> {
         .unwrap_or_default()
         .into_iter()
         .map(|p| {
+            let usb = matches!(p.port_type, serialport::SerialPortType::UsbPort(_));
             let description = match p.port_type {
                 serialport::SerialPortType::UsbPort(u) => {
                     let what = [u.manufacturer, u.product]
@@ -593,12 +631,13 @@ fn list_ports() -> Vec<PortInfo> {
             PortInfo {
                 name: p.port_name,
                 description,
+                usb,
             }
         })
         .collect();
     drop_mac_dial_in_twins(&mut ports);
     // USB ports first: that's where a display is.
-    ports.sort_by_key(|p| (!p.description.starts_with("USB"), p.name.clone()));
+    ports.sort_by_key(|p| (!p.usb, p.name.clone()));
     ports
 }
 
@@ -612,16 +651,21 @@ fn drop_mac_dial_in_twins(ports: &mut Vec<PortInfo>) {
     });
 }
 
-fn send_usb(port: &str, bundle: &Bundle) -> Result<hub_client::usb::UsbDisplay, hub_client::usb::UsbError> {
+/// Opens a display's port. Closing it again is dropping it.
+fn open_port(port: &str) -> Result<Box<dyn serialport::SerialPort>, UsbError> {
     let mut p = serialport::new(port, hub_protocol::usb::BAUD_RATE)
         .timeout(Duration::from_millis(100))
         // Many USB serial devices only send while DTR is set. RTS stays low, because on ESP32
         // boards RTS can hold the chip in reset.
         .dtr_on_open(true)
         .open()
-        .map_err(|e| hub_client::usb::UsbError::Port(e.to_string()))?;
+        .map_err(|e| UsbError::Port(e.to_string()))?;
     let _ = p.write_request_to_send(false);
-    hub_client::usb::provision(&mut p, bundle)
+    Ok(p)
+}
+
+fn send_usb(port: &str, bundle: &Bundle) -> Result<UsbDisplay, UsbError> {
+    hub_client::usb::provision(&mut open_port(port)?, bundle)
 }
 
 fn save_bundle(path: &Path, bundle: &Bundle) -> Result<(), String> {
@@ -707,6 +751,7 @@ mod tests {
         let port = |name: &str| PortInfo {
             name: name.into(),
             description: "USB".into(),
+            usb: true,
         };
         let mut ports = vec![
             port("/dev/cu.usbmodem1101"),
@@ -717,6 +762,98 @@ mod tests {
         drop_mac_dial_in_twins(&mut ports);
         let names: Vec<_> = ports.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["/dev/cu.usbmodem1101", "/dev/tty.lonely", "/dev/ttyACM0"]);
+    }
+
+    /// One end of a cable, in memory.
+    struct Cable {
+        from: std::sync::mpsc::Receiver<Vec<u8>>,
+        to: std::sync::mpsc::Sender<Vec<u8>>,
+    }
+
+    impl std::io::Read for Cable {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            use std::sync::mpsc::RecvTimeoutError::*;
+            match self.from.recv_timeout(Duration::from_millis(50)) {
+                Ok(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(bytes.len())
+                }
+                Err(Timeout) => Err(std::io::ErrorKind::TimedOut.into()),
+                Err(Disconnected) => Ok(0),
+            }
+        }
+    }
+
+    impl std::io::Write for Cable {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let part = &bytes[..bytes.len().min(512)];
+            let _ = self.to.send(part.to_vec());
+            Ok(part.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Made-up ports: the simulated display is on COM5, and another program has COM6.
+    struct Plugged(PathBuf);
+
+    impl Ports for Plugged {
+        fn list(&self) -> Vec<PortInfo> {
+            ["COM5", "COM6"]
+                .map(|name| PortInfo {
+                    name: name.into(),
+                    description: String::new(),
+                    usb: true,
+                })
+                .into()
+        }
+
+        fn hello(&self, port: &str) -> Result<UsbDisplay, UsbError> {
+            if port != "COM5" {
+                return Err(UsbError::Port("access denied".into()));
+            }
+            let ((to_display, from_app), (to_app, from_display)) =
+                (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+            let state = self.0.clone();
+            std::thread::spawn(move || {
+                let mut end = Cable {
+                    from: from_app,
+                    to: to_app,
+                };
+                let _ = display_simulator::usb::answer(&mut end, &state);
+            });
+            hub_client::usb::hello(&mut Cable {
+                from: from_display,
+                to: to_display,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_wizard_finds_a_display_by_asking_its_port() {
+        use crate::model::{FindNext, PortState};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::with_boards(
+            Arc::new(MemoryStore::default()),
+            dir.path().join("pc"),
+            Arc::new(|_: &str| panic!("nothing is installed")),
+            Arc::new(Plugged(dir.path().join("display"))),
+        );
+        let (mut m, now) = crate::model::tests::connected(vec![]);
+        m.open_enrol();
+        while let Some(op) = m.port_work(now) {
+            let news = look(ctx.clone(), op).await;
+            m.port_news(news, now);
+        }
+        let states: Vec<PortState> = m.port_rows().into_iter().map(|r| r.state).collect();
+        assert!(
+            matches!(&states[0], PortState::New(d) if d.device_type == "llm-usage-display"),
+            "{states:?}"
+        );
+        assert_eq!(states[1], PortState::Failed("access denied".into()));
+        assert_eq!(m.enrol.port.as_deref(), Some("COM5"));
+        assert_eq!(m.find_next(), FindNext::Details);
     }
 
     async fn run(model: &mut Model, ctx: &Arc<Ctx>, op: Option<Op>) {
@@ -940,6 +1077,7 @@ mod tests {
 
         // A display, set up from the bundle the model builds.
         m.open_enrol();
+        m.enrol.ssid.set("Home");
         let op = m.create_setup();
         run(&mut m, &ctx, op).await;
         let mut bundle = m.enrol.bundle.clone().expect("a bundle");
@@ -1143,6 +1281,7 @@ mod tests {
         let op = m.submit_pairing();
         run(&mut m, &ctx, op).await;
         m.open_enrol();
+        m.enrol.ssid.set("Home");
         let op = m.create_setup();
         run(&mut m, &ctx, op).await;
         let mut bundle = m.enrol.bundle.clone().expect("a bundle");
@@ -1443,7 +1582,7 @@ mod install_tests {
 
     use super::*;
     use crate::firmware::{BoardError, BoardInfo};
-    use crate::model::{EnrolStage, InstallStage, Model};
+    use crate::model::{EnrolStage, Model};
     use os_secrets::MemoryStore;
 
     /// Stands in for the board: "writing" is the simulator's own first install, done at restart.
@@ -1476,6 +1615,18 @@ mod install_tests {
                     .map_err(|e| BoardError::Other(e.to_string()))?;
             }
             Ok(())
+        }
+    }
+
+    /// This computer's own ports are none of a test's business.
+    struct OnlyPty;
+
+    impl Ports for OnlyPty {
+        fn list(&self) -> Vec<PortInfo> {
+            Vec::new()
+        }
+        fn hello(&self, port: &str) -> Result<UsbDisplay, UsbError> {
+            hub_client::usb::hello(&mut open_port(port)?)
         }
     }
 
@@ -1527,10 +1678,10 @@ mod install_tests {
     async fn install(m: &mut Model, ctx: &Arc<Ctx>, loaded: Loaded, port: &str, maker: &str) {
         m.open_install();
         m.finish(Ok(Outcome::PackageLoaded(Box::new(loaded))), Instant::now());
-        assert_eq!(m.fw.install.stage, InstallStage::Ready, "{:?}", m.notice);
-        m.fw.install.name.set("Kitchen");
-        m.fw.install.ssid.set("Home");
-        m.fw.install.maker.set(maker);
+        assert_eq!(m.enrol.stage, EnrolStage::Form, "{:?}", m.notice);
+        m.enrol.name.set("Kitchen");
+        m.enrol.ssid.set("Home");
+        m.enrol.maker.set(maker);
         assert!(m.ask_install(port).is_none());
         let op = m.confirm_yes();
         assert!(matches!(op, Some(Op::Install(_))));
@@ -1576,7 +1727,12 @@ mod install_tests {
                 }) as Box<dyn Board>
             })
         };
-        let ctx = Ctx::with_boards(Arc::new(MemoryStore::default()), dir.path().join("pc"), boards);
+        let ctx = Ctx::with_boards(
+            Arc::new(MemoryStore::default()),
+            dir.path().join("pc"),
+            boards,
+            Arc::new(OnlyPty),
+        );
         let mut m = Model::new(None, "Desk PC");
         m.pairing.set(&pairing.encode());
         let op = m.submit_pairing();
@@ -1606,7 +1762,7 @@ mod install_tests {
         let path = display_on_pty(state.clone(), stop.clone());
         install(&mut m, &ctx, first.clone(), &path, "Kea Displays").await;
         assert!(
-            matches!(m.fw.install.stage, InstallStage::Done { .. }),
+            matches!(m.enrol.stage, EnrolStage::Waiting { .. }),
             "{:?}",
             m.notice
         );
@@ -1659,7 +1815,7 @@ mod install_tests {
         let stranger = SigningKey::generate().unwrap().0;
         let stop = Arc::new(AtomicBool::new(false));
         let path = display_on_pty(state.clone(), stop.clone());
-        m.close_install();
+        m.close_enrol();
         install(&mut m, &ctx, package(&stranger, None), &path, "Weka Works").await;
         let n = m.notice.as_ref().unwrap();
         assert_eq!(
@@ -1669,7 +1825,7 @@ mod install_tests {
         assert!(
             n.detail.contains("This display trusts another maker's firmware")
                 && n.detail
-                    .contains("Only Install firmware, which erases the display"),
+                    .contains("Only installing firmware over USB, which erases the display"),
             "{}",
             n.detail
         );

@@ -49,6 +49,8 @@ pub struct Dialog<V: View> {
     title: SharedString,
     width: Width,
     steps: Vec<SharedString>,
+    /// Which of `steps` is lit.
+    named: usize,
     step: usize,
     over: bool,
     start_on: Option<SharedString>,
@@ -67,6 +69,7 @@ impl<V: View> Dialog<V> {
             title: title.into(),
             width: Width::Normal,
             steps: Vec::new(),
+            named: 0,
             step: 0,
             over: false,
             start_on: None,
@@ -83,16 +86,15 @@ impl<V: View> Dialog<V> {
         self
     }
 
-    /// A wizard's step names above the title, and the current one, counted from 0. The one Add a
-    /// display wizard will use it.
-    #[allow(dead_code)]
+    /// A wizard's step names above the title, and the current one, counted from 0.
     pub fn steps(mut self, names: &[&str], now: usize) -> Self {
         self.steps = names.iter().map(|n| n.to_string().into()).collect();
-        self.step = now;
+        (self.named, self.step) = (now, now);
         self
     }
 
-    /// The step a dialog is on, counted from 0, where it doesn't show their names. Each opens at its top.
+    /// The screen a dialog is on, counted from 0, where it doesn't show names for them or one name has more
+    /// than one. Each opens at its top.
     pub fn at(mut self, step: usize) -> Self {
         self.step = step;
         self
@@ -208,7 +210,7 @@ impl<V: View> Dialog<V> {
                             .px(px(SPACE_DIALOG))
                             .pt(px(18.0))
                             .when(!self.steps.is_empty(), |d| {
-                                d.child(step_names(self.steps, self.step))
+                                d.child(step_names(self.steps, self.named))
                             })
                             .child(text::dialog_title(self.title)),
                     )

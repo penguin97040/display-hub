@@ -1180,7 +1180,7 @@ impl Model {
 mod tests {
     use super::super::tests::{connected, display, page, refresh, with_content};
     use super::*;
-    use crate::model::{EnrolStage, InstallStage, PendingKeys};
+    use crate::model::{EnrolStage, PendingKeys};
     use crate::model::{Failure, Outcome};
     use hub_client::ClientError;
     use serde_json::json;
@@ -1593,8 +1593,8 @@ mod tests {
             let (loaded, _) = crate::firmware::tests::usb_package("esp32s3", false);
             m.open_install();
             m.take_loaded(loaded);
-            m.fw.install.ssid.set("Home");
-            m.fw.install.password.set("correct horse");
+            m.enrol.ssid.set("Home");
+            m.enrol.password.set("correct horse");
         };
         let open: [&dyn Fn(&mut Model); 12] = [
             &|m| m.open_new_page(),
@@ -1623,12 +1623,12 @@ mod tests {
         ];
         let nothing_open = |m: &Model| {
             assert!(!m.add.open && m.add.form.is_none() && m.add.helper_page.is_none());
-            assert!(!m.helper.open && !m.enrol.open && !m.fw.install.open && !m.fw.publisher_open);
+            assert!(!m.helper.open && !m.enrol.open && !m.enrol.open && !m.fw.publisher_open);
             assert!(m.confirm.is_none());
             // Nor is anything left that was made with the old pairing.
             assert!(m.enrol.bundle.is_none() && m.pending_firmware.is_none());
-            assert!(m.enrol.stage == EnrolStage::Form && m.fw.install.stage == InstallStage::Choose);
-            assert!(m.fw.install.loaded.is_none() && m.fw.install.password.text.is_empty());
+            assert!(m.enrol.stage == EnrolStage::Find && m.enrol.ssid.text.is_empty());
+            assert!(m.enrol.loaded.is_none() && m.enrol.password.text.is_empty());
         };
         for open in open {
             let (mut m, now) = connected(two());

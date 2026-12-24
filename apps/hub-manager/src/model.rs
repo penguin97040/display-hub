@@ -37,8 +37,10 @@ use crate::shown::{kind_label, origin_text, Shown};
 mod editing;
 pub mod pi_install;
 mod updates;
+mod wizard;
 pub use editing::*;
 pub use updates::*;
+pub use wizard::*;
 
 /// The most pages the hub holds. Each display shows at most its first ten ticked ones. This is the
 /// hub's own limit (`hubd::store::MAX_STORED_PAGES`); a test keeps the two equal, and the hub
@@ -123,6 +125,8 @@ pub struct Refresh {
 pub struct PortInfo {
     pub name: String,
     pub description: String,
+    /// It is a USB one, as a display's is.
+    pub usb: bool,
 }
 
 /// Work for the worker. `Debug` never shows a secret.
@@ -173,7 +177,6 @@ pub enum Op {
     RevokeHelper {
         id: String,
     },
-    ListPorts,
     SendUsb {
         port: String,
         bundle: Bundle,
@@ -251,7 +254,6 @@ pub enum Outcome {
         refresh: Option<Refresh>,
     },
     GuideSaved,
-    Ports(Vec<PortInfo>),
     Sent(UsbDisplay),
     Saved(PathBuf),
     Forgotten,
@@ -342,7 +344,6 @@ pub enum Busy {
         feed: Option<FeedSteps>,
     },
     Enrolling,
-    Ports,
     Sending {
         port: String,
         /// Whether keys from an install were waiting: sent with these details (`Some(true)`), or
@@ -372,7 +373,6 @@ impl Busy {
             Busy::Offering { .. } => "Offering the update",
             Busy::Adding { .. } => "Adding",
             Busy::Enrolling => "Preparing setup details",
-            Busy::Ports => "Looking for USB ports",
             Busy::Sending { .. } => "Sending over USB",
             Busy::SavingFile => "Saving the file",
             Busy::SavingGuide => "Saving",
@@ -833,79 +833,6 @@ pub struct AddFlow {
     pub feed: Option<FeedSteps>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EnrolStage {
-    Form,
-    /// Setup details are ready to send.
-    Ready,
-    /// Sent over USB or saved; waiting for the display to check in.
-    Waiting {
-        how: String,
-    },
-    Joined {
-        name: String,
-    },
-}
-
-pub struct Enrol {
-    pub open: bool,
-    pub stage: EnrolStage,
-    pub name: Field,
-    pub ssid: Field,
-    pub password: Field,
-    pub other_port: Field,
-    pub ports: Vec<PortInfo>,
-    /// Whether the ports have been looked for since the setup details were made.
-    pub scanned: bool,
-    pub bundle: Option<Bundle>,
-    pub known: Vec<String>,
-    /// The Wi-Fi details that were checked, while the hub makes the setup details they go in. The boxes
-    /// can be changed meanwhile.
-    checked_wifi: Option<Wifi>,
-    /// The name in the setup details, which is what the hub calls the display once it joins.
-    called: Option<String>,
-    /// What this one was before its firmware was installed again: the hub gives it a new id, and keeps the
-    /// old one's card.
-    pub(crate) replaces: Option<Replaced>,
-    /// What this leaves undone, for the window to say once the dialog has closed.
-    left: Option<Guidance>,
-    /// Tells these setup details from any others, for [`Picked::SetupFile`].
-    pub details: u32,
-}
-
-/// The display that a reinstall was started from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Replaced {
-    pub id: String,
-    /// When the install began, by the hub's clock. The install may have gone to another board, so if this
-    /// display has checked in since, it is still in use.
-    pub since: Option<Timestamp>,
-}
-
-impl Default for Enrol {
-    fn default() -> Self {
-        let mut name = Field::new(48);
-        name.set("Desk");
-        Self {
-            open: false,
-            stage: EnrolStage::Form,
-            name,
-            ssid: Field::new(32),
-            password: Field::secret(63),
-            other_port: Field::new(256),
-            ports: Vec::new(),
-            scanned: false,
-            bundle: None,
-            known: Vec::new(),
-            checked_wifi: None,
-            called: None,
-            replaces: None,
-            left: None,
-            details: 0,
-        }
-    }
-}
-
 /// One page as the Pages list shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageRow {
@@ -1117,7 +1044,13 @@ pub struct Model {
     error_told: Cell<bool>,
     /// More to do about a pairing string that didn't work.
     pub pairing_help: Option<PairingHelp>,
+    /// Add a display.
     pub enrol: Enrol,
+    /// The ports are being listed now.
+    listing: bool,
+    /// The port that is being asked what is on it, and the number of the dialog that asked. It goes on
+    /// after that dialog closes, and until it ends nothing else may use the port.
+    probing: Option<(String, u32)>,
     pub helper: HelperForm,
     /// The person closed the setup checklist (kept in `manager.json`).
     pub guide_dismissed: bool,
@@ -1184,7 +1117,7 @@ pub fn is_pairing_string(text: &str) -> bool {
 pub enum Picked {
     /// Save the setup details here: the ones with this number ([`Enrol::details`]).
     SetupFile(PathBuf, u32),
-    /// Install this package over USB, in the dialog with this number ([`InstallFlow::opened`]).
+    /// Install this package over USB, in the dialog with this number ([`Enrol::opened`]).
     Package(PathBuf, u32),
     /// Add this package to the hub.
     Upload(PathBuf),
@@ -1259,6 +1192,8 @@ impl Model {
             error_told: Cell::new(false),
             pairing_help: None,
             enrol: Enrol::default(),
+            listing: false,
+            probing: None,
             helper: HelperForm::blank(),
             guide_dismissed: false,
             guide_save_pending: None,
@@ -1633,7 +1568,6 @@ impl Model {
         self.fw.label_edit = None;
         self.key_details = None;
         self.pick_lost = self.picked.take();
-        self.fw.install = InstallFlow::default();
         self.enrol = Enrol::default();
         self.pending_firmware = None;
         self.drop_form_notice();
@@ -1732,12 +1666,6 @@ impl Model {
             return;
         }
         // Drawn over whichever section is showing.
-        if self.fw.install.open {
-            if idle {
-                self.close_install();
-            }
-            return;
-        }
         if self.enrol.open {
             if idle {
                 self.close_enrol();
@@ -1849,8 +1777,7 @@ impl Model {
 
     /// What is wrong with the form in view.
     pub fn form_error(&self) -> Option<&FormError> {
-        let on_pages =
-            self.connected() && self.section == Section::Pages && !self.enrol.open && !self.fw.install.open;
+        let on_pages = self.connected() && self.section == Section::Pages && !self.enrol.open;
         if !on_pages {
             // A key's name is typed on a page one can leave, unlike a dialog.
             let naming = (self.section, self.settings_tab) == (Section::Settings, SettingsTab::Advanced);
@@ -1890,11 +1817,7 @@ impl Model {
 
     /// Whether the form in view is in a dialog, rather than on a section's own page.
     pub fn form_in_dialog(&self) -> bool {
-        self.fw.install.open
-            || self.enrol.open
-            || self.helper.open
-            || self.fw.publisher_open
-            || self.new_page_shown()
+        self.enrol.open || self.helper.open || self.fw.publisher_open || self.new_page_shown()
     }
 
     /// Displays that joined the hub since setup details that may have reached the display just
@@ -2335,8 +2258,8 @@ impl Model {
 
     /// What closing the window now would interrupt or lose, if anything.
     fn closing_loses(&self) -> Option<Closing> {
-        let leaves = match (&self.fw.install.stage, self.setup_unfinished()) {
-            (InstallStage::Running { port }, _) => Some(Unfinished::Installing { port: port.clone() }),
+        let leaves = match (&self.enrol.stage, self.setup_unfinished()) {
+            (EnrolStage::Installing { port }, _) => Some(Unfinished::Installing { port: port.clone() }),
             (_, Some((name, unsure))) => Some(Unfinished::Setup { name, unsure }),
             _ => match &self.busy {
                 Some(Busy::Sending { port, .. }) => Some(Unfinished::Sending { port: port.clone() }),
@@ -2380,43 +2303,39 @@ impl Model {
         }
     }
 
-    /// Opens Add a display, on an empty form.
-    pub fn open_enrol(&mut self) {
-        self.pending_firmware = None;
-        self.enrol = Enrol {
-            open: true,
-            ..Enrol::default()
-        };
-        // Its form says what is wrong with it in the notice's place, so nothing older may be there.
-        self.clear_said();
-    }
-
+    /// Asks the hub for setup details with the name and network typed in.
     pub fn create_setup(&mut self) -> Option<Op> {
-        let Some(name) = clean_title(self.enrol.name.trimmed()) else {
-            return self.wrong(FieldId::EnrolName, NAME_A_DISPLAY);
-        };
-        let wifi = match self.enrol_wifi() {
+        let (name, wifi) = match self.typed_details() {
+            Ok(typed) => typed,
             Err(e) => return self.refuse(Refusal::Field(e)),
-            Ok(None) if self.pending_firmware.is_some() => {
-                return self.wrong(
-                    FieldId::Ssid,
-                    "Enter the Wi-Fi network's name. Installing erased the display's Wi-Fi settings, so it needs them \
-                     again.",
-                )
-            }
-            Ok(wifi) => wifi,
         };
         let op = self.start_asked(Busy::Enrolling, Op::NewEnrolment { name: name.clone() })?;
-        self.enrol.checked_wifi = wifi;
+        self.enrol.checked_wifi = Some(wifi);
         self.enrol.called = Some(name);
         Some(op)
     }
 
-    fn enrol_wifi(&self) -> Result<Option<Wifi>, FormError> {
-        wifi_of(
-            (FieldId::Ssid, &self.enrol.ssid),
-            (FieldId::Password, &self.enrol.password),
-        )
+    /// The display's name and its Wi-Fi details, checked. The network is always needed: an install erases
+    /// it, and whether a display already has one, the app can't tell.
+    fn typed_details(&self) -> Result<(String, Wifi), FormError> {
+        let e = &self.enrol;
+        let name = clean_title(e.name.trimmed())
+            .ok_or_else(|| FormError::new(Some(FieldId::EnrolName), NAME_A_DISPLAY))?;
+        let wifi = wifi_of((FieldId::Ssid, &e.ssid), (FieldId::Password, &e.password))?;
+        let why = if self.pending_firmware.is_some() {
+            "Installing erased the display's Wi-Fi settings, so it needs them again."
+        } else if self.installs() {
+            "Installing erases the display's Wi-Fi settings, so it needs them again."
+        } else {
+            "Without it the display can't reach the hub."
+        };
+        let missing = || {
+            FormError::new(
+                Some(FieldId::Ssid),
+                format!("Enter the Wi-Fi network's name. {why}"),
+            )
+        };
+        Ok((name, wifi.ok_or_else(missing)?))
     }
 
     /// Goes back to the form once the setup details run out, as the hub won't take them any more. True if
@@ -2434,13 +2353,13 @@ impl Model {
             Some(p) => (
                 "The setup details have run out",
                 format!(
-                    "{} If it doesn't, create new ones, and type your Wi-Fi details again too.",
+                    "{} If it doesn't, type your Wi-Fi details again and send new ones.",
                     p.look_for_it()
                 ),
             ),
             None => (
                 "The setup details ran out before they were sent",
-                "Create new ones. Type your Wi-Fi details again too, as the app doesn't keep them.".into(),
+                "Type your Wi-Fi details again to make new ones, as the app doesn't keep them.".into(),
             ),
         };
         self.problem(Guidance {
@@ -2497,28 +2416,10 @@ impl Model {
         )
     }
 
-    pub fn list_ports(&mut self) -> Option<Op> {
-        self.start(Busy::Ports, Op::ListPorts)
-    }
-
-    /// The Look again button. The app looks by itself too, and what was last said must stay for that.
-    pub fn look_again(&mut self) -> Option<Op> {
-        self.start_asked(Busy::Ports, Op::ListPorts)
-    }
-
-    /// Looks for ports once, as soon as setup details are ready.
-    pub fn first_scan(&mut self) -> Option<Op> {
-        if self.enrol.stage == EnrolStage::Ready && !self.enrol.scanned && self.busy.is_none() {
-            self.enrol.scanned = true;
-            return self.list_ports();
-        }
-        None
-    }
-
     pub fn send_usb(&mut self, port: &str) -> Option<Op> {
         let bundle = self.enrol.bundle.clone()?;
         let port = self.listed_port(port);
-        if port.is_empty() || self.busy.is_some() {
+        if port.is_empty() || self.busy.is_some() || self.port_taken(&port) {
             return None;
         }
         // Keys from an install go only to the port it was installed through: on any other port
@@ -2540,6 +2441,20 @@ impl Model {
             p.known.clone_from(&self.enrol.known);
         }
         Some(op)
+    }
+
+    /// Whether a port can't be used yet, as the app is still asking what is on it. Says so.
+    fn port_taken(&mut self, port: &str) -> bool {
+        let taken = self.port_in_use(port);
+        if taken {
+            self.problem(Guidance {
+                tone: Tone::Problem,
+                title: format!("The app is still checking {port}"),
+                detail: "That takes up to 10 seconds. Then try again.".into(),
+                next: Next::None,
+            });
+        }
+        taken
     }
 
     /// The port someone chose or typed, called what the list calls it if it is there.
@@ -2592,7 +2507,7 @@ impl Model {
         }
         // Not if the dialog it was for has closed or moved on since: a setup file's one-time secret may be
         // used by now, or another display's.
-        let (enrol, install) = (&self.enrol, &self.fw.install);
+        let enrol = &self.enrol;
         match self.picked.take()? {
             Picked::SetupFile(path, details)
                 if enrol.open && enrol.stage == EnrolStage::Ready && enrol.details == details =>
@@ -2600,7 +2515,7 @@ impl Model {
                 self.save_bundle(path)
             }
             Picked::Package(path, opened)
-                if install.open && install.stage == InstallStage::Choose && install.opened == opened =>
+                if enrol.open && enrol.stage == EnrolStage::Choose && enrol.opened == opened =>
             {
                 self.load_package(PackageSource::File(path))
             }
@@ -2705,7 +2620,9 @@ impl Model {
         };
         let (name, unsure) = (p.name.clone(), p.unsure);
         self.stop_setup(&name, unsure);
-        self.enrol.open = true;
+        let left = self.notice.take();
+        self.open_enrol();
+        self.notice = left;
     }
 
     /// The setup details' expiry, by the hub's clock.
@@ -3004,12 +2921,8 @@ impl Model {
             self.lists_told = false;
         }
         if let EnrolStage::Waiting { .. } = self.enrol.stage {
-            // One added from another computer may be new here too, so it has to have the right name.
-            let called = self.enrol.called.as_ref();
-            let is_it = |d: &&DisplayView| {
-                !self.enrol.known.contains(&d.id) && called.is_none_or(|name| d.name == *name)
-            };
-            if let Some(d) = r.displays.iter().find(is_it) {
+            // With more than one that could be it, the app can't say that any of them is.
+            if let [d] = self.may_be_it(&r.displays)[..] {
                 self.enrol.stage = EnrolStage::Joined { name: d.name.clone() };
                 self.enrol.bundle = None;
                 self.pending_firmware = None;
@@ -3228,6 +3141,7 @@ impl Model {
                 unreadable = self.take_refresh_opt(refresh, now);
                 let wifi = self.enrol.checked_wifi.take();
                 let port = self.bundle_port();
+                let to_a_port = self.enrol.route != Route::File && self.enrol.port.is_some();
                 match hub_client::provisioning::bundle(&grant, self.bundle_hosts(), port, wifi) {
                     Ok(b) => {
                         // The password isn't kept, nor the network's name: with a name alone, the form
@@ -3239,7 +3153,7 @@ impl Model {
                         self.enrol.bundle = Some(b);
                         self.enrol.details = self.next_number();
                         self.enrol.stage = EnrolStage::Ready;
-                        self.enrol.scanned = false;
+                        self.enrol.send_next = to_a_port;
                         self.enrol.known = self.displays().iter().map(|d| d.id.clone()).collect();
                     }
                     Err(e) => {
@@ -3270,25 +3184,20 @@ impl Model {
                 }
             }
             Ok(Outcome::GuideSaved) => {}
-            Ok(Outcome::Ports(p)) => {
-                self.enrol.ports = p;
-                self.enrol.scanned = true;
-                self.fw.install.scanned = true;
-            }
             Ok(Outcome::Sent(display)) => {
                 let (port, keys) = match busy {
                     Some(Busy::Sending { port, keys }) => (port, keys),
                     _ => (String::new(), None),
                 };
-                self.enrol.stage = EnrolStage::Waiting {
-                    how: format!("Sent to {port}"),
-                };
+                self.wait_for_it(format!("Sent to {port}"), Some(display.device.clone()), now);
                 // Any keys waiting from an install went with these setup details, or were left out: either
                 // way they are done with. The display they were for isn't, if this may be another.
                 let installed = self.pending_firmware.take();
                 if let Some(p) = installed.filter(|p| !same_port(&p.port, &port)) {
                     let left = guidance::sent_elsewhere(&p.name, &p.port, &port, p.unsure);
                     self.enrol.left = Some(left.clone());
+                    // No firmware went on the one it is waiting for now.
+                    self.enrol.route = Route::Send;
                     self.notice = Some(left);
                     return unreadable;
                 }
@@ -3317,13 +3226,13 @@ impl Model {
                     ),
                     _ => String::new(),
                 };
-                self.enrol.stage = EnrolStage::Waiting {
-                    how: format!("Saved to {}", path.display()),
-                };
+                // The password has left the wizard, and so has this.
+                self.enrol.route = Route::File;
+                self.wait_for_it(format!("Saved to {}", path.display()), None, now);
                 self.notice = Some(Guidance::done(
                     "Setup file saved",
                     format!(
-                        "It holds a one-time secret and any Wi-Fi password. Delete it once the display has \
+                        "It holds a one-time secret and your Wi-Fi password. Delete it once the display has \
                          checked in.{keys}"
                     ),
                 ));
@@ -3334,8 +3243,11 @@ impl Model {
                 let bundled = self.fw.bundled.take();
                 // A file window opened before this may still be open.
                 let numbered = self.numbered;
+                // And the ports may still be being looked at.
+                let (listing, probing) = (self.listing, self.probing.take());
                 *self = Model::new(None, &name).with_bundled(bundled);
                 self.numbered = numbered;
+                (self.listing, self.probing) = (listing, probing);
                 self.notice = Some(Guidance::done(
                     "Disconnected from the hub",
                     "Paste a new pairing string to connect again.",
@@ -3698,7 +3610,7 @@ pub fn parse_duration(s: &str) -> Result<Option<i64>, ()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hub_core::api::HubIdentity;
     use hub_core::StoredContent;
@@ -3772,7 +3684,7 @@ mod tests {
         }
     }
 
-    pub(super) fn connected(pages: Vec<PageView>) -> (Model, Instant) {
+    pub(crate) fn connected(pages: Vec<PageView>) -> (Model, Instant) {
         let hub = SavedHub::new(
             "192.168.1.20",
             8443,
@@ -4127,6 +4039,7 @@ mod tests {
     fn a_secret_from_the_hub_is_kept_when_the_refresh_after_it_failed() {
         let (mut m, now) = connected(vec![]);
         m.enrol.name.set("Desk");
+        m.enrol.ssid.set("Home");
         let Some(Op::NewEnrolment { .. }) = m.create_setup() else {
             panic!("enrol")
         };
@@ -4863,12 +4776,7 @@ mod tests {
         );
         assert_eq!(m.setup_expires_in(now), Some(600));
 
-        assert!(matches!(m.first_scan(), Some(Op::ListPorts)));
-        m.finish(Ok(Outcome::Ports(vec![])), now);
-        assert!(
-            m.first_scan().is_none(),
-            "no ports found is an answer, not a reason to look forever"
-        );
+        assert!(m.first_send().is_none(), "no port was chosen for them");
         let Some(Op::SendUsb { port, .. }) = m.send_usb("COM3") else {
             panic!("send")
         };
@@ -4888,7 +4796,7 @@ mod tests {
             id: "d-1".into(),
             name: "Desk".into(),
             enrolled_at: ts("2026-11-10T20:01:00Z"),
-            last_seen_at: None,
+            last_seen_at: Some(ts("2026-11-10T20:01:00Z")),
             device: None,
             pages: None,
             firmware: None,
@@ -5023,6 +4931,9 @@ mod tests {
         let with = |shown: &[(&str, &str)]| {
             let mut r = refresh(vec![]);
             r.displays = shown.iter().map(|(id, name)| display(id, name)).collect();
+            for d in &mut r.displays {
+                d.last_seen_at = Some(ts("2026-11-10T20:00:00Z"));
+            }
             Ok(Outcome::Refreshed(Some(r)))
         };
         // Someone adds one from another computer before these details are sent.

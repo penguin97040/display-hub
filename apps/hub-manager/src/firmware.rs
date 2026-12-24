@@ -804,7 +804,7 @@ impl ProgressCell {
         }
     }
 
-    fn written(&self, written: u64, total: u64) {
+    pub(crate) fn written(&self, written: u64, total: u64) {
         if let Ok(mut p) = self.0.lock() {
             p.written = written;
             p.total = total;

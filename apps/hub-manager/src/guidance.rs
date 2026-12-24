@@ -374,8 +374,8 @@ pub fn from_usb(e: &UsbError) -> Guidance {
         ),
         UsbError::FirmwareKeysLocked => (
             "This display trusts another maker's firmware",
-            "So it refused these setup details. Only Install firmware, which erases the display, can change whose \
-             firmware it accepts."
+            "So it refused these setup details. Only installing firmware over USB, which erases the display, can \
+             change whose firmware it accepts."
                 .into(),
         ),
         UsbError::StorageFailed(why) => ("The display couldn't save the setup details", said(why)),
@@ -435,12 +435,29 @@ pub fn sent_elsewhere(name: &str, from: &str, to: &str, unsure: bool) -> Guidanc
     )
 }
 
-/// The warning that firmware isn't made for the hardware of the display it is to go on, by its name.
-pub fn wrong_hardware(name: &str) -> String {
+/// The warning that firmware isn't made for the display it is to go on: `whose` says "Hall's hardware".
+pub fn wrong_hardware(whose: &str) -> String {
     format!(
-        "This firmware isn't made for {name}'s hardware. It may not start, or its screen may stay blank. Go on only \
+        "This firmware isn't made for {whose}. It may not start, or its screen may stay blank. Go on only \
          if its maker says it works on this display."
     )
+}
+
+/// A display that hasn't checked in after a few minutes: what is so, then what to do. The app only knows
+/// that nothing came.
+pub fn not_checked_in() -> (&'static str, &'static str) {
+    (
+        "Not checked in yet.",
+        "Look at the display's own screen for how it is getting on. If it hasn't joined your Wi-Fi, the network's \
+         name or password may be mistyped, or the network may be 5 GHz only. To type them again, hold the display's \
+         BOOT button for 10 seconds, which clears its settings, then set it up again. That doesn't install its \
+         firmware again.",
+    )
+}
+
+/// Why a port couldn't be used, as a sentence.
+pub fn port_failed(why: &str) -> String {
+    format!("{}.", sentence(one_line(why).trim_end_matches('.')))
 }
 
 /// An error's words, to stand as a sentence of their own.
@@ -500,8 +517,8 @@ pub fn from_install(e: &InstallError, port: &str) -> Guidance {
         InstallError::Board { error, .. } => match error {
             BoardError::NoBoard(_) => (
                 format!("No board found on {on}"),
-                "Check the cable is plugged in and is a data cable (some cables only charge), then choose Look \
-                 again and pick the board's port."
+                "Check the cable is plugged in and is a data cable (some cables only charge), then try \
+                 again. If its port has changed, go back and choose the new one."
                     .to_string(),
             ),
             BoardError::Busy(_) => (
@@ -739,23 +756,56 @@ pub fn offer_words(
     }
 }
 
-/// A step of a USB install, for the progress line.
-pub fn install_step(p: &Progress) -> String {
-    match &p.step {
-        Step::Connecting => "Connecting to the board's loader".into(),
-        Step::Erasing => "Erasing the whole flash. This can take a minute or two.".into(),
-        Step::Writing { name, index, count } => {
-            let percent = (p.written * 100).checked_div(p.total).unwrap_or(0);
-            // "The app" is this one, to whoever reads it.
-            let what = if name == "app" {
-                "the firmware"
-            } else {
-                name.as_str()
-            };
-            format!("Writing {what} ({index} of {count}). {percent}% written.")
-        }
-        Step::Restarting => "Restarting the board into the new firmware".into(),
-        Step::SettingUp => "Sending the setup details and the maker's keys to the display".into(),
+/// The stages of a USB install as the wizard lists them, and which one it is at, counted from 0. The last
+/// is after the install itself: `waiting` for the display's first check-in.
+pub fn install_stages(p: &Progress, waiting: bool) -> (Vec<String>, usize) {
+    let now = match &p.step {
+        _ if waiting => 4,
+        Step::Connecting => 0,
+        Step::Erasing => 1,
+        Step::Writing { .. } => 2,
+        Step::Restarting | Step::SettingUp => 3,
+    };
+    let installing = if now == 2 && p.total > 0 {
+        format!(
+            "Installing the firmware: {} of {}",
+            size_text(p.written),
+            size_text(p.total)
+        )
+    } else {
+        "Installing the firmware".into()
+    };
+    let connecting = if now == 0 {
+        "Connecting to the display (nothing is erased yet)"
+    } else {
+        "Connecting to the display"
+    };
+    let stages = vec![
+        connecting.into(),
+        "Erasing the display".into(),
+        installing,
+        "Restarting, and sending its setup details".into(),
+        "Waiting for its first check-in".into(),
+    ];
+    (stages, now)
+}
+
+/// The same for a display that keeps its firmware.
+pub fn setup_stages(waiting: bool) -> (Vec<String>, usize) {
+    let stages = vec![
+        "Sending its setup details".into(),
+        "Waiting for its first check-in".into(),
+    ];
+    (stages, usize::from(waiting))
+}
+
+/// How much of the firmware is written, from 0 to 1.
+pub fn install_done(p: &Progress) -> f32 {
+    match p.step {
+        Step::Connecting | Step::Erasing => 0.0,
+        Step::Writing { .. } if p.total == 0 => 0.0,
+        Step::Writing { .. } => (p.written as f64 / p.total as f64) as f32,
+        Step::Restarting | Step::SettingUp => 1.0,
     }
 }
 
@@ -774,26 +824,42 @@ mod tests {
     }
 
     #[test]
-    fn writing_names_the_part_and_never_calls_it_the_app() {
-        let writing = |name: &str, index, written| {
-            install_step(&Progress {
-                step: Step::Writing {
-                    name: name.into(),
-                    index,
-                    count: 4,
-                },
-                written,
-                total: 200,
-            })
+    fn an_install_shows_its_five_stages_and_only_the_firmware_has_a_figure() {
+        let at = |step, written| Progress {
+            step,
+            written,
+            total: 2 << 20,
         };
+        let writing = Step::Writing {
+            name: "app".into(),
+            index: 3,
+            count: 4,
+        };
+        let shown = |p: &Progress, waiting| {
+            let (stages, now) = install_stages(p, waiting);
+            assert_eq!(stages.len(), 5);
+            (stages[now].clone(), install_done(p))
+        };
+        let (words, done) = shown(&at(Step::Connecting, 0), false);
+        assert!(words.contains("nothing is erased yet") && done == 0.0, "{words}");
         assert_eq!(
-            writing("app", 3, 50),
-            "Writing the firmware (3 of 4). 25% written."
+            shown(&at(Step::Erasing, 0), false),
+            ("Erasing the display".into(), 0.0)
         );
-        assert_eq!(
-            writing("bootloader", 1, 200),
-            "Writing bootloader (1 of 4). 100% written."
-        );
+        let (words, done) = shown(&at(writing, 1 << 20), false);
+        assert!(words.ends_with("1.0 MB of 2.0 MB") && done == 0.5, "{words}");
+        for step in [Step::Restarting, Step::SettingUp] {
+            let (words, done) = shown(&at(step, 2 << 20), false);
+            assert!(words.starts_with("Restarting") && done == 1.0, "{words}");
+        }
+        let (words, _) = shown(&at(Step::SettingUp, 2 << 20), true);
+        assert_eq!(words, "Waiting for its first check-in");
+        // That nothing is erased stops being so.
+        let (stages, _) = install_stages(&at(Step::Erasing, 0), false);
+        assert_eq!(stages[0], "Connecting to the display");
+        // The same last stage for a display that keeps its firmware.
+        let (stages, now) = setup_stages(true);
+        assert_eq!(stages[now], words);
     }
 
     #[test]

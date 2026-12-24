@@ -61,9 +61,7 @@ pub use menu::Menu;
 pub use nav::{screen_head, Tab, TopBar};
 use scroll::ruled_scroll_area;
 pub use scroll::scroll_area;
-pub use status::{dot, live_pill, pill, step_strip, Notice, Tone};
-#[cfg(feature = "dev-gallery")]
-pub use status::{progress, step_rail};
+pub use status::{dot, live_pill, pill, progress, step_rail, step_strip, Notice, Tone};
 
 use crate::field::Field;
 use tokens::*;

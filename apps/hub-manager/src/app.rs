@@ -27,6 +27,7 @@ mod hub;
 mod pages;
 mod settings_view;
 mod setup;
+mod wizard;
 
 #[cfg(feature = "dev-gallery")]
 pub(crate) use settings_view::NOTHING_SECRET;
@@ -58,6 +59,8 @@ pub struct Manager {
     over: Option<Over>,
     /// The field last scrolled to because something is wrong with it.
     wrong: Option<FieldId>,
+    /// The timer that looks at the ports is running.
+    watching: bool,
     smoke_test: bool,
 }
 
@@ -116,6 +119,7 @@ impl Manager {
             previewing: HashMap::new(),
             over: None,
             wrong: None,
+            watching: false,
             smoke_test: false,
         }
     }
@@ -149,12 +153,10 @@ impl Manager {
                 .unwrap_or_else(|e| Err(Failure::File(format!("the worker stopped: {e}"))));
             let _ = this.update(cx, |this, cx| {
                 this.model.finish(result, Instant::now());
-                // Setup details are ready: look for the display's USB port straight away.
                 let op = this
                     .model
                     .take_picked()
-                    .or_else(|| this.model.first_scan())
-                    .or_else(|| this.model.first_install_scan())
+                    .or_else(|| this.model.first_send())
                     .or_else(|| this.model.save_guide_if_pending())
                     .or_else(|| this.model.save_due_ticks());
                 this.run(op, cx);
@@ -187,18 +189,13 @@ impl Manager {
             | FieldId::ListText(_)
             | FieldId::ListDetail(_)
             | FieldId::EditNote => self.model.save_edit(now),
-            FieldId::EnrolName | FieldId::Ssid | FieldId::Password => self.model.create_setup(),
-            FieldId::OtherPort => {
-                let port = self.model.enrol.other_port.text.clone();
-                self.model.send_usb(&port)
+            FieldId::EnrolName | FieldId::Ssid | FieldId::Password | FieldId::InstallMaker => {
+                self.model.submit_details()
             }
-            FieldId::InstallName
-            | FieldId::InstallSsid
-            | FieldId::InstallPassword
-            | FieldId::InstallMaker
-            | FieldId::InstallPort => {
-                let port = self.model.fw.install.other_port.text.clone();
-                self.model.ask_install(&port)
+            FieldId::OtherPort => {
+                self.model.use_typed_port();
+                self.look_at_ports(cx);
+                None
             }
             FieldId::SignerLabel => self.model.save_label(),
             FieldId::PublisherLabel => self.model.create_publisher(),
@@ -516,6 +513,7 @@ impl Render for Manager {
             }
         }
         self.model.start_drawing();
+        self.watch_ports(cx);
         let dialog = self.dialog();
         kit::screen(self, dialog, window, cx, |this, window, cx| {
             let bar = this.top_bar().draw(this, window, cx);
@@ -633,11 +631,7 @@ impl View for Manager {
             FieldId::Ssid => &mut m.enrol.ssid,
             FieldId::Password => &mut m.enrol.password,
             FieldId::OtherPort => &mut m.enrol.other_port,
-            FieldId::InstallName => &mut m.fw.install.name,
-            FieldId::InstallSsid => &mut m.fw.install.ssid,
-            FieldId::InstallPassword => &mut m.fw.install.password,
-            FieldId::InstallPort => &mut m.fw.install.other_port,
-            FieldId::InstallMaker => &mut m.fw.install.maker,
+            FieldId::InstallMaker => &mut m.enrol.maker,
             FieldId::SignerLabel => &mut m.fw.label_edit.as_mut()?.field,
             FieldId::PublisherLabel => &mut m.fw.publisher_label,
         })

@@ -1,7 +1,7 @@
 //! The real Displays section and its dialogs, from made-up answers of a made-up hub.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, AnyView, App, Window};
 use hub_client::usb::{UsbDisplay, UsbError};
@@ -23,7 +23,8 @@ use crate::firmware::{
 };
 use crate::kit;
 use crate::model::{
-    Busy, EnrolStage, Failure, InstallStage, Model, Outcome, PendingKeys, PortInfo, Refresh, Replaced, Shelf,
+    Busy, EnrolStage, Failure, Model, Outcome, PendingKeys, PortInfo, PortNews, PortOp, Refresh, Replaced,
+    Route, Shelf,
 };
 use crate::settings::SavedHub;
 
@@ -574,14 +575,112 @@ pub fn saving(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
-pub fn add(_: &mut Window, cx: &mut App) -> AnyView {
+/// What a display with this firmware says of itself over USB.
+fn on_usb(provisioned: bool) -> Result<UsbDisplay, UsbError> {
+    let device = display("new", "New", NEW, 0, &[]).view.device;
+    Ok(UsbDisplay {
+        device: device.expect("what it says of itself"),
+        provisioned,
+    })
+}
+
+type Answered = Result<UsbDisplay, UsbError>;
+
+/// Plugs these in: a port's name, whether it is USB, and what answers there, if it has yet.
+fn plug(m: &mut Model, ports: Vec<(&str, bool, Option<Answered>)>) {
+    let now = Instant::now();
+    let list = ports.iter().map(|(name, usb, _)| PortInfo {
+        name: (*name).into(),
+        description: if *usb { "USB Serial Device" } else { "Serial port" }.into(),
+        usb: *usb,
+    });
+    let list: Vec<PortInfo> = list.collect();
+    let mut said: HashMap<&str, Option<Answered>> = ports.into_iter().map(|(p, _, a)| (p, a)).collect();
+    while let Some(op) = m.port_work(now) {
+        let news = match op {
+            PortOp::List => PortNews::List(list.clone()),
+            PortOp::Probe(port) => match said.remove(port.as_str()).flatten() {
+                Some(said) => PortNews::Probe { port, said },
+                None => return,
+            },
+        };
+        m.port_news(news, now);
+    }
+}
+
+/// Add a display, with this on COM5.
+fn finding(answer: Option<Answered>, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
             m.open_enrol();
+            plug(m, vec![("COM5", true, answer)]);
         },
         cx,
     )
+}
+
+/// Add a display: one is found.
+pub fn add(_: &mut Window, cx: &mut App) -> AnyView {
+    finding(Some(on_usb(false)), cx)
+}
+
+/// Nothing is plugged in but a port that isn't USB.
+pub fn add_nothing(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol();
+            plug(m, vec![("COM1", false, None)]);
+        },
+        cx,
+    )
+}
+
+pub fn add_checking(_: &mut Window, cx: &mut App) -> AnyView {
+    finding(None, cx)
+}
+
+pub fn add_silent(_: &mut Window, cx: &mut App) -> AnyView {
+    finding(Some(Err(UsbError::NoAnswer)), cx)
+}
+
+pub fn add_set_up(_: &mut Window, cx: &mut App) -> AnyView {
+    finding(Some(on_usb(true)), cx)
+}
+
+pub fn add_port_busy(_: &mut Window, cx: &mut App) -> AnyView {
+    finding(Some(Err(UsbError::Port("Access is denied.".into()))), cx)
+}
+
+/// Several things, none of which the app can say is a display.
+pub fn add_several(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol();
+            plug(
+                m,
+                vec![
+                    ("COM5", true, Some(Err(UsbError::NoAnswer))),
+                    ("COM6", true, Some(Err(UsbError::Unexpected))),
+                    ("COM7", true, None),
+                ],
+            );
+        },
+        cx,
+    )
+}
+
+/// One that is found, on the step after.
+fn found(m: &mut Model) {
+    m.open_enrol();
+    plug(m, vec![("COM5", true, Some(on_usb(false)))]);
+    m.find_go_on();
+}
+
+pub fn add_details(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, found, cx)
 }
 
 /// The form with a mistake in it.
@@ -589,33 +688,145 @@ pub fn add_problem(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol();
+            found(m);
             m.enrol.name.clear();
-            m.create_setup();
+            m.submit_details();
         },
         cx,
     )
 }
 
-fn ports() -> Vec<PortInfo> {
-    vec![PortInfo {
-        name: "COM5".into(),
-        description: "USB Serial Device".into(),
-    }]
+/// The setup details for one that was found, on their way to it.
+fn sending(m: &mut Model) {
+    found(m);
+    m.enrol.stage = EnrolStage::Ready;
+    m.enrol.bundle = Some(bundle());
+    m.send_usb("COM5");
 }
 
-pub fn add_ports(_: &mut Window, cx: &mut App) -> AnyView {
+pub fn add_sending(window: &mut Window, cx: &mut App) -> AnyView {
+    let scene = after(|_, _| {}, sending, cx);
+    guarded(scene, window, cx)
+}
+
+/// They got no answer, so they can be sent again.
+pub fn add_again(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            sending(m);
+            m.finish(Err(Failure::Usb(UsbError::Stopped)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// The same, with the display unplugged since.
+pub fn add_unplugged(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            sending(m);
+            m.finish(Err(Failure::Usb(UsbError::Stopped)), Instant::now());
+            m.notice = None;
+            m.port_news(PortNews::List(Vec::new()), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// The setup details as a file: no longer the wizard.
+pub fn add_file(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
             m.open_enrol();
+            m.save_as_file();
+        },
+        cx,
+    )
+}
+
+pub fn add_file_ready(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol();
+            m.save_as_file();
             m.enrol.stage = EnrolStage::Ready;
-            m.enrol.scanned = true;
-            m.enrol.ports = ports();
             m.enrol.bundle = Some(bundle());
         },
         cx,
     )
+}
+
+/// It took its setup details this many seconds ago.
+fn waiting_for(m: &mut Model, seconds: u64) {
+    sending(m);
+    let now = Instant::now();
+    let then = now.checked_sub(Duration::from_secs(seconds)).unwrap_or(now);
+    m.finish(Ok(Outcome::Sent(on_usb(false).expect("a display"))), then);
+    m.notice = None;
+}
+
+pub fn add_waiting(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, |m| waiting_for(m, 5), cx)
+}
+
+/// It hasn't checked in after a few minutes.
+pub fn add_late(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, |m| waiting_for(m, 240), cx)
+}
+
+/// The same while the app can't reach the hub, so it can't tell.
+pub fn add_late_offline(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            waiting_for(m, 240);
+            m.online = Some(false);
+        },
+        cx,
+    )
+}
+
+/// The hub's answer with new displays called Desk, by id.
+fn joined(m: &mut Model, ids: &[&str]) {
+    let mut hub = m.last.clone().expect("the hub's answer");
+    for id in ids {
+        let every = hub.pages.iter().map(|p| p.id.clone()).collect();
+        hub.ticks.insert((*id).into(), every);
+        hub.displays.push(display(id, "Shed", NEW, 5, &[]).view);
+    }
+    m.refresh();
+    m.finish(Ok(Outcome::Refreshed(Some(hub))), Instant::now());
+}
+
+/// Shed took its setup details, and then these joined.
+fn shed(m: &mut Model, ids: &[&str]) {
+    found(m);
+    m.enrol.name.set("Shed");
+    m.enrol.ssid.set("Home");
+    m.submit_details();
+    m.busy = None;
+    m.enrol.stage = EnrolStage::Ready;
+    m.enrol.bundle = Some(bundle());
+    m.send_usb("COM5");
+    m.finish(
+        Ok(Outcome::Sent(on_usb(false).expect("a display"))),
+        Instant::now(),
+    );
+    m.notice = None;
+    joined(m, ids);
+}
+
+/// Two joined that could be it.
+pub fn add_two_joined(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, |m| shed(m, &["shed", "other"]), cx)
+}
+
+pub fn add_done(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, |m| shed(m, &["shed"]), cx)
 }
 
 /// Setup details that hold nothing.
@@ -638,19 +849,6 @@ fn bundle() -> Bundle {
     }
 }
 
-pub fn add_waiting(_: &mut Window, cx: &mut App) -> AnyView {
-    after(
-        |_, _| {},
-        |m| {
-            m.open_enrol();
-            m.enrol.stage = EnrolStage::Waiting {
-                how: "Sent the setup details to COM5".into(),
-            };
-        },
-        cx,
-    )
-}
-
 /// Another maker's package, for hardware the app doesn't know, with a key it doesn't either.
 pub(super) fn another_makers(id: char, version: &str, note: Option<&str>) -> FirmwarePackageView {
     let mut p = package(id, version, note);
@@ -663,10 +861,14 @@ pub(super) fn another_makers(id: char, version: &str, note: Option<&str>) -> Fir
 
 pub(super) const OTHER_KEY: &str = "0123456789abcdef0123456789abcdef";
 
+/// Choosing firmware to install.
 pub fn install(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |hub, _| hub.packages.push(another_makers('d', "2.4.0", None)),
-        Model::open_install,
+        |m| {
+            m.fw.bundled = Some(bundled());
+            m.open_install();
+        },
         cx,
     )
 }
@@ -678,6 +880,7 @@ pub fn reinstall(_: &mut Window, cx: &mut App) -> AnyView {
         |m| {
             m.fw.bundled = Some(bundled());
             m.open_reinstall("kitchen");
+            plug(m, vec![("COM5", true, Some(on_usb(true)))]);
         },
         cx,
     )
@@ -726,8 +929,8 @@ pub fn install_problem(_: &mut Window, cx: &mut App) -> AnyView {
         |_, _| {},
         |m| {
             choose_package(m);
-            m.fw.install.ssid.set("Home");
-            m.fw.install.password.set("short");
+            m.enrol.ssid.set("Home");
+            m.enrol.password.set("short");
             m.ask_install("COM5");
         },
         cx,
@@ -740,11 +943,10 @@ pub fn install_ready(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 fn choose_package(m: &mut Model) {
-    m.open_install();
-    m.fw.install.loaded = Some(made_up());
-    m.fw.install.stage = InstallStage::Ready;
-    m.fw.install.scanned = true;
-    m.enrol.ports = ports();
+    m.fw.bundled = Some(bundled());
+    m.open_enrol();
+    plug(m, vec![("COM5", true, Some(Err(UsbError::NoAnswer)))]);
+    m.find_go_on();
 }
 
 /// Add a display after an install whose setup details weren't sent.
@@ -847,9 +1049,17 @@ fn installed_only(m: &mut Model) {
     let loaded = made_up();
     m.open_enrol();
     m.enrol.name.set("Hall");
+    m.enrol.route = Route::Install;
     m.enrol.stage = EnrolStage::Ready;
-    m.enrol.scanned = true;
-    m.enrol.ports = ports();
+    m.port_news(
+        PortNews::List(vec![PortInfo {
+            name: "COM5".into(),
+            description: "USB Serial Device".into(),
+            usb: true,
+        }]),
+        Instant::now(),
+    );
+    m.choose_port("COM5");
     m.enrol.bundle = Some(bundle());
     m.pending_firmware = Some(PendingKeys {
         name: "Hall".into(),
@@ -934,31 +1144,55 @@ pub fn add_working(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_enrol();
-            m.create_setup();
+            found(m);
+            m.enrol.ssid.set("Home");
+            m.submit_details();
         },
         cx,
     )
 }
 
-pub fn installing(window: &mut Window, cx: &mut App) -> AnyView {
+/// Firmware going on COM5, at this step, with this many bytes written.
+fn installing_at(step: Step, written: u64, window: &mut Window, cx: &mut App) -> AnyView {
     let scene = after(
         |_, _| {},
         |m| {
-            m.open_install();
+            choose_package(m);
             let progress = ProgressCell::default();
-            progress.set(Step::Writing {
-                name: "app".into(),
-                index: 3,
-                count: 4,
-            });
-            m.fw.install.progress = progress;
-            m.fw.install.stage = InstallStage::Running { port: "COM5".into() };
+            progress.written(written, 1_843_200);
+            progress.set(step);
+            m.enrol.progress = progress;
+            m.enrol.stage = EnrolStage::Installing { port: "COM5".into() };
             m.busy = Some(Busy::Installing { port: "COM5".into() });
         },
         cx,
     );
     guarded(scene, window, cx)
+}
+
+pub fn installing(window: &mut Window, cx: &mut App) -> AnyView {
+    let step = Step::Writing {
+        name: "app".into(),
+        index: 3,
+        count: 4,
+    };
+    installing_at(step, 737_280, window, cx)
+}
+
+pub fn installing_erasing(window: &mut Window, cx: &mut App) -> AnyView {
+    installing_at(Step::Erasing, 0, window, cx)
+}
+
+/// It is installed, and hasn't checked in yet.
+pub fn installed_waiting(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            waiting_for(m, 5);
+            m.enrol.route = Route::Install;
+        },
+        cx,
+    )
 }
 
 /// The hub can't be reached while Desk is updating.
@@ -980,10 +1214,6 @@ pub fn update_offline(_: &mut Window, cx: &mut App) -> AnyView {
 /// Desk is back after its firmware was installed again.
 fn reinstalled(m: &mut Model) {
     m.open_reinstall("desk");
-    m.fw.install.stage = InstallStage::Done {
-        name: "Desk".into(),
-        port: "COM5".into(),
-    };
     m.enrol.replaces = Some(Replaced {
         id: "desk".into(),
         since: Some(now().plus_seconds(-10 * MINUTE)),
@@ -1021,8 +1251,8 @@ fn other_hardware(displays: &mut [Shown]) {
 
 fn choose_for_kitchen(m: &mut Model) {
     choose_package(m);
-    m.fw.install.display = Some("kitchen".into());
-    m.fw.install.name.set("Kitchen");
+    m.enrol.display = Some("kitchen".into());
+    m.enrol.name.set("Kitchen");
 }
 
 pub fn install_wrong_hardware(_: &mut Window, cx: &mut App) -> AnyView {
@@ -1034,7 +1264,7 @@ pub fn install_wrong_hardware_asking(_: &mut Window, cx: &mut App) -> AnyView {
         |_, displays| other_hardware(displays),
         |m| {
             choose_for_kitchen(m);
-            m.fw.install.ssid.set("Home");
+            m.enrol.ssid.set("Home");
             m.ask_install("COM5");
         },
         cx,
@@ -1065,7 +1295,7 @@ pub fn installing_closing(_: &mut Window, cx: &mut App) -> AnyView {
         |_, _| {},
         |m| {
             m.open_install();
-            m.fw.install.stage = InstallStage::Running { port: "COM5".into() };
+            m.enrol.stage = EnrolStage::Installing { port: "COM5".into() };
             m.busy = Some(Busy::Installing { port: "COM5".into() });
             m.may_close();
         },
