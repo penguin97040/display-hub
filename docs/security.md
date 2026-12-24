@@ -112,7 +112,7 @@ A template file made by someone else is untrusted ([templates.md](templates.md#i
 - **This does not make a file trustworthy.** What it says may be untrue, and it can name the feed a helper already sends to, so that its page shows those figures. Add a file only if you trust where it came from.
 - **The setup command is left out.** An imported file's setup command and help are never shown, copied or saved, because a command from a stranger's file could harm your computer. Its sample figures never go into a command you copy either.
 - **Saved copies** are kept beside `manager.json`, under names the app makes from each template's `id`, and are checked again on every start. One that no longer passes is left out, not deleted.
-- **Exports** hold no live figures and no answers to a template's questions. They do hold the page's title and feed name, so check those before sharing.
+- **Exports** hold no live figures. An export of a page whose template is on this computer holds the template's questions, not your answers to them. If this computer doesn't have the page's template, the page's title and feed name go in as they are, and they may have been made from your answers: check both before sharing.
 
 ## Helpers (`hub-send`, and the helper on a computer, `usage-helper`)
 

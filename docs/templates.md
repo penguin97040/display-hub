@@ -192,7 +192,7 @@ Any page can be saved as a template file: open the page's menu, choose **Export 
 
 The file holds one page: its title, its feed name, its design (its kind) and sample figures, where there are any. If this computer has the template the page was made from, the file also holds that template's form and the recipe for this page, with its placeholders, and no `when` or setup command. Its `id` is made from the page's title, such as `weather/1`.
 
-It **doesn't** hold your live figures or your answers to the template's questions. A `{` or `}` in a plain title becomes `(` or `)`, because braces are only for placeholders. How long content stays fresh isn't kept. **Check the title and feed name before you share the file.**
+It **doesn't** hold your live figures. When this computer has the page's template, the file holds the template's questions and not your answers to them. If this computer doesn't have that template (it was removed, or the page was made on another computer), the page's title and feed name go in as they are, and they may contain your answers. A `{` or `}` in a plain title becomes `(` or `)`, because braces are only for placeholders. How long content stays fresh isn't kept. **Check the title and feed name before you share the file.**
 
 ## In code
 

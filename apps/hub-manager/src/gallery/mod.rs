@@ -312,6 +312,8 @@ const SCENES: &[(&str, Scene)] = &[
     ("pages-import-too-many", pages::import_too_many),
     ("pages-import-unknown-kind", pages::import_unknown_kind),
     ("pages-import-mistake", pages::import_mistake),
+    ("pages-export", pages::export),
+    ("pages-export-form", pages::export_form),
     // For trying the keyboard: Send turns itself off, and "…" is a menu in a dialog.
     ("dialog-work", |_, cx| sample::view(false, cx)),
     // The same with Send off from the start, though focus is meant to start on it.

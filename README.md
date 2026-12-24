@@ -55,7 +55,7 @@ A page is what a display shows on one screen. Each page has a title and a **kind
 - one of four ready-made shapes: a **meter** (up to six bars), a **big number**, a **short text** or a **list**; or
 - a **custom** kind of your own, such as `nearby-flights/1`, drawn by Display firmware that knows it.
 
-A page's content can be typed in from the app, sent by a helper, or sample content for trying things out. The app adds pages from **templates**: ready-made page sets with a short form, such as "Pi status" or "Usage limits". It can also import a template from a file someone made (**Import a template file…**), and save a page as one (**Export as a file…**), without your live figures or answers. It also makes a page for a helper of your own: you give the kind and the feed, and it shows how to feed it.
+A page's content can be typed in from the app, sent by a helper, or sample content for trying things out. The app adds pages from **templates**: ready-made page sets with a short form, such as "Pi status" or "Usage limits". It can also import a template from a file someone made (**Import a template file…**), and save a page as one (**Export as a file…**), without your live figures. It also makes a page for a helper of your own: you give the kind and the feed, and it shows how to feed it.
 
 Each display can show any of the hub's pages. They all share one page order today; a separate order for each display is being considered.
 

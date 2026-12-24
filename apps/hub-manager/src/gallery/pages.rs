@@ -15,7 +15,7 @@ use super::sample::{meter, page, words, DAY, HOUR, MINUTE};
 use crate::app::Manager;
 use crate::forms::{Shape, TemplateForm};
 use crate::kit;
-use crate::model::{Busy, Failure, FeedSteps, ImportStep, Model, Outcome, Section, HUB_PAGE_LIMIT};
+use crate::model::{Busy, Failure, ImportStep, Model, Outcome, Section, HUB_PAGE_LIMIT};
 use crate::templates_store::{LeftOut, ReadRefusal};
 
 /// Pages, with this one selected and then whatever `then` does.
@@ -954,8 +954,9 @@ pub fn new_left_out(_: &mut Window, cx: &mut App) -> AnyView {
     adding(
         |m| {
             m.add.left_out = vec![LeftOut {
-                file: "weather.json".into(),
-                why: "format: missing; add \"format\": 1".into(),
+                // As loading says it of a saved copy that was changed by hand.
+                file: "t-weather_1.json".into(),
+                why: "It has a mistake in it: format: missing; add \"format\": 1".into(),
             }];
         },
         cx,
@@ -1057,13 +1058,6 @@ pub fn import_feed(_: &mut Window, cx: &mut App) -> AnyView {
             ready(m, imported(weather_helper()));
             m.submit_add();
             added(m);
-            keep(m, weather_helper());
-            let mut steps = FeedSteps::new("weather", "big_number");
-            steps.example = Some(temperature().to_string());
-            m.add.open = true;
-            m.add.import = None;
-            m.add.form = None;
-            m.add.feed = vec![steps];
         },
         cx,
     )
@@ -1086,6 +1080,50 @@ pub fn import_remove(_: &mut Window, cx: &mut App) -> AnyView {
             keep(m, weather_typed());
             m.ask_remove_template("weather/1");
         },
+        cx,
+    )
+}
+
+/// "Export as a file…" over Pages, with the page it is for selected.
+fn exporting(
+    selected: &'static str,
+    change: impl FnOnce(&mut Hub),
+    then: impl FnOnce(&mut Model),
+    cx: &mut App,
+) -> AnyView {
+    let mut model = model(|hub, _| change(hub));
+    model.section = Section::Pages;
+    then(&mut model);
+    model.begin_edit(selected, Instant::now());
+    cx.new(|cx| {
+        let mut view = Manager::for_gallery(model, cx);
+        view.show_export(selected);
+        view
+    })
+    .into()
+}
+
+/// A helper's page that no template made.
+pub fn export(_: &mut Window, cx: &mut App) -> AnyView {
+    exporting("pi-status", |_| {}, |_| {}, cx)
+}
+
+/// A page made from the imported weather template.
+pub fn export_form(_: &mut Window, cx: &mut App) -> AnyView {
+    exporting(
+        "weather",
+        |hub| {
+            hub.pages.retain(|p| p.id != "weather");
+            let reading = super::sample::number(Some(16.0), 0, "°C", "Outside");
+            let p = stored(page(
+                "Weather",
+                DataQuality::ProviderReported,
+                6 * MINUTE,
+                reading,
+            ));
+            hub.pages.push(from_template(p, "weather/1", json!({})));
+        },
+        |m| keep(m, weather_helper()),
         cx,
     )
 }

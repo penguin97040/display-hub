@@ -116,9 +116,7 @@ impl Manager {
     }
 
     /// Opens "Export as a file…" for a page, by its id.
-    // Step 5: the `allow` goes once the gallery's export scenes use it.
     #[cfg(feature = "dev-gallery")]
-    #[allow(dead_code)]
     pub fn show_export(&mut self, page: &str) {
         self.over = Some(Over::Export(page.to_string()));
     }
