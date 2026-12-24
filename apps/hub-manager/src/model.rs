@@ -35,12 +35,14 @@ use crate::settings::SavedHub;
 use crate::shown::{kind_label, origin_text, Shown};
 
 mod editing;
+mod official;
 pub mod pi_install;
 mod setup;
 mod updates;
 mod watch;
 mod wizard;
 pub use editing::*;
+pub use official::{OfficialRoom, OfficialState, SHELF_KEEPS};
 pub use setup::*;
 pub use updates::*;
 pub use watch::*;
@@ -214,6 +216,11 @@ pub enum Op {
     UploadLoaded {
         loaded: Box<crate::firmware::Loaded>,
     },
+    /// Remembers, in `manager.json`, that this hub (by its key) has had this official package.
+    SaveOfficial {
+        hub: String,
+        package: String,
+    },
     RemoveFirmware {
         id: String,
     },
@@ -274,6 +281,7 @@ pub enum Outcome {
         refresh: Option<Refresh>,
     },
     GuideSaved,
+    OfficialSaved,
     Sent(UsbDisplay),
     Saved(PathBuf),
     Forgotten,
@@ -378,6 +386,10 @@ pub enum Busy {
     SavingGuide,
     Forgetting,
     Uploading,
+    /// Copying the official firmware that came with the app to the hub, which nobody asked for.
+    CopyingOfficial,
+    /// Remembering that the hub has had it.
+    SavingOfficial,
     /// Reading a package for a USB install.
     Loading,
     Installing {
@@ -402,6 +414,8 @@ impl Busy {
             Busy::SavingGuide => "Saving",
             Busy::Forgetting => "Disconnecting from the hub",
             Busy::Uploading => "Uploading firmware",
+            Busy::CopyingOfficial => "Copying firmware to the hub, not to a display",
+            Busy::SavingOfficial => "Saving",
             Busy::Loading => "Checking the package",
             Busy::Installing { .. } => "Installing firmware",
         }
@@ -1583,6 +1597,7 @@ impl Model {
         if self.hub.as_ref().is_none_or(|h| h.spki_sha256 != hub.spki_sha256) {
             self.forget_pages();
             self.names_out.clear();
+            self.leave_official();
         }
     }
 
@@ -2895,9 +2910,13 @@ impl Model {
     }
 
     /// Something the person started is running, which a form must stay open for. Checking the hub and
-    /// saving ticks go on by themselves.
+    /// saving ticks go on by themselves, and so does remembering what was copied to the hub. Copying it can
+    /// take a while, and stops anything else starting meanwhile, so it counts and is said.
     pub fn working(&self) -> bool {
-        !matches!(self.busy, None | Some(Busy::Refreshing | Busy::Ticking { .. }))
+        !matches!(
+            self.busy,
+            None | Some(Busy::Refreshing | Busy::Ticking { .. } | Busy::SavingOfficial)
+        )
     }
 
     pub fn confirm_no(&mut self) {
@@ -2915,6 +2934,7 @@ impl Model {
             Some(r) => self.take_refresh(r, now),
             None => {
                 self.refreshed_at = None;
+                self.shelf_seen(false);
                 false
             }
         }
@@ -2948,6 +2968,7 @@ impl Model {
         self.prune_tick_changes();
         self.prune_ticks_lost();
         self.prune_helper_feeds();
+        self.shelf_seen(!unreadable);
         unreadable
     }
 
@@ -2999,6 +3020,7 @@ impl Model {
             }
             _ => {}
         }
+        self.tell_official();
     }
 
     /// Says the firmware lists couldn't be read by the refresh just taken: once each time they stop
@@ -3035,6 +3057,9 @@ impl Model {
             self.credential_unread = matches!(result, Err(Failure::Store(_) | Failure::ReadFile(_)));
         }
         let mut unreadable = false;
+        if result.is_err() {
+            self.shelf_seen(false);
+        }
         match result {
             Ok(Outcome::Paired { hub, refresh }) => {
                 self.pairing_help = None;
@@ -3209,7 +3234,7 @@ impl Model {
                     }
                 }
             }
-            Ok(Outcome::GuideSaved) => {}
+            Ok(Outcome::GuideSaved | Outcome::OfficialSaved) => {}
             Ok(Outcome::Sent(display)) => {
                 let (port, keys) = match busy {
                     Some(Busy::Sending { port, keys }) => (port, keys),
@@ -3258,13 +3283,17 @@ impl Model {
                 let name = self.pc_name.text.clone();
                 // It came with the app, not from the hub.
                 let bundled = self.fw.bundled.take();
+                // Pairing with it again mustn't put back firmware that was removed from it.
+                let copied = self.official_copies();
                 // A file window opened before this may still be open.
                 let numbered = self.numbered;
                 // And the ports may still be being looked at.
                 let (listing, probing) = (self.listing, self.probing.take());
                 // A display without its keys needs them whatever the hub.
                 let left = std::mem::take(&mut self.left);
-                *self = Model::new(None, &name).with_bundled(bundled);
+                *self = Model::new(None, &name)
+                    .with_bundled(bundled)
+                    .with_official_copied(copied);
                 (self.numbered, self.left) = (numbered, left);
                 (self.listing, self.probing) = (listing, probing);
                 // The hub is still there, and so is whatever set it up.
@@ -3281,7 +3310,11 @@ impl Model {
                 refresh,
             }) => {
                 unreadable = self.take_refresh_opt(refresh, now);
-                self.uploaded(&package, new);
+                if busy == Some(Busy::CopyingOfficial) {
+                    self.official_copied(&package, new);
+                } else {
+                    self.uploaded(&package, new);
+                }
             }
             Ok(Outcome::PublisherInvite { invite, refresh }) => {
                 unreadable = self.take_refresh_opt(refresh, now);
@@ -3293,6 +3326,8 @@ impl Model {
                 refresh,
                 label,
             }) => unreadable = self.take_installed(after, refresh, label, now),
+            Err(f) if busy == Some(Busy::CopyingOfficial) => self.official_not_copied(&f),
+            Err(f) if busy == Some(Busy::SavingOfficial) => self.official_not_saved(&f),
             Err(f) => self.failed(f, busy, now),
         }
         unreadable

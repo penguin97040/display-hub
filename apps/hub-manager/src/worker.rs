@@ -555,6 +555,13 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 .map_err(Failure::Settings)?;
             Ok(Outcome::GuideSaved)
         }
+        Op::SaveOfficial { hub, package } => {
+            let dir = ctx.settings_dir.clone();
+            blocking(move || settings::save_official_copied(&dir, &hub, &package))
+                .await
+                .map_err(Failure::Settings)?;
+            Ok(Outcome::OfficialSaved)
+        }
         Op::SendUsb {
             port,
             listed,
@@ -1713,6 +1720,73 @@ mod tests {
                 }
             );
         }
+        let _ = tx.send(());
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn official_firmware_is_copied_once_whatever_becomes_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hubd::open_hub(
+            hubd::config::Config {
+                data_dir: dir.path().join("hub"),
+                ..Default::default()
+            },
+            Arc::new(FakeClock::parse("2026-11-10T20:00:00Z")),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(hubd::serve_https(hub.clone(), listener, async {
+            let _ = rx.await;
+        }));
+        let pairing = PairingString {
+            host: "127.0.0.1".into(),
+            port,
+            spki_sha256: hub.identity.spki_sha256,
+            secret: hub.new_admin_pairing("test").unwrap(),
+        };
+        let bundled = crate::firmware::Bundled {
+            loaded: crate::firmware::tests::usb_package("esp32s3", false).0,
+            board: crate::firmware::OFFICIAL_BOARD,
+        };
+        let (store, pc) = (MemoryStore::default(), dir.path().join("pc"));
+        let ctx = Ctx::new(Arc::new(store.clone()), pc.clone());
+        let mut m = Model::new(None, "Desk PC").with_bundled(Some(bundled.clone()));
+        m.pairing.set(&pairing.encode());
+        let op = m.submit_pairing();
+        run(&mut m, &ctx, op).await;
+        assert!(m.copy_official_due().is_none(), "first-time setup is showing");
+        m.open_enrol();
+        assert!(m.copy_official_due().is_none(), "the wizard is open");
+        m.close_enrol();
+        let op = m.copy_official_due();
+        run(&mut m, &ctx, op).await;
+        assert!(said(&m).0.starts_with("Copied official"), "{:?}", m.notice);
+        assert_eq!(m.firmware_packages()[0].package_id, bundled.package_id());
+        let op = m.save_official_due();
+        run(&mut m, &ctx, op).await;
+        let id = bundled.package_id();
+        m.ask_remove_package(&id);
+        let op = m.confirm_yes();
+        run(&mut m, &ctx, op).await;
+        assert!(m.firmware_packages().is_empty() && m.copy_official_due().is_none());
+
+        // The app is started again.
+        let ctx = Ctx::new(Arc::new(store), pc.clone());
+        let saved = settings::load(&pc).unwrap().unwrap();
+        assert!(ctx.resume(&saved).unwrap());
+        let mut m = Model::new(Some(saved), "Desk PC")
+            .with_bundled(Some(bundled))
+            .with_official_copied(settings::load_official_copied(&pc));
+        let op = m.refresh();
+        run(&mut m, &ctx, op).await;
+        assert!(m.copy_official_due().is_none() && m.save_official_due().is_none());
+        // Only the button puts it back.
+        let op = m.upload_bundled();
+        run(&mut m, &ctx, op).await;
+        assert_eq!(m.firmware_packages().len(), 1);
         let _ = tx.send(());
         server.await.unwrap().unwrap();
     }

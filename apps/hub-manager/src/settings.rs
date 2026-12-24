@@ -2,6 +2,7 @@
 //! `manager.json` in the user's configuration folder (`%AppData%\display-hub\` on Windows). The admin
 //! token is kept separately, in the OS credential store (`secrets`).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -59,6 +60,10 @@ impl SavedHub {
     }
 }
 
+/// The official firmware packages each hub has had, by the hub's key (`spki_sha256`) and then by package id.
+/// The app copies none of them there by itself again.
+pub type OfficialCopied = BTreeMap<String, BTreeSet<String>>;
+
 #[derive(Serialize, Deserialize)]
 struct FileV1 {
     version: u32,
@@ -66,6 +71,9 @@ struct FileV1 {
     /// The person closed the setup checklist on Displays. Older files don't have this.
     #[serde(default)]
     guide_dismissed: bool,
+    /// Older files don't have this, and older versions of the app read past it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    official_copied: OfficialCopied,
 }
 
 /// Where settings live: `dir` if given (for testing), else the user's configuration folder.
@@ -109,17 +117,42 @@ pub fn load_guide_dismissed(dir: &Path) -> bool {
 /// Saves the paired hub. Forgetting it (`None`) also brings the setup guide back, for the next hub.
 pub fn save(dir: &Path, hub: Option<&SavedHub>) -> Result<(), String> {
     let guide_dismissed = hub.is_some() && load_guide_dismissed(dir);
-    write(dir, hub, guide_dismissed)
+    // Which firmware each hub has had stays, so that pairing with one again brings back nothing removed.
+    write(dir, hub, guide_dismissed, load_official_copied(dir))
 }
 
 /// Remembers whether the setup checklist was closed, keeping the paired hub as it is.
 pub fn save_guide_dismissed(dir: &Path, dismissed: bool) -> Result<(), String> {
     let hub = read(dir)?.and_then(|f| f.hub);
-    write(dir, hub.as_ref(), dismissed)
+    write(dir, hub.as_ref(), dismissed, load_official_copied(dir))
+}
+
+/// A missing or unreadable file has none. Then there is no paired hub to copy anything to either.
+pub fn load_official_copied(dir: &Path) -> OfficialCopied {
+    read(dir)
+        .ok()
+        .flatten()
+        .map(|f| f.official_copied)
+        .unwrap_or_default()
+}
+
+/// Remembers that this hub has had this official package.
+pub fn save_official_copied(dir: &Path, hub: &str, package: &str) -> Result<(), String> {
+    let (saved, dismissed, mut copied) = match read(dir)? {
+        Some(f) => (f.hub, f.guide_dismissed, f.official_copied),
+        None => Default::default(),
+    };
+    copied.entry(hub.into()).or_default().insert(package.into());
+    write(dir, saved.as_ref(), dismissed, copied)
 }
 
 /// Writes atomically, so a crash leaves the old file or the new one.
-fn write(dir: &Path, hub: Option<&SavedHub>, guide_dismissed: bool) -> Result<(), String> {
+fn write(
+    dir: &Path,
+    hub: Option<&SavedHub>,
+    guide_dismissed: bool,
+    official_copied: OfficialCopied,
+) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("couldn't save settings in {}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(fail)?;
     let path = dir.join(FILE);
@@ -128,6 +161,7 @@ fn write(dir: &Path, hub: Option<&SavedHub>, guide_dismissed: bool) -> Result<()
         version: VERSION,
         hub: hub.cloned(),
         guide_dismissed,
+        official_copied,
     })
     .expect("serialises");
     let mut opts = std::fs::OpenOptions::new();
@@ -190,5 +224,52 @@ mod tests {
         std::fs::write(dir.path().join(FILE), r#"{"version":1,"hub":null}"#).unwrap();
         assert_eq!(load(dir.path()).unwrap(), None);
         assert!(!load_guide_dismissed(dir.path()));
+    }
+
+    #[test]
+    fn what_was_copied_to_each_hub_outlives_everything_but_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = SavedHub::new("pi.local", 8443, &[1; 32], "PC", Timestamp::from_unix(0).unwrap());
+        // A file from before this was kept still loads.
+        let mut old = serde_json::json!({ "version": 1, "hub": hub, "guide_dismissed": true });
+        std::fs::write(dir.path().join(FILE), old.to_string()).unwrap();
+        assert!(load_official_copied(dir.path()).is_empty());
+        let key = &hub.spki_sha256.clone();
+        save_official_copied(dir.path(), key, "p1").unwrap();
+        save_official_copied(dir.path(), key, "p2").unwrap();
+        save_official_copied(dir.path(), "other", "p1").unwrap();
+        let all = OfficialCopied::from([
+            (key.to_string(), ["p1".to_string(), "p2".to_string()].into()),
+            ("other".to_string(), ["p1".to_string()].into()),
+        ]);
+        assert_eq!(load_official_copied(dir.path()), all);
+        assert_eq!(load(dir.path()).unwrap(), Some(hub.clone()), "the rest is kept");
+        assert!(load_guide_dismissed(dir.path()));
+        save_guide_dismissed(dir.path(), false).unwrap();
+        save(dir.path(), Some(&hub)).unwrap();
+        // Pairing with the same hub again mustn't bring back a package that was removed.
+        save(dir.path(), None).unwrap();
+        save(dir.path(), Some(&hub)).unwrap();
+        assert_eq!(load_official_copied(dir.path()), all);
+
+        // As version 0.1.1 of the app reads the file: what it doesn't know, it reads past.
+        #[derive(Deserialize)]
+        struct Released {
+            version: u32,
+            hub: Option<SavedHub>,
+            #[serde(default)]
+            guide_dismissed: bool,
+        }
+        let bytes = std::fs::read(dir.path().join(FILE)).unwrap();
+        let read: Released = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            (read.version, read.hub, read.guide_dismissed),
+            (1, Some(hub), false)
+        );
+
+        // A damaged file is never written over.
+        old["hub"] = "x".into();
+        std::fs::write(dir.path().join(FILE), old.to_string()).unwrap();
+        assert!(save_official_copied(dir.path(), key, "p3").is_err());
     }
 }

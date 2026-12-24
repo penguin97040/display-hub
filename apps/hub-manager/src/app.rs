@@ -164,7 +164,10 @@ impl Manager {
                     .take_picked()
                     .or_else(|| this.model.first_send())
                     .or_else(|| this.model.save_guide_if_pending())
-                    .or_else(|| this.model.save_due_ticks());
+                    .or_else(|| this.model.save_due_ticks())
+                    .or_else(|| this.model.save_official_due())
+                    // Nobody asked for this, so it goes after everything someone did.
+                    .or_else(|| this.model.copy_official_due());
                 this.run(op, cx);
                 cx.notify();
             });

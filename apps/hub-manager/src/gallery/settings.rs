@@ -1,7 +1,10 @@
 //! The real Settings section and its dialogs, from the same made-up hub as Displays.
 
+use std::time::Instant;
+
 use gpui::{prelude::*, AnyView, App, Window};
-use hub_core::api::{PublisherView, SignerView};
+use hub_client::ClientError;
+use hub_core::api::{EvictedPackage, FirmwarePackageView, PublisherView, SignerView};
 use zeroize::Zeroizing;
 
 use super::displays::{after, another_makers, bundled, model, package, Hub, Shown, NEW, OLD, OTHER_KEY};
@@ -10,7 +13,7 @@ use super::sample::{now, DAY};
 use crate::app::Manager;
 use crate::firmware::fingerprint;
 use crate::guidance::Guidance;
-use crate::model::{Model, Section, SettingsTab};
+use crate::model::{Failure, Model, Outcome, Section, SettingsTab};
 
 /// Settings, on this part of it.
 fn on(
@@ -104,6 +107,157 @@ pub fn official(_: &mut Window, cx: &mut App) -> AnyView {
         |m| m.fw.bundled = Some(bundled()),
         cx,
     )
+}
+
+/// The hub's next answer, with these packages on it.
+fn holds(m: &mut Model, packages: Vec<FirmwarePackageView>) {
+    let mut hub = m.last.clone().expect("the hub's answer");
+    hub.firmware.as_mut().expect("a shelf").packages = packages;
+    m.refresh();
+    m.finish(Ok(Outcome::Refreshed(Some(hub))), Instant::now());
+}
+
+/// The package that came with the app, as the hub lists it.
+fn came_with_app(m: &Model) -> FirmwarePackageView {
+    let mut p = package('c', NEW, None);
+    p.package_id = m.bundled().expect("a package").package_id();
+    p
+}
+
+/// The app is copying its official firmware to a hub that has only an older one.
+fn copying_it(m: &mut Model) {
+    m.fw.bundled = Some(bundled());
+    holds(m, vec![package('a', OLD, None)]);
+    m.copy_official_due();
+}
+
+fn copied_it(m: &mut Model) {
+    copying_it(m);
+    let package = came_with_app(m);
+    let mut hub = m.last.clone().expect("the hub's answer");
+    hub.firmware
+        .as_mut()
+        .expect("a shelf")
+        .packages
+        .push(package.clone());
+    let uploaded = Outcome::Uploaded {
+        package: Box::new(package),
+        new: true,
+        refresh: Some(hub),
+    };
+    m.finish(Ok(uploaded), Instant::now());
+}
+
+pub fn official_copying(_: &mut Window, cx: &mut App) -> AnyView {
+    on(SettingsTab::Advanced, |_, _| {}, copying_it, cx)
+}
+
+pub fn official_copied(_: &mut Window, cx: &mut App) -> AnyView {
+    on(SettingsTab::Advanced, |_, _| {}, copied_it, cx)
+}
+
+/// The same where it is most likely seen.
+pub fn official_copied_displays(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, copied_it, cx)
+}
+
+/// The owner took it off the hub.
+pub fn official_removed(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        SettingsTab::Advanced,
+        |_, _| {},
+        |m| {
+            copied_it(m);
+            m.notice = None;
+            holds(m, vec![package('a', OLD, None)]);
+        },
+        cx,
+    )
+}
+
+/// Three packages for the display are there. The hub removes the lowest that isn't on offer.
+fn three(m: &mut Model, change: impl FnOnce(&mut [FirmwarePackageView])) {
+    m.fw.bundled = Some(bundled());
+    let mut packages = vec![
+        package('a', OLD, None),
+        package('d', "0.0.9", None),
+        package('e', "0.0.8", None),
+    ];
+    change(&mut packages);
+    holds(m, packages);
+}
+
+/// It took the place of an older official one.
+pub fn official_replaced(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        SettingsTab::Advanced,
+        |_, _| {},
+        |m| {
+            three(m, |_| {});
+            m.copy_official_due();
+            let mut new = came_with_app(m);
+            let mut hub = m.last.clone().expect("the hub's answer");
+            let shelf = hub.firmware.as_mut().expect("a shelf");
+            let gone = shelf.packages.pop().expect("a package");
+            shelf.packages.push(new.clone());
+            new.evicted = Some(EvictedPackage {
+                package_id: gone.package_id,
+                device_type: gone.device_type,
+                firmware_version: gone.firmware_version,
+            });
+            let uploaded = Outcome::Uploaded {
+                package: Box::new(new),
+                new: true,
+                refresh: Some(hub),
+            };
+            m.finish(Ok(uploaded), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// The lowest is another maker's, so the app leaves it to the owner.
+pub fn official_full(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        SettingsTab::Advanced,
+        |_, _| {},
+        |m| {
+            three(m, |packages| {
+                packages[2].signer_key_id = OTHER_KEY.into();
+                packages[2].signer_fingerprint = fingerprint(OTHER_KEY);
+            })
+        },
+        cx,
+    )
+}
+
+pub fn official_all_on_offer(_: &mut Window, cx: &mut App) -> AnyView {
+    let offer = |packages: &mut [FirmwarePackageView]| {
+        for p in packages {
+            p.offered_to = vec!["kitchen".into()];
+        }
+    };
+    on(SettingsTab::Advanced, |_, _| {}, |m| three(m, offer), cx)
+}
+
+/// The app's own tries failed: once, or twice.
+fn failed(m: &mut Model, times: usize) {
+    copying_it(m);
+    for again in 0..times {
+        if again > 0 {
+            holds(m, vec![package('a', OLD, None)]);
+            m.copy_official_due();
+        }
+        m.finish(Err(Failure::Client(ClientError::Timeout)), Instant::now());
+    }
+}
+
+pub fn official_failed(_: &mut Window, cx: &mut App) -> AnyView {
+    on(SettingsTab::Advanced, |_, _| {}, |m| failed(m, 1), cx)
+}
+
+pub fn official_gave_up(_: &mut Window, cx: &mut App) -> AnyView {
+    on(SettingsTab::Advanced, |_, _| {}, |m| failed(m, 2), cx)
 }
 
 fn publisher(id: &str, label: &str, revoked: bool) -> PublisherView {

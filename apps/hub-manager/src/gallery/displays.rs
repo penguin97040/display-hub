@@ -1144,9 +1144,31 @@ pub fn install(_: &mut Window, cx: &mut App) -> AnyView {
         |m| {
             choose_package(m);
             m.choose_again();
+            on_the_hub(m);
         },
         cx,
     )
+}
+
+/// The same with nothing on the hub but the firmware that came with the app.
+pub fn install_only_official(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |hub, _| hub.packages.truncate(1),
+        |m| {
+            choose_package(m);
+            m.choose_again();
+            on_the_hub(m);
+        },
+        cx,
+    )
+}
+
+/// The hub's newest package is the very one that came with the app.
+fn on_the_hub(m: &mut Model) {
+    let id = m.bundled().expect("a package").package_id();
+    if let Some(shelf) = m.last.as_mut().and_then(|r| r.firmware.as_mut()) {
+        shelf.packages[0].package_id = id;
+    }
 }
 
 /// The same from a display's own menu, with the official firmware that came with the app.
@@ -1155,6 +1177,7 @@ pub fn reinstall(_: &mut Window, cx: &mut App) -> AnyView {
         |hub, _| hub.packages.push(another_makers('d', "2.4.0", None)),
         |m| {
             m.fw.bundled = Some(bundled());
+            on_the_hub(m);
             m.open_reinstall("kitchen");
             plug(m, vec![("COM5", true, Some(on_usb(true)))]);
         },

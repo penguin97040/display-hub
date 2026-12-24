@@ -8,7 +8,7 @@ use hub_protocol::pairing::PairingError;
 use hub_protocol::ErrorCode;
 
 use crate::firmware::{BoardError, InstallError, Phase, Progress, Retry, Signer, SignerKind, Step};
-use crate::model::PairingHelp;
+use crate::model::{OfficialRoom, OfficialState, PairingHelp, SHELF_KEEPS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -1014,6 +1014,134 @@ pub fn install_done(p: &Progress) -> f32 {
         Step::Writing { .. } => (p.written as f64 / p.total as f64) as f32,
         Step::Restarting | Step::SettingUp => 1.0,
     }
+}
+
+// ----- official firmware the app copies to the hub by itself -----
+
+/// Said wherever copying firmware to the hub is.
+pub const INSTALLS_NOTHING: &str = "Copying it to the hub installs nothing on any display.";
+
+/// The app has copied it, and the hub removed `gone` to make room.
+pub fn official_copied(version: &str, gone: &str) -> Guidance {
+    let more = format!(" It replaced {gone}, which no display was being offered.");
+    official_done(copied_title(version), more)
+}
+
+/// The app has copied it. `gone` is what else has left the hub since, for whatever reason.
+pub fn official_added(version: &str, gone: &[String]) -> Guidance {
+    official_done(copied_title(version), no_longer(gone))
+}
+
+/// It is there after a try that seemed to fail.
+pub fn official_there(version: &str, gone: &[String]) -> Guidance {
+    let title = format!("Official Display firmware {version} is on the hub");
+    official_done(title, no_longer(gone))
+}
+
+fn copied_title(version: &str) -> String {
+    format!("Copied official Display firmware {version} to the hub")
+}
+
+fn no_longer(gone: &[String]) -> String {
+    if gone.is_empty() {
+        return String::new();
+    }
+    format!(" The hub no longer has {}.", all_of(gone))
+}
+
+fn official_done(title: String, more: String) -> Guidance {
+    let detail = format!(
+        "It came with this app.{more} {INSTALLS_NOTHING} A display gets it when you start an update there."
+    );
+    Guidance::done(title, detail)
+}
+
+/// The app hasn't copied it, as making room for it isn't the app's to decide, or can't be done.
+pub fn official_no_room(version: &str, room: &OfficialRoom) -> Guidance {
+    let next = if *room == OfficialRoom::AllOnOffer {
+        "Then you can copy it in Settings, Advanced."
+    } else {
+        "The app leaves that to you: to copy it, go to Settings, Advanced."
+    };
+    Guidance {
+        tone: Tone::Problem,
+        title: format!("Official Display firmware {version} isn't on the hub yet"),
+        detail: format!(
+            "It came with this app. {} {next} {INSTALLS_NOTHING}",
+            room_words(room)
+        ),
+        next: Next::None,
+    }
+}
+
+/// What copying it does to the other packages on the hub.
+fn room_words(room: &OfficialRoom) -> String {
+    match room {
+        OfficialRoom::Free => String::new(),
+        OfficialRoom::Replaces(gone) | OfficialRoom::PushesOut(gone) => format!(
+            "The hub keeps {SHELF_KEEPS} versions for each kind of display, so it would remove {gone} to \
+             make room for this one."
+        ),
+        OfficialRoom::AllOnOffer => format!(
+            "The hub keeps {SHELF_KEEPS} versions for each kind of display, and each of those is on offer to a \
+             display, so it has no room for this one until one of those updates finishes or is cancelled."
+        ),
+    }
+}
+
+/// Beside the button that copies it: what the app does about it by itself, and what the button does. `None`
+/// when there is no button.
+pub fn official_hint(state: &OfficialState, room: &OfficialRoom) -> Option<String> {
+    let does = match state {
+        OfficialState::Settled => return None,
+        OfficialState::CopiedBefore => {
+            "This version came with the app. Firmware that has been removed from the hub stays off it, so the app \
+             won't copy this there by itself. You can copy it here."
+        }
+        OfficialState::NoRoom if *room == OfficialRoom::AllOnOffer => "This version came with the app.",
+        OfficialState::NoRoom => "This version came with the app, which leaves copying it to you.",
+        OfficialState::GaveUp => {
+            "This version came with the app, which tried twice to copy it and couldn't. You can copy it here, or the \
+             app tries again after it is next started."
+        }
+        OfficialState::Waiting | OfficialState::Now => {
+            "This version came with the app, which copies it to the hub by itself when nothing else is going on."
+        }
+    };
+    let words = [does, &room_words(room), INSTALLS_NOTHING];
+    let said: Vec<&str> = words.into_iter().filter(|w| !w.is_empty()).collect();
+    Some(said.join(" "))
+}
+
+/// Why the app's own last try failed, and what it does next.
+pub fn official_trouble(why: &Guidance, state: &OfficialState) -> String {
+    let again = matches!(state, OfficialState::Waiting | OfficialState::Now);
+    let next = if again {
+        " It tries once more by itself."
+    } else {
+        ""
+    };
+    format!(
+        "The app's last try didn't work. {}. {}{next}",
+        why.title, why.detail
+    )
+}
+
+/// A failure of the app's own that nothing else explains.
+pub fn not_copied(why: &str) -> Guidance {
+    Guidance::problem("Couldn't copy it to the hub", one_line(why), Next::None)
+}
+
+/// The app can't remember that it has copied official firmware to this hub.
+pub fn official_not_saved(why: &str) -> Guidance {
+    Guidance::problem(
+        "Couldn't save on this PC",
+        format!(
+            "The app couldn't note that this hub has had its official Display firmware. If you remove that from the hub, \
+             the app may copy it again after it is next started. {why}"
+        ),
+        Next::None,
+    )
 }
 
 #[cfg(test)]

@@ -164,6 +164,8 @@ pub struct FirmwareUi {
     /// The `dh1.` string for `hub-firmware login`. A secret until used or expired.
     pub publisher_string: Option<Zeroizing<String>>,
     pub publisher_expires: Option<Timestamp>,
+    /// Copying the official firmware to the hub by itself.
+    pub official: super::official::Official,
 }
 
 impl Default for FirmwareUi {
@@ -175,6 +177,7 @@ impl Default for FirmwareUi {
             publisher_label: Field::new(48),
             publisher_string: None,
             publisher_expires: None,
+            official: Default::default(),
         }
     }
 }
@@ -194,6 +197,8 @@ pub struct PackageRow {
     /// The hub couldn't read what it holds about it: it is offered to no display and not used for
     /// an install over USB, until it is removed and added again.
     pub damaged: bool,
+    /// It is the very package that came with the app.
+    pub came_with_app: bool,
     /// The names of the displays it is on offer to.
     pub offered_to: Vec<String>,
     pub uploaded_at: Timestamp,
@@ -266,6 +271,7 @@ impl Model {
                 size: p.size,
                 usb_install: p.usb_install,
                 damaged: p.damaged,
+                came_with_app: self.bundled().is_some_and(|b| b.package_id() == p.package_id),
                 offered_to: p.offered_to.iter().map(|d| self.display_name(d)).collect(),
                 uploaded_at: p.uploaded_at,
             })
@@ -427,6 +433,9 @@ impl Model {
         let loaded = Box::new(self.bundled()?.loaded.clone());
         let op = self.start(Busy::Uploading, Op::UploadLoaded { loaded });
         self.clear_notice_if(op.is_some());
+        if op.is_some() {
+            self.adding_official();
+        }
         op
     }
 
@@ -451,6 +460,9 @@ impl Model {
                 " The update to it on {} is cancelled.",
                 guidance::all_of(&p.offered_to)
             ));
+        }
+        if p.came_with_app && self.official_copied_before() {
+            detail.push_str(" It came with this app, which won't copy it back by itself.");
         }
         self.confirm = Some(Confirm::RemovePackage {
             id: id.to_string(),
@@ -1243,6 +1255,8 @@ impl Model {
                 "It can update displays that trust this key."
             }
         );
+        detail.push(' ');
+        detail.push_str(guidance::INSTALLS_NOTHING);
         if let Some(gone) = &p.evicted {
             detail.push_str(&format!(
                 " To make room, the hub removed {}.",
@@ -1279,7 +1293,7 @@ fn not_understood() -> Guidance {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{connected, page, ts};
     use super::*;
     use crate::firmware::tests::usb_package;
@@ -1290,7 +1304,7 @@ mod tests {
     use hub_protocol::device::DeviceInfo;
     use hub_protocol::firmware::FirmwareInfo;
 
-    fn package(id: &str, version: &str, signer: &str) -> FirmwarePackageView {
+    pub(in crate::model) fn package(id: &str, version: &str, signer: &str) -> FirmwarePackageView {
         FirmwarePackageView {
             package_id: id.repeat(64),
             device_type: "desk".into(),
@@ -1346,7 +1360,7 @@ mod tests {
 
     /// A connected model whose hub holds 1.1.0, 1.2.0 and 1.3.0-beta.1, all signed by key `k`, and
     /// one display running 1.2.0 that trusts `k`, with 1.3.0-beta.1 available.
-    fn with_firmware() -> (Model, Instant) {
+    pub(in crate::model) fn with_firmware() -> (Model, Instant) {
         let (mut m, now) = connected(vec![]);
         let r = m.last.as_mut().unwrap();
         r.displays = vec![display("d", vec!["k"], "1.2.0", Some("c"))];

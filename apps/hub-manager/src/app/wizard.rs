@@ -672,12 +672,29 @@ impl Manager {
             .filter(PackageRow::for_usb_install)
             .collect();
         if !usable.is_empty() {
-            out = out.child(heading("Or one on the hub", None).mb_0());
+            // The one that came with the app isn't another to choose: the button above uses it.
+            let another = usable.iter().any(|p| !p.came_with_app);
+            let words = if another {
+                "Or one on the hub"
+            } else {
+                "On the hub"
+            };
+            out = out.child(heading(words, None).mb_0());
         }
         let mut list = div().flex().flex_col();
         for (i, p) in usable.into_iter().enumerate() {
             let id = p.id.clone();
             let title = p.title();
+            if p.came_with_app {
+                let same = text::small("The same official firmware as above. The hub has a copy of it.");
+                list = list.child(list_row(
+                    i == 0,
+                    text::body(title),
+                    vec![same.into_any_element()],
+                    Vec::new(),
+                ));
+                continue;
+            }
             let button = Button::secondary(format!("install-hub-{}", p.id), "Use this")
                 .spoken(format!("Use {title}"))
                 .small()

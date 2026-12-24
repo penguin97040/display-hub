@@ -15,7 +15,7 @@ use crate::kit::{
     card, card_body, field_key, heading, list_row, pill, section_head, text, Button, Dialog, TextField, Tone,
     Width,
 };
-use crate::model::{KeyRow, PackageRow, Picked};
+use crate::model::{KeyRow, OfficialRoom, PackageRow, Picked};
 
 impl Manager {
     /// Opens the system's file picker, then hands the chosen file to the model.
@@ -120,21 +120,28 @@ impl Manager {
             .on_click(|this: &mut Self, _, cx| this.prompt_open(cx, Picked::Upload))
             .draw(self, window, cx);
         // The official firmware that came with the app, until the hub has it.
-        let official = self
+        let state = self.model.official_state();
+        let room = self.model.official_room();
+        let hint = guidance::official_hint(&state, &room);
+        let trouble = self
             .model
-            .bundled()
-            .filter(|_| !self.model.bundled_on_hub())
-            .map(|b| b.version().to_string());
-        let hint = official.is_some();
-        let official = official.map(|version| {
-            Button::secondary("fw-add-official", format!("Add official firmware {version}"))
-                .icon(Icon::Plus)
-                .enabled(idle)
-                .on_click(|this: &mut Self, _, cx| {
-                    let op = this.model.upload_bundled();
-                    this.run(op, cx);
-                })
-                .draw(self, window, cx)
+            .official_trouble()
+            .filter(|_| hint.is_some())
+            .map(|why| guidance::official_trouble(why, &state));
+        let official = hint.as_ref().and(self.model.bundled());
+        let official = official.map(|b| b.version().to_string()).map(|version| {
+            Button::secondary(
+                "fw-add-official",
+                format!("Copy official firmware {version} to the hub"),
+            )
+            .icon(Icon::Plus)
+            // The hub would refuse it.
+            .enabled(idle && room != OfficialRoom::AllOnOffer)
+            .on_click(|this: &mut Self, _, cx| {
+                let op = this.model.upload_bundled();
+                this.run(op, cx);
+            })
+            .draw(self, window, cx)
         });
         firmware_card(
             div()
@@ -156,12 +163,8 @@ impl Manager {
                         .children(official)
                         .child(add),
                 )
-                .when(hint, |d| {
-                    d.child(
-                        text::small("The official firmware came with this app. Add it so displays can update.")
-                            .pt(px(8.0)),
-                    )
-                }),
+                .children(hint.map(|words| text::small(words).pt(px(8.0))))
+                .children(trouble.map(|words| text::small(words).text_color(c(WARN_TEXT)).pt(px(8.0)))),
         )
     }
 
