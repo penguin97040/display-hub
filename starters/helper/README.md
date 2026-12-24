@@ -6,7 +6,7 @@ A helper is a small program that collects something and sends it to a page on yo
 |---|---|
 | `my-helper` | The helper: a shell script that sends one `text` page to the feed `my-helper` with `hub-send`. |
 | `page.json` | The page it fills, written out: a text page whose content comes from a helper, on the feed `my-helper`. The desktop app makes it for you (step 1). |
-| `template.json` | The same page as a template, with a title to fill in, for when you share it ([docs/templates.md](../../docs/templates.md)). |
+| `template.json` | The same page as a template, with a title to fill in, for when you share it: others add it with **Import a template file…** ([docs/templates.md](../../docs/templates.md)). |
 
 It is written like `pi-status`, the example helper that comes with Display Hub (`deploy/raspberry-pi/helpers/pi-status`). [docs/helpers.md](../../docs/helpers.md) explains helpers in full, and [BUILDING-A-DISPLAY.md](../../BUILDING-A-DISPLAY.md) is the guide for makers.
 
@@ -63,7 +63,7 @@ That connects it, runs it once, shows what it printed, and from then on runs it 
 ## 4. Make it yours
 
 1. Copy this folder, and rename `my-helper` to your helper's name: lower-case letters, digits and single hyphens, 20 characters at most, such as `bus-times`.
-2. Change the feed name `my-helper` to match, in the script, `page.json` and `template.json`, and make its page in the app with that feed.
+2. Change the feed name `my-helper` to match, in the script, `page.json` and `template.json`, and make its page in the app with that feed. In `template.json`, also give the template an `id` and `name` of its own. When someone imports it, the app leaves out its `setup` command, so they need steps 2 and 3 of this guide, or your own version of them, to start the helper.
 3. Change the part of the script marked "What to show".
 4. To send another kind of page, change `--kind` in the script, and choose the same kind for its page in the app (and in `page.json`). For example, a big number is `--kind big_number` with data like `{"value": 21.5, "decimals": 1, "unit": "°C"}`. The kinds and their limits are in [BUILDING-A-DISPLAY.md](../../BUILDING-A-DISPLAY.md#describing-pages).
 

@@ -131,13 +131,14 @@ A page made from a template keeps the owner's answers to its form, its **setting
 
 ## Writing a template
 
-A template is a JSON file, at most 16 KiB. It has an `id` with a version (`garden/1`), a name, a one-line description, an optional one-step `setup` command for the owner (such as the `display-hub-helper add` line that starts its helper), a short form of `settings`, and the `pages` the answers make. A page's title and feed can use the answers, as `{key}` placeholders. A template holds no code, so a template from anyone can't run anything.
+A template is a JSON file, at most 16 KB. It has `"format": 1`, an `id` with a version (`garden/1`), a name, a one-line description, an optional one-step `setup` command for the owner (such as the `display-hub-helper add` line that starts its helper), a short form of `settings`, and the `pages` the answers make. A page's title and feed can use the answers, as `{key}` placeholders, and a page may carry `sample` figures for the app's picture of it. A template holds no code, and the app never runs it, but its words can still be wrong: people should add only files they trust.
 
 [docs/templates.md](docs/templates.md) is the full format, with a worked example. `starters/helper/template.json` is a small one that matches the starter helper.
 
 - **Never ask for API keys, passwords or tokens in a template.** Its answers are visible to every helper of the feed and in the app.
 - Give a changed template a new version, so pages made from the old one can still be told apart.
-- **The app offers only its built-in templates for now.** They are in `crates/templates/templates/`, listed in `crates/templates/src/lib.rs`. To offer yours in Display Hub itself, add it there in a pull request. Before then, try its pages out by making them in the app with **New page**, then **Make a page for it**, with the kinds and feeds the template would give them.
+- **Share it as a file.** People add it in the app with **New page**, then **Import a template file…**. The app never shows, copies or saves an imported file's setup command or its help, because a command from a stranger's file could harm their computer: say how to start your helper somewhere they can judge it, such as your project's own page. A page can also be saved as a file with **Export as a file…**.
+- **The built-in templates** are in `crates/templates/templates/`, listed in `crates/templates/src/lib.rs`. To offer yours in Display Hub itself, add it there in a pull request.
 
 ## Building Display firmware
 
@@ -260,7 +261,7 @@ cargo run -p display-simulator -- once --state /tmp/dh-test/display
 
 ### A template
 
-Its pages, made in the app with **New page**, **Make a page for it**, as the template would make them, must fill and show as above. To add it to the app's built-in templates, `cargo test -p hub-templates` must pass, with your template in the list that test checks.
+Import the file in the app with **New page**, then **Import a template file…**. The app must accept it, and its pages must fill and show as above. To add it to the app's built-in templates, `cargo test -p hub-templates` must pass, with your template in the list that test checks.
 
 ### Display firmware
 

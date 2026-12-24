@@ -103,6 +103,17 @@ What it doesn't stop: a helper can reach other devices on your network, as any p
 - **Setup details over USB** go only to the port you choose. **Save as a file…** writes a file you should delete once the display has checked in; the app says so.
 - **What it talks to:** only the hub it is connected to, pinned by key. It makes no other network requests and collects nothing.
 
+## Imported template files
+
+A template file made by someone else is untrusted ([templates.md](templates.md#importing-a-template-file)).
+
+- **What the app checks:** the size (at most 16 KB, and no more than that is read), that it is JSON in the template format, that no text or field name holds hidden characters, that it makes at most 10 pages of kinds the app knows, that it doesn't use a built-in template's name, and that every field and sample keeps to the rules. A file that fails is refused whole.
+- **It is data, never run.** Its words are shown as plain text, never as links.
+- **This does not make a file trustworthy.** What it says may be untrue, and it can name the feed a helper already sends to, so that its page shows those figures. Add a file only if you trust where it came from.
+- **The setup command is left out.** An imported file's setup command and help are never shown, copied or saved, because a command from a stranger's file could harm your computer. Its sample figures never go into a command you copy either.
+- **Saved copies** are kept beside `manager.json`, under names the app makes from each template's `id`, and are checked again on every start. One that no longer passes is left out, not deleted.
+- **Exports** hold no live figures and no answers to a template's questions. They do hold the page's title and feed name, so check those before sharing.
+
 ## Helpers (`hub-send`, and the helper on a computer, `usage-helper`)
 
 - **What it reads:** only what Claude Code passes its status line on stdin, and what `codex app-server` answers. It reads no browser data, passwords or other apps' tokens, and calls no provider endpoint itself ([providers.md](providers.md)).

@@ -55,7 +55,7 @@ A page is what a display shows on one screen. Each page has a title and a **kind
 - one of four ready-made shapes: a **meter** (up to six bars), a **big number**, a **short text** or a **list**; or
 - a **custom** kind of your own, such as `nearby-flights/1`, drawn by Display firmware that knows it.
 
-A page's content can be typed in from the app, sent by a helper, or sample content for trying things out. The app adds pages from **templates**: ready-made page sets with a short form, such as "Pi status" or "Usage limits". It also makes a page for a helper of your own: you give the kind and the feed, and it shows how to feed it.
+A page's content can be typed in from the app, sent by a helper, or sample content for trying things out. The app adds pages from **templates**: ready-made page sets with a short form, such as "Pi status" or "Usage limits". It can also import a template from a file someone made (**Import a template file…**), and save a page as one (**Export as a file…**), without your live figures or answers. It also makes a page for a helper of your own: you give the kind and the feed, and it shows how to feed it.
 
 Each display can show any of the hub's pages. They all share one page order today; a separate order for each display is being considered.
 
@@ -98,6 +98,36 @@ must pass too. Then tell me exactly what you ran and what happened.
 What I want:
 ```
 
+To get a page without writing any code yourself, copy this one instead. It asks for a template file for one of the four ready-made kinds, which you import in the app:
+
+```text
+I want you to design a page for my Display Hub, an open-source system of small home displays:
+https://github.com/penguin97040/display-hub
+
+Read docs/templates.md first, and "Describing pages" in BUILDING-A-DISPLAY.md.
+
+Then ask me what I want to see, where the figures come from and how often they change.
+
+Write one template file, <name>.json, with "format": 1. Use only the four ready-made kinds:
+text, big_number, meter and list. Give each page "sample" figures that are made up but realistic,
+with the longest words I am likely to see. Give the template an "id" of its own, not one of the
+built-in ones. Leave out "setup": the app never shows it for an imported file.
+
+If the figures should arrive by themselves, give the page "source": "helper" and a "feed", and
+also write a small helper that sends them (read docs/helpers.md, and start from
+starters/helper/). Send null for any figure it doesn't know.
+
+Never ask me to paste a token, pairing code or password into this chat: I will paste those into
+the terminal myself when a command asks for one. Explain things in plain words.
+
+When the file is ready, tell me to open Display Hub, choose Pages, New page, then
+Import a template file…, and choose it. If the app refuses the file, ask me to press
+Copy details and paste what it gives you (or, if there is no such button, to tell you what the
+app says). Then fix the file.
+
+What I want:
+```
+
 ## Status
 
 This is under active development. The first releases are previews: they work, but expect rough edges. [docs/architecture.md](docs/architecture.md) explains how it fits together.
@@ -108,7 +138,7 @@ This is under active development. The first releases are previews: they work, bu
 | The desktop app, `hub-manager` | Working on Windows and Linux: connecting to the hub, pages from templates and for your own helpers, typed-in content, which pages each display shows, adding displays over USB, and installing and updating Display firmware. Adding a display and updating it have been tried with the simulator and with real displays running the official Display firmware. macOS is being added. |
 | Display protocol v1 (`docs/protocol-v1.md`, `protocol/v1`) | Written, with JSON Schemas, examples and conformance vectors. `display-simulator` is the reference display. |
 | Helpers: `hub-send` and helpers on the Pi | Working, tested against a real hub. Helpers on the Pi each run in a sandbox of their own: [docs/helpers.md](docs/helpers.md). |
-| Templates | The format and the built-in templates work in the app. The app can't yet load a template from a file: [docs/templates.md](docs/templates.md). |
+| Templates | The built-in templates work in the app, and it can import a template file and export a page as one: [docs/templates.md](docs/templates.md). |
 | Signed Display firmware updates | The hub, the app, the signing tool (`hub-firmware`) and the simulator are done: [docs/firmware-updates.md](docs/firmware-updates.md). An update has been delivered to the simulator through a real Pi, and to real displays running the official Display firmware, including going back by itself after a failed trial boot. |
 | Official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 | Working, on the V2 board: [firmware/README.md](firmware/README.md). Tested on real boards: setup over USB, encrypted storage, Wi-Fi, enrolment, pages, factory reset and signed updates with rollback. It comes with the app downloads. |
 | The usage-limits example (`apps/usage-helper`, `crates/usage`) | Forwards subscription usage figures that tools on your computer already report. Tested against stand-ins, not yet with the live tools: [docs/providers.md](docs/providers.md). |
