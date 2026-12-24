@@ -6,13 +6,15 @@ use std::time::Instant;
 use gpui::accesskit::Role;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, KeyDownEvent, SharedString, Window};
 use hub_core::Source;
-use hub_protocol::shapes::{classify_kind, KindClass, KIND_BIG_NUMBER, KIND_LIST, KIND_METER, KIND_TEXT};
+use hub_protocol::shapes::{
+    classify_kind, KindClass, KIND_BIG_NUMBER, KIND_LAYOUT, KIND_LIST, KIND_METER, KIND_TEXT,
+};
 use hub_protocol::{
     limits::MAX_TITLE_LEN, BigNumber, DataQuality, List, ListItem, Meter, MeterItem, Page, PageContent,
     TextBlock,
 };
 
-use super::import_view::{import_line, imported_foot, imported_preview, left_out_line};
+use super::import_view::{import_line, imported_foot, imported_preview, left_out_line, taller_than_screen};
 use super::{Manager, Over, RING};
 use crate::field::{FieldId, FormSlot};
 use crate::forms::{Input, Shape, TemplateForm, HELPER_PAGE_KINDS};
@@ -340,7 +342,8 @@ impl Manager {
             .p(px(SPACE_CARD))
             .child(about)
             .children(self.edit_fields(window, cx))
-            .child(self.shown_on(&id, window, cx));
+            .child(self.shown_on(&id, window, cx))
+            .children(self.layout_lines(&id, window, cx));
         // The form in a dialog over it has its own.
         let error = (!self.model.form_in_dialog())
             .then(|| self.unplaced_error())
@@ -433,6 +436,14 @@ impl Manager {
                     .enabled(idle);
             }
         }
+        if self.model.can_replace_design(&row.id) {
+            let id = row.id.clone();
+            menu = menu
+                .item("Replace the design…", move |this: &mut Self, _, cx| {
+                    this.choose_design_file(id.clone(), cx);
+                })
+                .enabled(idle);
+        }
         let id = row.id.clone();
         menu = menu
             .item("Export as a file…", move |this: &mut Self, _, _| {
@@ -465,6 +476,7 @@ impl Manager {
             .form
             .as_ref()
             .is_some_and(|f| f.template.field("source").is_some());
+        let other_version = e.other_version;
         let unknown_template = e.template_id().map(str::to_string).filter(|_| !has_form);
         let mut out = Vec::new();
         if title_box {
@@ -478,10 +490,14 @@ impl Manager {
             out.extend(self.form_fields(FormSlot::Edit, window, cx));
         }
         if let Some(t) = unknown_template {
+            let why = if other_version {
+                format!("This page was made from another version of the template (starting design) {t}")
+            } else {
+                format!("This app doesn't have the template (starting design) this page was made from ({t})")
+            };
             out.push(
                 text::small(format!(
-                    "This app doesn't have the template (starting design) this page was made from ({t}), so the \
-                     template's own settings aren't shown. Everything else can still be changed."
+                    "{why}, so the template's own settings aren't shown. Everything else can still be changed."
                 ))
                 .into_any_element(),
             );
@@ -714,6 +730,25 @@ impl Manager {
             _ => row.child(text::small("No display yet").text_color(c(TEXT_FAINT))),
         };
         labelled("Shown on", row.child(change), "")
+    }
+
+    /// Under those, for a Custom layout page: the displays that can't show it, and whether it scrolls.
+    fn layout_lines(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let layout = self
+            .model
+            .pages()
+            .iter()
+            .any(|p| p.id == page && p.kind == KIND_LAYOUT);
+        if !layout {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        let on = self.model.layout_displays(page, now);
+        let mut out = self.layout_notices("page", on, window, cx);
+        let sent = self.model.sent_pages(now).remove(page);
+        let tall = sent.and_then(|p| taller_than_screen(&p, self.model.hub_now(now), window));
+        out.extend(tall.map(|words| text::small(words).into_any_element()));
+        out
     }
 
     // ---- a template's form ------------------------------------------------------------------------
@@ -1100,7 +1135,7 @@ impl Manager {
     }
 
     /// What was just done, at the top of the steps after a page is added.
-    fn said_here(&self) -> Option<AnyElement> {
+    pub(super) fn said_here(&self) -> Option<AnyElement> {
         let n = self
             .model
             .notice
@@ -1133,6 +1168,8 @@ impl Manager {
         let own_kind = classify_kind(&steps.kind) != KindClass::Shape;
         // Perhaps from a file someone else made, so it is only ever words, never in a box to copy.
         let example = match &steps.example {
+            Some(e) if steps.kind == KIND_LAYOUT => format!("The figures for this page look like this: {e}"),
+            None if steps.kind == KIND_LAYOUT => LAYOUT_FIGURES.into(),
             Some(e) if own_kind => format!("Data for this page looks like this: {e}"),
             Some(e) => format!("Data for a {kind} page looks like this: {e}"),
             None => {
@@ -1302,6 +1339,7 @@ fn nothing_to_type(source: Source, kind: &str, feed: Option<&str>) -> String {
         KIND_BIG_NUMBER => "this page's number",
         KIND_TEXT => "this page's text",
         KIND_LIST => "this page's list",
+        KIND_LAYOUT => "this page's figures",
         _ => "this page",
     };
     match source {
@@ -1363,6 +1401,8 @@ fn unsaved_words(why: Unsaved) -> &'static str {
     }
 }
 
+const LAYOUT_FIGURES: &str =
+    "The data is one flat JSON object, with a value for each figure that the page's design names.";
 const NO_SAMPLE: &str =
     "This page is set to sample data, but the sample figures didn't reach the hub. Save again to \
                          send them.";
@@ -1422,6 +1462,8 @@ mod tests {
              to, is `claude-max`."
         );
         assert!(nothing_to_type(Source::Helper, "weather/1", Some("weather")).contains("own design"));
+        assert!(nothing_to_type(Source::Helper, "layout", Some("weather"))
+            .starts_with("A helper fills in this page's figures, so"));
         assert!(nothing_to_type(Source::Demo, "meter", None).contains("sample data"));
     }
 }

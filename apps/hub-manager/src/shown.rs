@@ -4,8 +4,10 @@
 //! number for a big number, the words for text, and the lines of a list. A custom kind is drawn by its
 //! display's own design, so the manager only says so.
 
+use hub_core::api::PageView;
 use hub_core::freshness::short_duration;
 use hub_core::Source;
+use hub_protocol::layout::{self, Layout, Part};
 use hub_protocol::shapes::{
     classify_kind, KindClass, KIND_BIG_NUMBER, KIND_LAYOUT, KIND_LIST, KIND_METER, KIND_TEXT,
 };
@@ -60,9 +62,20 @@ impl Shown {
             },
             PageContent::Text(t) => Shown::Text(t.text.clone()),
             PageContent::List(l) => Shown::list(l),
-            // Its words aren't read out yet.
-            PageContent::Layout(_) | PageContent::Custom { .. } => Shown::Custom,
+            PageContent::Layout(l) => Shown::layout(l),
+            PageContent::Custom { .. } => Shown::Custom,
         }
+    }
+
+    /// What a page on the hub holds. A Custom layout page's figures are filled into its design first, as the
+    /// hub does.
+    pub fn of_page(p: &PageView, now: Option<Timestamp>) -> Shown {
+        let data = p.content.as_ref().and_then(|c| c.data.as_ref());
+        let (Some(design), Some(figures)) = (&p.design, data.filter(|d| !d.is_null())) else {
+            return Shown::of_data(&p.kind, data, now);
+        };
+        let filled = hub_core::layout::check_design(design).and_then(|d| hub_core::layout::fill(&d, figures));
+        filled.map_or(Shown::Unreadable, |f| Shown::of_data(&p.kind, Some(&f.data), now))
     }
 
     /// Stored `data` of a page of this kind. Read leniently, as a display does: nothing here checks
@@ -122,6 +135,13 @@ impl Shown {
         }
     }
 
+    /// The words of a Custom layout, part by part in the order they are drawn.
+    fn layout(l: &Layout) -> Shown {
+        let mut words = Vec::new();
+        layout_words(&l.parts, &mut words);
+        Shown::Text(words.join(", "))
+    }
+
     fn meter(m: &Meter, now: Option<Timestamp>) -> Shown {
         if m.items.is_empty() {
             return Shown::Empty;
@@ -151,6 +171,19 @@ impl Shown {
                 })
                 .collect(),
         )
+    }
+}
+
+fn layout_words(parts: &[Part], out: &mut Vec<String>) {
+    for part in parts {
+        match part {
+            Part::Text(t) => out.push(t.text.clone().unwrap_or_else(|| "–".into())),
+            Part::Number(n) => out.push(layout::number_words(n)),
+            Part::Bar(b) => out.extend(b.percent.map(|p| format!("bar at {}%", p.round()))),
+            Part::Box(b) => layout_words(&b.parts, out),
+            Part::Row(r) => layout_words(&r.parts, out),
+            Part::Column(c) => layout_words(&c.parts, out),
+        }
     }
 }
 
@@ -218,6 +251,7 @@ mod tests {
         assert_eq!(kind_label("big_number"), "Big number");
         assert_eq!(kind_label("text"), "Short text");
         assert_eq!(kind_label("list"), "List");
+        assert_eq!(kind_label("layout"), "Custom layout");
         assert_eq!(kind_label("nearby-flights/1"), "Own design");
     }
 
@@ -291,6 +325,26 @@ mod tests {
         assert_eq!(
             Shown::of_data("nearby-flights/1", Some(&json!({"x": 1})), None),
             Shown::Custom
+        );
+    }
+
+    #[test]
+    fn a_layouts_words_are_read_in_order_with_its_figures() {
+        let mut p = crate::model::tests::layout_page(serde_json::json!({ "parts": [
+            { "type": "text", "text": "Tank {name}" },
+            { "type": "row", "parts": [
+                { "type": "number", "value": "{level}", "unit": "%" },
+                { "type": "bar", "percent": "{level}" },
+            ]},
+        ]}));
+        assert_eq!(Shown::of_page(&p, None), Shown::Empty);
+        p.content.as_mut().unwrap().data = Some(serde_json::json!({ "name": "A", "level": 42 }));
+        let Shown::Text(words) = Shown::of_page(&p, None) else {
+            panic!("{:?}", Shown::of_page(&p, None))
+        };
+        assert!(
+            words.starts_with("Tank A, 42") && words.ends_with("bar at 42%"),
+            "{words}"
         );
     }
 }

@@ -13,7 +13,7 @@ targets = [
 # is accepted. Review the list whenever GPUI is upgraded. .cargo/audit.toml mirrors the ids.
 ignore = [
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz, from usvg in GPUI: shapes text from the bundled fonts in the manager's own SVG icons. No untrusted input." },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, from GPUI's font stack: parses the bundled fonts and system fonts, never fonts from the network." },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, from GPUI's font stack, which parses the bundled fonts and system fonts; the manager and the simulator also use it themselves, only to measure the bundled Geist fonts. Never a font from the network or from a template." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names, Linux only (GPUI portals and accessibility): merged into zbus 6, which GPUI has to adopt." },
     { id = "RUSTSEC-2026-0370", reason = "zvariant, Linux only, as zbus_names." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, Linux only, as zbus_names." },

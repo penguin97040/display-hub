@@ -26,6 +26,10 @@ use crate::guidance::{self, signer_phrase, Guidance, Next, Tone};
 /// How often the open app checks the hub while a display has an update on offer.
 pub const FIRMWARE_WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The first Hub software that renames a display, says which one used a setup code, gives a display installed on
+/// again its old one's place, and notes when it has handed an update over.
+pub const DISPLAYS_HUB: &str = "0.2.0";
+
 /// How late a check-in may be before the app stops saying when the next is due: the hub is asked only now and
 /// then, and a check-in takes a moment itself.
 const CHECK_IN_SLACK_SECONDS: i64 = 60;
@@ -515,6 +519,20 @@ impl Model {
         self.online != Some(false)
     }
 
+    /// Which step an update is on, counted from 0, and how many there are: waiting for a check-in, then
+    /// downloading and installing. A hub that notes when it has handed the update over has a third, waiting for
+    /// the restart; one that doesn't can't tell it from the second. `None` for a step this app doesn't know.
+    pub fn update_step(&self, phase: &Phase) -> Option<(usize, usize)> {
+        let at = match phase {
+            Phase::Waiting => 0,
+            Phase::Downloading => 1,
+            Phase::Sent => 2,
+            _ => return None,
+        };
+        let three = *phase == Phase::Sent || self.hub_at_least(DISPLAYS_HUB);
+        Some((at, if three { 3 } else { 2 }))
+    }
+
     /// Whether an update the display has started is taking longer than one should, so that someone can stop
     /// waiting for it. By the hub's own times: when the display said it was starting, and the hub's clock
     /// when it last answered. Not while the hub can't be reached: how it is going isn't known then, and
@@ -966,13 +984,18 @@ impl Model {
             },
             m.hardware_revisions.join(", "),
         ));
+        let place = self.place_to_take(&port);
+        let takes = place.as_ref().map_or(String::new(), |p| {
+            format!("\n\n{}", p.words(&format!("the display on {port}")))
+        });
+        self.enrol.asked_place = place;
         self.clear_said();
         self.confirm = Some(Confirm::Install {
             port: port.clone(),
             title: format!("Erase the display on {port} and install this Display firmware?"),
             detail: format!(
                 "{who}\n\nEverything on the display is erased: its hub details, Wi-Fi settings and trusted firmware \
-                 keys. {trusts}"
+                 keys. {trusts}{takes}"
             ),
             wrong_hardware: self.wrong_hardware(),
             says: PackageSays {
@@ -1039,6 +1062,11 @@ impl Model {
             .map(|m| (signer.key_id.clone(), m));
         let progress = ProgressCell::default();
         let watch = Watch::on(&port);
+        // Only what the question said, and only if that still holds.
+        let asked = self.enrol.asked_place.take();
+        let place = self
+            .place_to_take(&port)
+            .filter(|p| asked.is_some_and(|asked| asked.id == p.id));
         let job = InstallJob {
             port: port.clone(),
             listed: self.board_listed(&port),
@@ -1052,7 +1080,7 @@ impl Model {
             wifi: Some(wifi),
             label,
             progress: progress.clone(),
-            replaces: None,
+            replaces: place.as_ref().map(|p| p.id.clone()),
         };
         let op = self.start_asked(
             Busy::Installing { port: port.clone() },
@@ -1064,6 +1092,7 @@ impl Model {
         self.note_outstanding();
         let known = self.displays().iter().map(|d| d.id.clone()).collect();
         let e = &mut self.enrol;
+        e.place = place;
         e.bundle = None;
         e.progress = progress;
         e.watch = watch;
@@ -1710,12 +1739,11 @@ pub(super) mod tests {
         let o = offer("rolled_back", None);
         let (title, detail) =
             crate::guidance::offer_words(&Phase::RolledBack, &o, Some("1.2.0"), Some("5 minutes"), None);
-        assert_eq!(title, "The update to 1.3.0-beta.1 didn't work");
+        assert_eq!(title, "Update didn't work. This display went back to 1.2.0");
         assert_eq!(
             detail,
-            "This display went back to 1.2.0, with its pages and settings kept. That happens when new Display \
-             firmware doesn't start properly or can't reach the hub. To try again, add its Display firmware file \
-             to the hub again. Or leave it: it is working on 1.2.0."
+            "Its pages and settings were kept. That happens when new Display firmware (1.3.0-beta.1) doesn't start \
+             properly or can't reach the hub. To try again, add its Display firmware file to the hub again. Or leave it: it is working on 1.2.0."
         );
         let words = |p: Phase| crate::guidance::offer_words(&p, &o, Some("1.2.0"), Some("5 minutes"), None);
         assert_eq!(
@@ -4262,6 +4290,259 @@ pub(super) mod tests {
         m.refresh().unwrap();
         m.finish(Ok(Outcome::Refreshed(Some(r))), now);
         assert!(matches!(m.enrol.stage, EnrolStage::Joined { .. }) && m.old_card().is_none());
+    }
+
+    /// A reinstall started from D's menu, on a hub that can give the new display D's place, up to its details.
+    fn reinstalling_d() -> (Model, Instant) {
+        let (mut m, now) = with_firmware();
+        let hub = m.last.as_mut().unwrap();
+        hub.status.version = DISPLAYS_HUB.into();
+        hub.ticks.insert("d".into(), vec!["bus".into(), "power".into()]);
+        m.open_reinstall("d");
+        m.online = Some(true);
+        ready_to_install(&mut m, false);
+        m.enrol.port = Some("COM5".into());
+        m.enrol.ssid.set("Home");
+        (m, now)
+    }
+
+    fn install_job(m: &mut Model) -> (String, InstallJob) {
+        m.ask_install("COM5");
+        let words = asked(m);
+        let Some(Op::Install(job)) = m.confirm_yes() else {
+            panic!("an install")
+        };
+        (words, *job)
+    }
+
+    #[test]
+    fn a_reinstalled_display_takes_its_own_place_and_is_said_to_only_once_it_has() {
+        let (mut m, now) = reinstalling_d();
+        let (words, job) = install_job(&mut m);
+        assert_eq!(job.replaces.as_deref(), Some("d"));
+        // The question says what happens if another display is on the port.
+        for part in ["It takes D's place on the hub", "D would lose access"] {
+            assert!(words.contains(part), "{part}: {words}");
+        }
+        m.enrol.grant = Some("g".into());
+        m.finish(
+            Ok(Outcome::Installed {
+                after: AfterFlash::Sent(usb_display()),
+                refresh: None,
+                label: MakerName::Done,
+                grant: Some("g".into()),
+            }),
+            now,
+        );
+        assert_eq!(m.kept_its_place(), None, "it isn't back yet");
+        let mut r = with_displays(&m, &[("new", "D")]);
+        r.ticks = [("new".to_string(), vec!["power".to_string(), "bus".into()])].into();
+        m.note_used(&[("g".to_string(), "new".to_string())].into());
+        m.refresh().unwrap();
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert!(matches!(m.enrol.stage, EnrolStage::Joined { .. }));
+        assert_eq!(m.kept_its_place(), Some("D"));
+        assert_eq!(m.old_card(), None, "nothing is left to remove");
+        // Not if its pages aren't the ones it had, or the old one is still there.
+        let ticks = &mut m.last.as_mut().unwrap().ticks;
+        ticks.insert("new".into(), vec!["bus".into()]);
+        assert_eq!(m.kept_its_place(), None);
+        let mut r = with_displays(&m, &[("d", "D"), ("new", "D")]);
+        r.ticks.insert("new".into(), vec!["bus".into(), "power".into()]);
+        m.last = Some(r);
+        assert_eq!(m.kept_its_place(), None);
+    }
+
+    #[test]
+    fn a_display_keeps_its_place_only_when_the_board_may_be_it() {
+        // An older hub can't do it: nothing is said, and the old card is offered for removal as before.
+        let (mut m, _) = reinstalling_d();
+        m.last.as_mut().unwrap().status.version = "0.1.1".into();
+        let (words, job) = install_job(&mut m);
+        assert!(
+            job.replaces.is_none() && !words.contains("place on the hub"),
+            "{words}"
+        );
+        // Nor does an ordinary install take one.
+        let (mut m, _) = reinstalling_d();
+        m.enrol.display = None;
+        assert!(install_job(&mut m).1.replaces.is_none());
+    }
+
+    #[test]
+    fn details_made_after_the_install_take_the_place_unless_the_old_display_is_still_in_use() {
+        let (mut m, now) = reinstalling_d();
+        install_job(&mut m);
+        m.finish(
+            Ok(Outcome::Installed {
+                after: AfterFlash::Hub(ClientError::Timeout),
+                refresh: None,
+                label: MakerName::Done,
+                grant: None,
+            }),
+            now,
+        );
+        assert_eq!(m.takes_place_of().as_deref(), Some("d"));
+        // Kept when it is set up again after no check-in.
+        m.set_up_again();
+        assert_eq!(m.takes_place_of().as_deref(), Some("d"));
+        // It checks in: another board was on the port, and the real one mustn't lose access.
+        let hub = m.last.as_mut().unwrap();
+        hub.displays[0].last_seen_at = Some(hub.status.now.plus_seconds(3600));
+        assert_eq!(m.takes_place_of(), None);
+    }
+
+    /// D was installed on again but didn't check in, and is being set up again: up to another install.
+    fn setting_d_up_again() -> Model {
+        let (mut m, now) = reinstalling_d();
+        install_job(&mut m);
+        m.finish(
+            Ok(Outcome::Installed {
+                after: AfterFlash::Sent(usb_display()),
+                refresh: None,
+                label: MakerName::Done,
+                grant: None,
+            }),
+            now,
+        );
+        m.set_up_again();
+        assert!(m.enrol.display.is_none());
+        m.enrol.port = Some("COM5".into());
+        m
+    }
+
+    fn install_again(m: &mut Model) {
+        m.enrol.route = Route::Install;
+        ready_to_install(m, false);
+        m.enrol.ssid.set("Home");
+    }
+
+    #[test]
+    fn the_erase_question_after_set_up_again_names_the_display_whose_place_is_taken() {
+        let mut m = setting_d_up_again();
+        install_again(&mut m);
+        let (words, job) = install_job(&mut m);
+        assert_eq!(job.replaces.as_deref(), Some("d"));
+        for part in ["It takes D's place on the hub", "D would lose access"] {
+            assert!(words.contains(part), "{part}: {words}");
+        }
+        // The old display is in use after all: nothing is said, and nothing is taken.
+        let in_use = |m: &mut Model| {
+            let hub = m.last.as_mut().unwrap();
+            hub.displays[0].last_seen_at = Some(hub.status.now.plus_seconds(3600));
+        };
+        let mut m = setting_d_up_again();
+        in_use(&mut m);
+        install_again(&mut m);
+        let (words, job) = install_job(&mut m);
+        assert!(
+            job.replaces.is_none() && !words.contains("lose access"),
+            "{words}"
+        );
+        // Nor is it taken if that turns out while the question is open.
+        let mut m = setting_d_up_again();
+        install_again(&mut m);
+        m.ask_install("COM5");
+        in_use(&mut m);
+        assert!(matches!(m.confirm_yes(), Some(Op::Install(job)) if job.replaces.is_none()));
+    }
+
+    #[test]
+    fn an_install_takes_no_place_that_its_question_didnt_name() {
+        let (mut m, _) = reinstalling_d();
+        let version = |m: &mut Model, v: &str| m.last.as_mut().unwrap().status.version = v.into();
+        version(&mut m, "0.1.1");
+        m.ask_install("COM5");
+        assert!(!asked(&m).contains("lose access"));
+        // The hub was updated while the question was open.
+        version(&mut m, DISPLAYS_HUB);
+        assert!(matches!(m.confirm_yes(), Some(Op::Install(job)) if job.replaces.is_none()));
+        assert!(m.enrol.place.is_none(), "nor do any details made later");
+    }
+
+    #[test]
+    fn setup_details_that_take_a_place_say_so_first() {
+        let mut m = setting_d_up_again();
+        let says = |m: &Model| {
+            let words = m.place_warning();
+            assert_eq!(words.is_some(), m.takes_place_of().is_some());
+            words.is_some_and(|w| w.contains("If this display isn't D") && w.contains("D would lose access"))
+        };
+        assert!(says(&m));
+        // The same for a file.
+        m.save_as_file();
+        assert!(says(&m));
+        let hub = m.last.as_mut().unwrap();
+        hub.displays[0].last_seen_at = Some(hub.status.now.plus_seconds(3600));
+        assert!(!says(&m));
+        let (mut m, _) = with_firmware();
+        m.open_enrol();
+        assert!(!says(&m));
+    }
+
+    #[test]
+    fn the_hub_is_asked_for_the_place_and_which_display_used_the_code() {
+        let (mut m, now) = reinstalling_d();
+        install_job(&mut m);
+        m.finish(
+            Ok(Outcome::Installed {
+                after: AfterFlash::Hub(ClientError::Timeout),
+                refresh: None,
+                label: MakerName::Done,
+                grant: None,
+            }),
+            now,
+        );
+        m.enrol.ssid.set("Home");
+        let Some(Op::NewEnrolment { replaces, .. }) = m.create_setup() else {
+            panic!("setup details: {:?}", m.form_error())
+        };
+        assert_eq!(replaces.as_deref(), Some("d"));
+        let grant = hub_core::api::EnrolmentGrant {
+            id: Some("g".into()),
+            ..grant()
+        };
+        m.finish(Ok(Outcome::Enrolment { grant, refresh: None }), now);
+        m.send_usb("COM5").unwrap();
+        m.finish(Ok(Outcome::Sent(usb_display())), now);
+        let Some(Op::Refresh { codes }) = m.refresh() else {
+            panic!("a refresh")
+        };
+        assert_eq!(codes, ["g"]);
+        // Two alike, and the hub says which.
+        let mut r = with_displays(&m, &[("other", "D"), ("new", "D")]);
+        r.ticks.insert("new".into(), vec!["bus".into(), "power".into()]);
+        r.used.insert("g".into(), "new".into());
+        m.finish(Ok(Outcome::Refreshed(Some(r))), now);
+        assert_eq!(m.enrol.stage, EnrolStage::Joined { name: "D".into() });
+        assert_eq!(m.kept_its_place(), Some("D"));
+        // The Rename dialog's own problems are said in it, and Escape closes it.
+        m.escape();
+        m.open_rename("new");
+        assert!(m.form_in_dialog());
+        m.escape();
+        assert!(m.rename.is_none());
+    }
+
+    #[test]
+    fn an_update_has_a_third_step_only_with_a_hub_that_reports_it() {
+        let (mut m, now) = with_firmware();
+        m.last.as_mut().unwrap().status.version = "0.1.1".into();
+        assert_eq!(m.update_step(&Phase::Waiting), Some((0, 2)));
+        assert_eq!(m.update_step(&Phase::Downloading), Some((1, 2)));
+        m.last.as_mut().unwrap().status.version = DISPLAYS_HUB.into();
+        assert_eq!(m.update_step(&Phase::Waiting), Some((0, 3)));
+        assert_eq!(m.update_step(&Phase::Downloading), Some((1, 3)));
+        assert_eq!(m.update_step(&Phase::Sent), Some((2, 3)));
+        assert_eq!(m.update_step(&Phase::Going("new".into())), None);
+        // Once it is sent, it can't be cancelled, but one that takes too long can still be given up on.
+        let mut o = offered("1.3.0-beta.1", "downloading");
+        o.sent_at = Some(o.updated_at);
+        give_offer(&mut m, o);
+        let fw = m.display_firmware("d", now).unwrap();
+        assert!(!fw.can_cancel() && !m.update_overdue(&fw));
+        m.last.as_mut().unwrap().status.now = ts("2026-11-10T20:20:00Z");
+        assert!(m.update_overdue(&fw));
     }
 
     #[test]

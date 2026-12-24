@@ -33,6 +33,8 @@ os-secrets.workspace = true
 dirs.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 unicode-segmentation.workspace = true
+# Reads the bundled Geist files, to measure words as a display does. The version GPUI uses.
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "opentype-layout"] }
 
 [target.'cfg(windows)'.dependencies]
 gpui-pre-windows.workspace = true

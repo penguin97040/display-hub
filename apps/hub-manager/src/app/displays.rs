@@ -8,22 +8,19 @@ use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 use hub_core::api::DisplayView;
 
 use super::{nz_date, Manager, Over};
-use crate::firmware::{CheckingIn, DisplayFirmware, Phase, Trust};
+use crate::field::FieldId;
+use crate::firmware::{shows_updating, CheckingIn, DisplayFirmware, Phase, Trust};
 use crate::guidance;
 use crate::kit::icon::Icon;
 use crate::kit::preview::{preview, size_at, Place, Screen, Showing, Status};
 use crate::kit::tokens::*;
 use crate::kit::{
-    self, band, card, card_body, card_head, dot, heading, narrow, pill, scroll_area, step_strip, text,
-    window_padding, AddTile, Button, Dialog, Menu, Notice, Tick, Tone,
+    self, band, card, card_body, card_head, dot, field_key, heading, narrow, pill, scroll_area, step_strip,
+    text, window_padding, AddTile, Button, Dialog, Menu, Notice, TextField, Tick, Tone,
 };
 use crate::model::{GuideGo, Section, TickView};
 
 const FIRMWARE: &str = "Display firmware";
-/// What an update over Wi-Fi goes through, as far as today's hub can tell: waiting for the display to
-/// check in, then downloading and installing, which it doesn't tell apart. See `Phase::Downloading` for
-/// what a third needs.
-const UPDATE_STEPS: usize = 2;
 /// Displays side by side, when the window has room for more than one.
 const ACROSS: usize = 2;
 
@@ -259,11 +256,14 @@ impl Manager {
     fn display_menu(&mut self, d: &DisplayView, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (reinstall, versions) = (d.id.clone(), d.id.clone());
         let (details, remove) = (d.id.clone(), d.id.clone());
-        with_rename(Menu::new(
-            format!("more-{}", d.id),
-            format!("More for {}", d.name),
-        ))
-        .item("Reinstall firmware over USB…", move |this: &mut Self, _, _| {
+        let mut menu = Menu::new(format!("more-{}", d.id), format!("More for {}", d.name));
+        if self.model.can_rename() {
+            let rename = d.id.clone();
+            menu = menu.item("Rename…", move |this: &mut Self, _, _| {
+                this.model.open_rename(&rename)
+            });
+        }
+        menu.item("Reinstall firmware over USB…", move |this: &mut Self, _, _| {
             this.model.open_reinstall(&reinstall)
         })
         .item("Install another version…", move |this: &mut Self, _, _| {
@@ -297,9 +297,12 @@ impl Manager {
             .get(&d.id)
             .and_then(|id| pages.iter().position(|p| p.id == *id))
             .unwrap_or(0);
-        let of = pages.len();
+        // Its pages aren't on its screen while that says it is updating, so there are none to step through.
+        let updating_screen = updating && shows_updating(d);
+        let of = if updating_screen { 0 } else { pages.len() };
         let status = updating.then(Status::updating);
         let screen = match pages.get(at) {
+            _ if updating_screen => Screen::Updating,
             Some(page) => Screen::Page(Showing {
                 page: page.clone(),
                 now: self.model.hub_now(now),
@@ -323,6 +326,7 @@ impl Manager {
         let previous = turn("previous", Icon::Previous, "Previous page", of.saturating_sub(1));
         let next = turn("next", Icon::Next, "Next page", 1);
         let words = match of {
+            _ if updating_screen => "Preview while it updates".to_string(),
             0 => "Preview, no pages ticked".to_string(),
             _ => format!("Preview, page {} of {of}", at + 1),
         };
@@ -521,8 +525,10 @@ impl Manager {
             None,
             fw.retry(&offer.package_id).as_ref(),
         );
+        // The words for this one end in a version, which a date would seem to be part of.
+        let on = if *phase == Phase::RolledBack { " on" } else { "," };
         let title = format!(
-            "{title}, {}.",
+            "{title}{on} {}.",
             nz_date(offer.ended_at.unwrap_or(offer.updated_at))
         );
         Some(if phase.is_problem() {
@@ -546,7 +552,7 @@ impl Manager {
         let waiting = *phase == Phase::Waiting;
         let downloading = matches!(phase, Phase::Downloading | Phase::Sent);
         // A step this app doesn't know is no part of its strip.
-        let step = (waiting || downloading).then(|| usize::from(!waiting));
+        let step = self.model.update_step(phase);
         let known = self.model.online != Some(false);
         let poll = (fw.checks_in == CheckingIn::OnTime).then(|| self.model.poll_text());
         let (title, detail) = if known {
@@ -560,9 +566,7 @@ impl Manager {
         } else {
             title
         };
-        let at = step.map_or(String::new(), |step| {
-            format!(", step {} of {UPDATE_STEPS}", step + 1)
-        });
+        let at = step.map_or(String::new(), |(step, of)| format!(", step {} of {of}", step + 1));
         let out = band(
             FIRMWARE,
             Some(aside(if known {
@@ -572,7 +576,7 @@ impl Manager {
             })),
         )
         .child(text::body(title).when(step.is_none(), |d| d.pb(px(8.0))))
-        .children(step.map(|step| step_strip(UPDATE_STEPS, step).mt(px(8.0)).mb(px(12.0))));
+        .children(step.map(|(step, of)| step_strip(of, step).mt(px(8.0)).mb(px(12.0))));
         let warning = Notice::warning(
             format!("Don't unplug {} or turn it off.", d.name),
             "It restarts by itself when it's done.",
@@ -633,15 +637,48 @@ impl Manager {
 impl Manager {
     /// "Rename Desk".
     pub(super) fn rename_dialog(&mut self) -> Option<Dialog<Self>> {
-        // Not drawn yet: nothing opens it.
-        None
+        let id = &self.model.rename.as_ref()?.id;
+        let Some(name) = self
+            .model
+            .displays()
+            .iter()
+            .find(|d| d.id == *id)
+            .map(|d| d.name.clone())
+        else {
+            // It was removed, here or on another computer.
+            self.model.close_rename();
+            return None;
+        };
+        Some(
+            Dialog::new("rename", format!("Rename {name}"))
+                .start_on(field_key::<Self>(FieldId::DisplayName))
+                .on_close(|this: &mut Self, _, _| this.leave_rename())
+                .body(|this, window, cx| {
+                    let name = TextField::new(FieldId::DisplayName, "Display name")
+                        .hint("The display itself doesn't show its name.")
+                        .error(this.wrong_with(FieldId::DisplayName))
+                        .draw(this, window, cx);
+                    div().child(name)
+                })
+                .buttons(|this, window, cx| {
+                    let cancel = Button::secondary("cancel", "Cancel")
+                        .enabled(this.model.can_leave())
+                        .on_click(|this: &mut Self, _, _| this.leave_rename())
+                        .draw(this, window, cx);
+                    let rename = Button::main("rename-save", "Rename")
+                        .enabled(this.model.busy.is_none())
+                        .on_click(|this: &mut Self, _, cx| this.send_form(FieldId::DisplayName, cx))
+                        .draw(this, window, cx);
+                    vec![cancel.into_any_element(), rename.into_any_element()]
+                }),
+        )
     }
-}
 
-/// Where "Rename…" goes, first in a display's "…" menu, once the hub has a way to rename one. Today's
-/// has none, so the app doesn't offer it.
-fn with_rename(menu: Menu<Manager>) -> Menu<Manager> {
-    menu
+    fn leave_rename(&mut self) {
+        if self.model.can_leave() {
+            self.model.close_rename();
+        }
+    }
 }
 
 /// Something a card has to say that isn't a warning: no box, which would read as a card in the card.

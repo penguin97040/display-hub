@@ -11,6 +11,7 @@ use hub_core::api::{NewPage, PageChange, PageContentInput, PageView};
 use hub_core::model::{clean_title, Settings, StoredContent};
 use hub_core::Source;
 use hub_protocol::limits::MAX_TITLE_LEN;
+use hub_protocol::shapes::KIND_LAYOUT;
 use hub_protocol::{DataQuality, Timestamp};
 use hub_templates::Template;
 
@@ -18,6 +19,9 @@ use super::{Busy, Confirm, LastSave, Model, Op, Refresh, Section, Unsaved};
 use crate::field::{refill, Field, FieldId};
 use crate::forms::{ContentEdit, FormError, SentReset, TemplateForm};
 use crate::guidance::{Guidance, Next, Tone};
+
+/// The hub software that takes a change to a page and its content in one request.
+const IN_ONE_HUB: &str = "0.2.0";
 
 /// How the editor's boxes read, to tell what was changed. Spaces round the words don't count.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,11 +125,16 @@ pub struct Saving {
     unsure: bool,
     /// The hub has turned out to have the source, but not the sample figures for it.
     half: bool,
+    /// All of it went in one request, so the hub has either all of it or none.
+    in_one: bool,
 }
 
 impl Saving {
     /// Whether it takes two requests: the page, and then its content or the sample figures.
     fn in_two(&self) -> bool {
+        if self.in_one {
+            return false;
+        }
         if self.units.source && self.page.source == Source::Demo {
             return true;
         }
@@ -183,14 +192,15 @@ impl Saving {
 /// So `base` becomes the hub's page, and what is typed is kept even where it equals the old base: it
 /// may have been typed to put that back. The four units, and a save of several:
 ///
-/// - **Title, source and content** go by the table. A save sends the page's title, source and settings
-///   together and then its content, so the first can get there without the second: the title is then in
-///   step while the content is still changed, which falls out of settling each unit alone.
+/// - **Title, source and content** go by the table. A hub older than 0.2.0 is sent the page's title, source
+///   and settings together and then its content, so the first can get there without the second: the title is
+///   then in step while the content is still changed, which falls out of settling each unit alone.
 /// - **A source** takes the content with it: the hub drops what came from the old source. So once a
 ///   source is unsettled the content may be gone, and it is sent too if it is to be typed in; and the
 ///   hub having no content after a source sent from here is no other computer's doing.
-/// - **Sample data** is the source and then its figures, so on a page that takes those the source has
-///   only got there once the hub has some. Until then it stays unsettled, and saving sends both again.
+/// - **Sample data** is, for such a hub, the source and then its figures, so on a page that takes those the
+///   source has only got there once the hub has some. Until then it stays unsettled, and saving sends both
+///   again.
 /// - **Typed-in content** whose boxes a source chosen since has hidden is kept, and counts as held,
 ///   until a save sends that source: that deletes it, here and on the hub, and is said beforehand.
 /// - **A template's answers** decide the source and often the title, so one change to them can send
@@ -199,8 +209,13 @@ impl Saving {
 ///
 /// A good save is the first row of the table without the wait: `base` becomes the page it made, and
 /// only what was typed since is a change. Content saved without its source is the exception: another
-/// computer may just have switched the page to sample data, and the hub then takes the words as that.
-/// So if the first refresh after it has another source, the words are kept, as a change.
+/// computer may just have switched the page to sample data, and a hub older than 0.2.0 then takes the words
+/// as that. (A newer one is told which source they are for, and refuses them.) So if the first refresh after
+/// it has another source, the words are kept, as a change.
+///
+/// A **Custom layout** page has no typed-in content, and is the one kind whose template can change: its
+/// design is replaced, here or on another computer, with the template that came from. Its form then goes, and
+/// the new template's comes when nothing here is changed.
 ///
 /// A unit that isn't touched follows the hub, and one that saving sets and that moved on the hub, to
 /// something no save from here sent, was changed elsewhere.
@@ -222,6 +237,8 @@ pub struct EditPage {
     pub id: String,
     /// The settings form of the template the page was made from, when the app has that.
     pub form: Option<TemplateForm>,
+    /// The app has a template of that name, but another version of it, whose form isn't this page's.
+    pub other_version: bool,
     pub title: Field,
     /// Where the content comes from, for a page with no settings form to say.
     pub source: Source,
@@ -259,10 +276,12 @@ impl EditPage {
             unseen: false,
             let_go: false,
             clock: hub_now,
-            content: ContentEdit::for_page(p, hub_now),
+            // A design says what a Custom layout page shows, and its figures come from a helper.
+            content: ContentEdit::for_page(p, hub_now).filter(|_| p.kind != KIND_LAYOUT),
             error: None,
             id: p.id.clone(),
             form,
+            other_version: false,
             title,
             source: p.source,
             base: p.clone(),
@@ -297,16 +316,25 @@ impl EditPage {
     /// still be changed.
     pub(super) fn drop_form_of(&mut self, template: &Template) {
         if self.form.as_ref().is_some_and(|f| f.template == *template) {
-            self.form = None;
-            self.shown.answers = None;
-            self.error = None;
+            self.drop_form();
         }
     }
 
+    /// Lets go of the form. True if answers changed in it went too.
+    fn drop_form(&mut self) -> bool {
+        let changed = self.state().differs(&self.shown).answers;
+        self.form = None;
+        self.shown.answers = None;
+        self.error = None;
+        changed
+    }
+
     /// Whether the hub's page is the one this was opened on. An id can be used again once its page is
-    /// removed, and a page never changes any of these.
+    /// removed, and a page never changes any of these. Only a Custom layout page gets another template, with
+    /// a new design.
     fn is_for(&self, hub: &PageView) -> bool {
-        let made_as = |p: &PageView| (p.kind.clone(), p.feed.clone(), p.template.clone());
+        let template = |p: &PageView| p.template.clone().filter(|_| p.kind != KIND_LAYOUT);
+        let made_as = |p: &PageView| (p.kind.clone(), p.feed.clone(), template(p));
         self.id == hub.id && made_as(&self.base) == made_as(hub)
     }
 
@@ -440,7 +468,10 @@ impl EditPage {
 
     /// The sources to offer for a page with no settings form.
     pub fn source_choices(&self) -> Vec<Source> {
-        let mut out = vec![Source::Manual];
+        let mut out = Vec::new();
+        if self.kind() != KIND_LAYOUT {
+            out.push(Source::Manual);
+        }
         if self.feed().is_some() {
             out.push(Source::Helper);
         }
@@ -448,7 +479,10 @@ impl EditPage {
         if self.base.source == Source::Demo || usage::usage_service(&self.base).is_some() {
             out.push(Source::Demo);
         }
-        out.push(Source::None);
+        // The hub takes a Custom layout page from a helper or as sample data only.
+        if self.kind() != KIND_LAYOUT {
+            out.push(Source::None);
+        }
         if !out.contains(&self.source) {
             out.push(self.source);
         }
@@ -728,6 +762,27 @@ struct Plan {
 }
 
 impl Plan {
+    /// What goes to the hub: the change, then any content for a second request. A hub that can (`in_one`)
+    /// takes it all together, and is told which source the content is for.
+    fn requests(mut self, in_one: bool, page: &PageView) -> (PageChange, Option<PageContentInput>) {
+        if !in_one {
+            return (self.change, self.content);
+        }
+        let source = self.change.source.unwrap_or(page.source);
+        if let Some(content) = &mut self.content {
+            content.expect_source = Some(source);
+        }
+        if self.change != PageChange::default() {
+            let sample = || {
+                usage::usage_service(page)
+                    .filter(|_| self.change.source == Some(Source::Demo))
+                    .map(usage::provider::demo_content)
+            };
+            self.change.content = self.content.take().or_else(sample);
+        }
+        (self.change, self.content)
+    }
+
     fn units(&self) -> Units {
         Units {
             title: self.change.title.is_some(),
@@ -790,6 +845,17 @@ fn pick_page(made: Vec<NewPage>, page: &PageView) -> Option<NewPage> {
         None if same.is_empty() => None,
         None => Some(same.remove(0)),
     }
+}
+
+/// Whether a template's form is one for this page: it takes the answers the page has, and makes a page of its
+/// kind, feed and source from them. With another source the form would say the wrong one, and saving any
+/// answer would switch the page to it. A page records its template's id and answers but not which version of the template
+/// it came from, and an imported one can be another version. Any that passes this shows and saves the answers
+/// as they are.
+fn form_fits(t: &Template, page: &PageView) -> bool {
+    let stored = page.settings.clone().unwrap_or_default();
+    let made = t.make_pages(&stored);
+    made.is_ok_and(|m| pick_page(m, page).is_some_and(|p| p.source == page.source))
 }
 
 fn bad_title() -> FormError {
@@ -978,13 +1044,19 @@ impl Model {
             self.edit = Some(e);
             return;
         }
-        let p = &self.pages()[at];
-        let template = p
-            .template
-            .as_deref()
-            .and_then(|id| self.add.templates.iter().find(|t| t.id == id))
-            .cloned();
-        self.edit = Some(EditPage::open(p, template, self.hub_now(now)));
+        self.edit = Some(self.fresh_editor(&self.pages()[at], self.hub_now(now)));
+    }
+
+    /// An editor for a page, with its template's form if the one here is for it.
+    fn fresh_editor(&self, p: &PageView, hub_now: Option<Timestamp>) -> EditPage {
+        let named = p.template.as_deref();
+        let here = named.and_then(|id| self.add.templates.iter().find(|t| t.id == id));
+        // Those that come with the app never change without a new id.
+        let fits = here.filter(|t| !self.is_imported(&t.id) || form_fits(t, p));
+        EditPage {
+            other_version: here.is_some() && fits.is_none(),
+            ..EditPage::open(p, fits.cloned(), hub_now)
+        }
     }
 
     /// Checks the edit and saves what was changed.
@@ -993,6 +1065,7 @@ impl Model {
             return None;
         }
         let hub_now = self.hub_now(now);
+        let in_one = self.hub_at_least(IN_ONE_HUB);
         let e = self.edit.as_mut()?;
         let would = e.would_save(hub_now);
         let plan = match would.plan {
@@ -1021,7 +1094,9 @@ impl Model {
             resets,
             unsure: false,
             half: false,
+            in_one,
         };
+        let (change, content) = plan.requests(in_one, &e.base);
         let id = saving.id.clone();
         let done = format!("Saved {}. {}", saving.page.title, self.next_poll_text());
         self.notice = None;
@@ -1031,11 +1106,7 @@ impl Model {
                 done,
                 saving: Box::new(saving),
             },
-            Op::SaveEdit {
-                id,
-                change: plan.change,
-                content: plan.content,
-            },
+            Op::SaveEdit { id, change, content },
         )
     }
 
@@ -1146,10 +1217,37 @@ impl Model {
                 continue;
             };
             let failed = e.not_saved;
+            let redesigned = e.base.template != page.template;
+            // A save that seemed to fail may have got them there first.
+            let made = e.form.as_ref().and_then(|f| pick_page(f.check().ok()?, &e.base));
+            let landed = made.is_some_and(|p| p.settings == page.settings);
+            let lost = redesigned && e.drop_form() && !landed;
             let displaced = e.follow(page, hub_now);
+            // Another computer may have changed what the page takes its figures from. An imported template's
+            // answers would still say the old source, and put it back.
+            let stale = |f: &TemplateForm| self.is_imported(&f.template.id) && !form_fits(&f.template, page);
+            if e.form.as_ref().is_some_and(stale) && !e.touched().answers {
+                e.drop_form();
+                e.other_version = true;
+            }
+            if redesigned && !e.holds_changes() {
+                e = self.fresh_editor(page, hub_now);
+            }
             if failed && !e.not_saved {
                 // The hub has it after all.
                 self.drop_edit_notice(&e.id);
+            }
+            // After that, as the failed save may have been of nothing but these.
+            if lost {
+                self.add_edit_notice(
+                    &e.id,
+                    Guidance {
+                        tone: Tone::Problem,
+                        title: format!("{} has a new design", e.base.title),
+                        detail: "The settings you had changed for the old one weren't saved.".into(),
+                        next: Next::None,
+                    },
+                );
             }
             let in_view = i == 0 && was_showing;
             if displaced {
@@ -1611,7 +1709,7 @@ mod tests {
             m.add.import = Some(step);
         };
         let weather = super::super::import::tests::weather;
-        let open: [&dyn Fn(&mut Model); 17] = [
+        let open: [&dyn Fn(&mut Model); 19] = [
             &|m| m.open_new_page(),
             &|m| m.open_helper_page(),
             &|m| m.open_helper(),
@@ -1657,6 +1755,24 @@ mod tests {
                 m.open_new_page();
                 m.add.feed = vec![FeedSteps::new("bins", "text"), FeedSteps::new("bus", "text")];
             },
+            // Renaming a display.
+            &|m| {
+                m.rename = Some(crate::model::Rename {
+                    id: "d".into(),
+                    name: Field::default(),
+                });
+            },
+            // Replacing a page's design.
+            &|m| {
+                m.replace = Some(crate::model::Replacing {
+                    page: "bins".into(),
+                    title: "Bins".into(),
+                    file: "bins.json".into(),
+                    template: None,
+                    chosen: None,
+                    step: crate::model::ReplaceStep::NoLayout,
+                });
+            },
             // Asking whether to remove one.
             &|m| {
                 m.add.templates.push(weather().template);
@@ -1668,7 +1784,8 @@ mod tests {
         let nothing_open = |m: &Model| {
             assert!(!m.add.open && m.add.form.is_none() && m.add.helper_page.is_none());
             assert!(m.add.import.is_none() && m.add.import_file.is_empty() && m.add.feed.is_empty());
-            assert!(!m.helper.open && !m.enrol.open && !m.fw.publisher_open);
+            assert!(!m.helper.open && !m.enrol.open && !m.fw.publisher_open && m.replace.is_none());
+            assert!(m.rename.is_none());
             assert!(m.fw.label_edit.is_none() && m.key_details.is_none());
             assert!(m.confirm.is_none());
             // Nor is anything left that was made with the old pairing.
@@ -2943,5 +3060,189 @@ mod tests {
         let (mut m, now) = changed(true);
         m.finish(Err(refused()), now);
         assert_eq!(title(&m), "Bins may not have been saved");
+    }
+
+    fn hub_020(pages: Vec<PageView>) -> (Model, Instant) {
+        let (mut m, now) = connected(vec![]);
+        m.finish(Ok(Outcome::Refreshed(Some(at_020(pages)))), now);
+        m.section = Section::Pages;
+        m.keep_selected(now);
+        (m, now)
+    }
+
+    fn at_020(pages: Vec<PageView>) -> Refresh {
+        let mut r = refresh(pages);
+        r.status.version = "0.2.0".into();
+        r
+    }
+
+    #[test]
+    fn a_page_and_its_content_go_to_a_new_hub_in_one_request() {
+        // Text alone, for the source it was typed for.
+        let (mut m, now) = hub_020(vec![note("Bins", "One")]);
+        type_text(&mut m, "Two");
+        let Some(Op::SaveEdit { change, content, .. }) = m.save_edit(now) else {
+            panic!("saves")
+        };
+        assert_eq!(change, PageChange::default());
+        assert_eq!(content.unwrap().expect_source, Some(Source::Manual));
+
+        // With a new title.
+        let (mut m, now) = hub_020(vec![note("Bins", "One")]);
+        type_text(&mut m, "Two");
+        m.edit.as_mut().unwrap().title.set("Rubbish");
+        let Some(Op::SaveEdit { change, content, .. }) = m.save_edit(now) else {
+            panic!("saves")
+        };
+        assert!(content.is_none() && change.title.as_deref() == Some("Rubbish"));
+        let with = change.content.unwrap();
+        assert_eq!(with.data, Some(json!({ "text": "Two" })));
+        assert_eq!(with.expect_source, Some(Source::Manual));
+
+        // A switch to sample data takes the figures with it.
+        let (mut m, now) = hub_020(vec![claude("none", "Claude")]);
+        answer_source(&mut m, "demo");
+        let Some(Op::SaveEdit { change, content, .. }) = m.save_edit(now) else {
+            panic!("saves")
+        };
+        assert!(content.is_none() && change.source == Some(Source::Demo));
+        assert!(change.content.unwrap().data.is_some());
+        // The hub said no, so it has none of it.
+        let refused = ClientError::Status {
+            status: 409,
+            body: None,
+        };
+        m.finish(Err(Failure::Client(refused)), now);
+        assert!(open(&m).is_changed() && open(&m).not_saved());
+
+        // An older hub is sent only what it knows.
+        let (mut m, now) = connected(vec![note("Bins", "One")]);
+        m.keep_selected(now);
+        type_text(&mut m, "Two");
+        m.edit.as_mut().unwrap().title.set("Rubbish");
+        let Some(Op::SaveEdit { change, content, .. }) = m.save_edit(now) else {
+            panic!("saves")
+        };
+        assert!(change.content.is_none() && content.unwrap().expect_source.is_none());
+    }
+
+    fn garden(template: &str, title: &str) -> PageView {
+        let mut p = page("garden", Source::Helper);
+        (p.title, p.kind, p.feed) = (title.into(), "layout".into(), Some("garden".into()));
+        p.template = Some(template.into());
+        p.design = Some(json!({ "parts": [{ "type": "text", "text": "{temp}" }] }));
+        p
+    }
+
+    #[test]
+    fn a_layout_page_has_a_title_and_a_source_and_nothing_to_type() {
+        let (m, _) = hub_020(vec![garden("garden/1", "Garden")]);
+        assert!(open(&m).content.is_none());
+        assert_eq!(open(&m).source_choices(), [Source::Helper]);
+        let mut p = garden("garden/1", "Garden");
+        p.source = Source::Demo;
+        let (m, _) = hub_020(vec![p]);
+        assert_eq!(open(&m).source_choices(), [Source::Helper, Source::Demo]);
+    }
+
+    #[test]
+    fn a_design_replaced_elsewhere_doesnt_lose_what_was_typed() {
+        let (mut m, now) = hub_020(vec![garden("garden/1", "Garden")]);
+        m.edit.as_mut().unwrap().title.set("Greenhouse");
+        let redesigned = at_020(vec![garden("garden/2", "Garden")]);
+        m.finish(Ok(Outcome::Refreshed(Some(redesigned))), now);
+        assert_eq!(open(&m).title.text, "Greenhouse");
+        assert!(
+            open(&m).is_changed() && m.edit_notices.is_empty(),
+            "{:?}",
+            m.edit_notices
+        );
+        let (change, _) = sent_whole(m.save_edit(now));
+        assert_eq!(change.title.as_deref(), Some("Greenhouse"));
+        assert!(change.template.is_none() && change.design.is_none());
+    }
+
+    /// A template for the garden's page, with a town to answer and this source.
+    fn garden_template(id: &str, source: &str) -> Template {
+        super::super::import::tests::imported(json!({
+            "id": id, "name": "Garden", "description": "The garden.",
+            "settings": [
+                { "key": "town", "label": "Town", "type": "text" },
+                { "key": "from", "label": "Figures", "type": "choice", "default": source,
+                  "options": [{ "value": "helper", "label": "Helper" }, { "value": "demo", "label": "Sample" }] },
+            ],
+            "pages": [{ "title": "Garden", "kind": "layout", "source": "{from}", "feed": "garden",
+                "design": { "parts": [{ "type": "text", "text": "{temp}" }] } }]
+        }))
+        .template
+    }
+
+    fn keep(m: &mut Model, t: Template) {
+        m.add.imported.push(t.id.clone());
+        m.add.templates.push(t);
+    }
+
+    fn choose_town(m: &mut Model, town: &str) {
+        let at = setting(m, "town");
+        let form = m.edit.as_mut().unwrap().form.as_mut().unwrap();
+        form.text_mut(at).unwrap().set(town);
+    }
+
+    #[test]
+    fn a_new_designs_form_never_switches_a_live_page_to_sample_data() {
+        // The new design's template makes a sample page, and the page here is a helper's.
+        let (mut m, now) = hub_020(vec![garden("garden/1", "Garden")]);
+        keep(&mut m, garden_template("garden/2", "demo"));
+        let redesigned = at_020(vec![garden("garden/2", "Garden")]);
+        m.finish(Ok(Outcome::Refreshed(Some(redesigned))), now);
+        assert!(open(&m).form.is_none() && open(&m).other_version);
+        assert_eq!(open(&m).effective_source(), Source::Helper);
+        m.edit.as_mut().unwrap().title.set("Greenhouse");
+        assert_eq!(sent_whole(m.save_edit(now)).0.source, None);
+
+        // One whose source is the page's is offered, as is one where the person chose that source.
+        for (default, settings) in [("helper", None), ("demo", Some(json!({ "from": "helper" })))] {
+            let (mut m, now) = hub_020(vec![]);
+            keep(&mut m, garden_template("garden/2", default));
+            let mut p = garden("garden/2", "Garden");
+            p.settings = settings.map(|s| s.as_object().unwrap().clone().into_iter().collect());
+            m.finish(Ok(Outcome::Refreshed(Some(at_020(vec![p.clone()])))), now);
+            m.keep_selected(now);
+            choose_town(&mut m, "Oamaru");
+            assert_eq!(sent_whole(m.save_edit(now)).0.source, None);
+
+            // Switched on another computer while it is open here, which leaves its settings as they were.
+            let (mut m, now) = hub_020(vec![]);
+            keep(&mut m, garden_template("garden/2", default));
+            m.finish(Ok(Outcome::Refreshed(Some(at_020(vec![p.clone()])))), now);
+            m.keep_selected(now);
+            assert!(open(&m).form.is_some());
+            p.source = Source::Demo;
+            m.finish(Ok(Outcome::Refreshed(Some(at_020(vec![p])))), now);
+            assert!(open(&m).form.is_none() && !open(&m).is_changed());
+            assert_eq!(open(&m).effective_source(), Source::Demo);
+        }
+    }
+
+    #[test]
+    fn settings_lost_to_a_new_design_after_a_failed_save_are_said() {
+        for landed in [false, true] {
+            let (mut m, now) = hub_020(vec![]);
+            keep(&mut m, garden_template("garden/1", "helper"));
+            let first = at_020(vec![garden("garden/1", "Garden")]);
+            m.finish(Ok(Outcome::Refreshed(Some(first))), now);
+            m.keep_selected(now);
+            choose_town(&mut m, "Oamaru");
+            let (change, _) = sent_whole(m.save_edit(now));
+            lost(&mut m, now);
+            assert!(open(&m).not_saved());
+            let mut p = garden("garden/2", "Garden");
+            p.settings = change.settings.filter(|_| landed);
+            m.finish(Ok(Outcome::Refreshed(Some(at_020(vec![p])))), now);
+            assert!(open(&m).form.is_none() && !open(&m).not_saved());
+            let said: Vec<&str> = m.edit_notices.iter().map(|n| n.words.title.as_str()).collect();
+            let expected: &[&str] = if landed { &[] } else { &["Garden has a new design"] };
+            assert_eq!(said, expected, "landed: {landed}");
+        }
     }
 }

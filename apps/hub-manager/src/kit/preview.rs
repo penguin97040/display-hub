@@ -9,20 +9,30 @@
 //! words break in the same places and the figures are cut off at the same place whatever the size.
 //!
 //! Where it can still differ from the glass:
-//! - The display rounds each letter's width to a whole pixel, and its text engine may measure a
-//!   string one letter short. Neither is copied, so a line can break a word earlier or later.
+//! - A Custom layout page is measured from the font files exactly as the display does ([`GEIST`]), so its lines
+//!   break, its sizes step down and it scrolls just as there. The letters themselves are drawn by the system,
+//!   and a line of them can end a few pixels away from where the display's does.
+//! - The other pages are measured as the system draws them. The display moves fewer pairs of digits together,
+//!   so a line of those can break a word earlier or later there, and a big number that only just fits can be one
+//!   size smaller.
 //! - It draws a hollow box for a letter that Geist doesn't have. Here another font fills in.
 //! - It moves the picture by up to 3 px every few minutes. Here it stays in the middle.
 //!
 //! Under about a third of the size no words can be read, so such a small one draws blocks for them, and
 //! leaves out the smallest ([`Detail`]).
 
+use std::sync::Arc;
+
 use gpui::accesskit::Role;
-use gpui::{div, font, prelude::*, px, Div, FontWeight, Hsla, SharedString, Stateful, TextRun, Window};
+use gpui::{
+    div, font, prelude::*, px, Div, FontFeatures, FontWeight, Hsla, SharedString, Stateful, TextRun, Window,
+};
 use hub_core::freshness::{short_duration, Freshness};
+use hub_protocol::layout::{self, Align, Colour, Font, Layout, Measure, Placed};
 use hub_protocol::shapes::CantShow;
 use hub_protocol::{BigNumber, DataQuality, List, Meter, Page, PageContent, TextBlock, Timestamp};
 
+use super::geist::GEIST;
 use super::status::Tone;
 use super::tokens::{c, DISPLAY_BEZEL, DISPLAY_BEZEL_EDGE, DISPLAY_SCREEN, FONT_BODY};
 
@@ -35,10 +45,10 @@ mod colour {
     pub const WARNING: u32 = 0xffb000ff;
     /// The worst problems.
     pub const BAD: u32 = 0xff5040ff;
+    /// Only a Custom layout page uses it.
+    pub const GOOD: u32 = 0x40d060ff;
     /// Empty bars, the quality label's frame, the other pages' dots and the scroll bar.
     pub const DIM: u32 = 0x404040ff;
-    /// A box in the planned Weather layout. Today's firmware has no such colour.
-    pub const PLANNED_BOX: u32 = 0x161616ff;
 }
 
 /// The layout, in the display's own pixels.
@@ -76,6 +86,10 @@ mod at {
     /// Between a compact bar and its reset text.
     pub const RESET_GAP: f32 = 10.0;
     pub const CAPTION_GAP: f32 = 4.0;
+    /// The corners of a box on a Custom layout page.
+    pub const BOX_CORNER: f32 = 12.0;
+    /// Between the lines of one of the display's own screens.
+    pub const SCREEN_GAP: f32 = 14.0;
     /// Added between the lines of a text page.
     pub const TEXT_SPACING: f32 = 4.0;
     /// The most of a list's row that its detail takes: 45% of the width, in whole pixels.
@@ -120,6 +134,28 @@ const BIG: [Face; 6] = [
     face(30.0, 39.0, true),
 ];
 
+/// The display's font for a part of a Custom layout page.
+fn layout_face(font: Font) -> Face {
+    let size = f32::from(font.size);
+    let line = [SMALL, BODY, LARGE, TITLE]
+        .into_iter()
+        .chain(BIG)
+        .find(|f| f.size == size)
+        // There are no others. This is their proportion, in case there come to be.
+        .map_or((size * 1.3).round(), |f| f.line);
+    face(size, line, font.strong)
+}
+
+fn layout_colour(colour: Colour) -> u32 {
+    match colour {
+        Colour::Text => colour::TEXT,
+        Colour::Quiet => colour::QUIET,
+        Colour::Good => colour::GOOD,
+        Colour::Warning => colour::WARNING,
+        Colour::Bad => colour::BAD,
+    }
+}
+
 /// Where a page is among its display's pages, counted from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -136,7 +172,7 @@ pub struct Status {
 }
 
 impl Status {
-    /// All that today's firmware shows on its pages while it installs an update.
+    /// All that firmware older than 0.2.0 shows while it installs an update, at the foot of its pages.
     pub fn updating() -> Self {
         Self {
             words: "Updating its firmware".into(),
@@ -169,27 +205,9 @@ pub struct Showing {
     pub status: Option<Status>,
 }
 
-/// Drawings from the design that no firmware makes yet. Firmware 0.1.1 shows
-/// [`Status::updating`] during an update, and a "can't show this" card for any custom kind. Shown in
-/// the gallery only, until the Custom layout page and that firmware are made.
-#[cfg_attr(not(feature = "dev-gallery"), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq)]
-pub enum Planned {
-    /// The sample custom layout.
-    Weather {
-        now: SharedString,
-        sky: SharedString,
-        feels: SharedString,
-        days: Vec<(SharedString, SharedString)>,
-        rain_percent: f64,
-        updated: SharedString,
-    },
-    /// Installing a firmware version, from 0 to 1.
-    Updating { version: SharedString, done: f32 },
-}
-
 /// What is on the display's screen.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Screen {
     Page(Showing),
     /// A display that has been given no pages.
@@ -197,11 +215,9 @@ pub enum Screen {
     /// A page of this title whose kind this app doesn't know, for no display in particular: what draws it
     /// is the firmware of the displays that do.
     OwnDesign(SharedString),
-    /// The display is installing an update.
-    #[allow(dead_code)] // Not shown yet.
+    /// The display is installing an update, with firmware that has a whole screen for it (0.2.0 or newer).
+    /// Older firmware shows its pages, with [`Status::updating`].
     Updating,
-    #[cfg_attr(not(feature = "dev-gallery"), allow(dead_code))]
-    Planned(Planned),
 }
 
 /// How much of a screen is drawn.
@@ -237,6 +253,7 @@ impl Ruler for Window {
             len: words.len(),
             font: gpui::Font {
                 weight: weight(face),
+                features: features(),
                 ..font(FONT_BODY)
             },
             color: Hsla::default(),
@@ -249,8 +266,22 @@ impl Ruler for Window {
         let line = self
             .text_system()
             .shape_line(words.into(), px(face.size), &[run], None);
-        f32::from(line.width)
+        // The display rounds the space each letter takes to a whole pixel.
+        let starts = line
+            .runs
+            .iter()
+            .flat_map(|r| &r.glyphs)
+            .map(|g| f32::from(g.position.x));
+        let ends = starts.clone().skip(1).chain([f32::from(line.width)]);
+        starts.zip(ends).map(|(from, to)| (to - from).round()).sum()
     }
+}
+
+/// The display moves pairs of letters together (kerning) and joins none into one. GPUI leaves the first off
+/// on Windows, and has the second on everywhere.
+fn features() -> FontFeatures {
+    let of = [("kern", 1), ("liga", 0), ("clig", 0), ("calt", 0)];
+    FontFeatures(Arc::new(of.map(|(tag, on)| (tag.to_string(), on)).to_vec()))
 }
 
 fn weight(face: Face) -> FontWeight {
@@ -391,8 +422,8 @@ enum Mark {
         face: Face,
         colour: u32,
         words: String,
-        /// At the right-hand end of the box.
-        end: bool,
+        /// Where in the box.
+        align: Align,
     },
     Fill {
         x: f32,
@@ -402,8 +433,14 @@ enum Mark {
         radius: f32,
         colour: u32,
     },
-    /// A 1 px outline with square corners.
-    Frame { x: f32, y: f32, w: f32, h: f32 },
+    /// A 1 px outline.
+    Frame {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+    },
 }
 
 /// Marks gathered from the top down. `y` is where the next one goes.
@@ -411,6 +448,8 @@ enum Mark {
 struct Column {
     marks: Vec<Mark>,
     y: f32,
+    /// Whether it scrolls, for one that has already made room for the scroll bar if so.
+    scrolls: Option<bool>,
 }
 
 impl Column {
@@ -423,15 +462,15 @@ impl Column {
             face,
             colour,
             words,
-            end: false,
+            align: Align::Left,
         });
     }
 
     /// The same, at the right-hand end of the box.
     fn end_line(&mut self, x: f32, y: f32, w: f32, face: Face, colour: u32, words: String) {
         self.line(x, y, w, face, colour, words);
-        if let Some(Mark::Words { end, .. }) = self.marks.last_mut() {
-            *end = true;
+        if let Some(Mark::Words { align, .. }) = self.marks.last_mut() {
+            *align = Align::Right;
         }
     }
 
@@ -448,9 +487,13 @@ impl Column {
 
     /// A bar, `share` full, from 0 to 1.
     fn bar(&mut self, y: f32, w: f32, h: f32, share: f32, colour: u32) {
-        self.fill(0.0, y, w, h, h / 2.0, colour::DIM);
+        self.bar_at(0.0, y, w, h, share, colour);
+    }
+
+    fn bar_at(&mut self, x: f32, y: f32, w: f32, h: f32, share: f32, colour: u32) {
+        self.fill(x, y, w, h, h / 2.0, colour::DIM);
         if share > 0.0 {
-            self.fill(0.0, y, w * share, h, h / 2.0, colour);
+            self.fill(x, y, w * share, h, h / 2.0, colour);
         }
     }
 }
@@ -463,10 +506,14 @@ struct Drawing {
     figures: Vec<Mark>,
     /// The figures area's top and height.
     area: (f32, f32),
+    /// The figures are higher than that.
+    scrolls: bool,
 }
 
 struct Pen<'a> {
     ruler: &'a dyn Ruler,
+    /// The same for a Custom layout page, whose rules ask in whole pixels.
+    measure: &'a dyn Measure,
     detail: Detail,
 }
 
@@ -606,6 +653,60 @@ impl Pen<'_> {
         out
     }
 
+    /// A Custom layout page's parts, where the protocol's own rules put them: the display has the same rules.
+    fn layout(&self, l: &Layout, width: f32, height: f32) -> Column {
+        let laid = layout::place(l, width as i32, height as i32, self.measure);
+        let mut out = Column {
+            y: laid.height as f32,
+            scrolls: Some(laid.scrolls),
+            ..Default::default()
+        };
+        for placed in laid.placed {
+            match placed {
+                Placed::Words {
+                    x,
+                    y,
+                    w,
+                    font,
+                    colour,
+                    align,
+                    line,
+                } => out.marks.push(Mark::Words {
+                    x: x as f32,
+                    y: y as f32,
+                    w: w as f32,
+                    face: layout_face(font),
+                    colour: layout_colour(colour),
+                    words: line,
+                    align,
+                }),
+                Placed::Bar {
+                    x,
+                    y,
+                    w,
+                    h,
+                    thousandths,
+                    colour,
+                } => out.bar_at(
+                    x as f32,
+                    y as f32,
+                    w as f32,
+                    h as f32,
+                    f32::from(thousandths.unwrap_or(0)) / 1000.0,
+                    layout_colour(colour),
+                ),
+                Placed::Frame { x, y, w, h } => out.marks.push(Mark::Frame {
+                    x: x as f32,
+                    y: y as f32,
+                    w: w as f32,
+                    h: h as f32,
+                    radius: at::BOX_CORNER,
+                }),
+            }
+        }
+        out
+    }
+
     /// Lines of their own, one below another.
     fn lines(&self, lines: &[(&str, u32)], width: f32) -> Column {
         let mut out = Column::default();
@@ -620,9 +721,9 @@ impl Pen<'_> {
 
     fn page(&self, s: &Showing) -> Drawing {
         let page = &s.page;
-        // A custom kind is well formed, but no firmware draws one yet. Nor is a layout drawn here yet.
+        // A custom kind is well formed, but only its maker's own firmware draws it.
         let content = match page.content() {
-            Ok(Some(PageContent::Custom { .. } | PageContent::Layout(_))) => Err(CantShow::UnknownKind),
+            Ok(Some(PageContent::Custom { .. })) => Err(CantShow::UnknownKind),
             other => other,
         };
         let label = content.is_ok().then(|| quality_label(page.data_quality));
@@ -635,7 +736,8 @@ impl Pen<'_> {
             Ok(Some(PageContent::BigNumber(b))) => self.big_number(b, width, height),
             Ok(Some(PageContent::Text(t))) => self.text(t, width),
             Ok(Some(PageContent::List(l))) => self.list(l, width),
-            Ok(Some(PageContent::Custom { .. } | PageContent::Layout(_))) => Column::default(),
+            Ok(Some(PageContent::Layout(l))) => self.layout(l, width, height),
+            Ok(Some(PageContent::Custom { .. })) => Column::default(),
             Ok(None) => {
                 let why = page.note.as_deref().unwrap_or("No data available");
                 self.lines(&[(why, colour::TEXT)], width)
@@ -701,6 +803,7 @@ impl Pen<'_> {
                 y: out.y,
                 w: words + 2.0 * pad_x,
                 h: high,
+                radius: 0.0,
             });
             out.line(
                 pad_x,
@@ -738,8 +841,12 @@ impl Pen<'_> {
         let top = out.y + at::GAP;
         let height = (bottom - top).max(0.0);
         let mut inside = figures(at::WIDTH, height);
-        if self.full() && inside.y > height {
+        let scrolls = inside.scrolls.unwrap_or(inside.y > height);
+        if self.full() && scrolls && inside.scrolls.is_none() {
             inside = figures(at::WIDTH - at::SCROLL_ROOM, height);
+        }
+        // Once narrower they can come to fit, and then there is no bar.
+        if self.full() && inside.y > height {
             // At the top of what can be scrolled. The length is LVGL's usual share.
             let long = height * (height / inside.y).min(1.0);
             out.fill(
@@ -755,80 +862,33 @@ impl Pen<'_> {
             marks: out.marks,
             figures: inside.marks,
             area: (top, height),
+            scrolls,
         }
     }
 
-    /// The design's drawings, which no firmware makes yet.
-    fn planned(&self, p: &Planned) -> Drawing {
+    /// The whole screen a display has for an update (`ui_update_stage_words` in `ui_text.c`). It names no
+    /// version, as the display isn't told which it is getting.
+    fn updating(&self) -> Drawing {
         let mut out = Column {
             y: at::TOP,
             ..Default::default()
         };
-        let body = self.face(BODY);
-        let small = |to: &mut Column, y: f32, x: f32, words: &str| {
-            if self.full() {
-                to.line(x, y, at::WIDTH - x, SMALL, colour::QUIET, words.into());
-            }
-        };
-        match p {
-            Planned::Weather {
-                now,
-                sky,
-                feels,
-                days,
-                rain_percent,
-                updated,
-            } => {
-                self.words(&mut out, at::WIDTH, TITLE, colour::TEXT, "Weather");
-                let big = BIG[0];
-                out.line(0.0, out.y, at::WIDTH, big, colour::TEXT, now.to_string());
-                let beside = self.ruler.width(now, big) + 16.0;
-                let middle = out.y + big.line / 2.0;
-                let room = at::WIDTH - beside;
-                let first = middle
-                    - if self.full() {
-                        (body.line + SMALL.line) / 2.0
-                    } else {
-                        body.line / 2.0
-                    };
-                out.line(beside, first, room, body, colour::TEXT, sky.to_string());
-                small(&mut out, first + body.line, beside, feels);
-                out.y += big.line + 4.0;
-
-                let count = days.len().max(1) as f32;
-                let (gap, high) = (8.0, 73.0);
-                let wide = (at::WIDTH - gap * (count - 1.0)) / count;
-                for (i, (day, warm)) in days.iter().enumerate() {
-                    let x = i as f32 * (wide + gap);
-                    out.fill(x, out.y, wide, high, 12.0, colour::PLANNED_BOX);
-                    let top = out.y + 10.0;
-                    small(&mut out, top, x + 12.0, day);
-                    let y = out.y + if self.full() { 30.0 } else { 20.0 };
-                    out.line(x + 12.0, y, wide - 24.0, TITLE, colour::TEXT, warm.to_string());
-                }
-                out.y += high + 18.0;
-                let share = share_text(Some(*rain_percent));
-                out.end_line(0.0, out.y, at::WIDTH, body, colour::TEXT, share);
-                self.words(&mut out, at::WIDTH, body, colour::TEXT, "Rain today");
-                out.y += 6.0;
-                let (filled, ink) = bar_fill(Some(*rain_percent));
-                out.bar(out.y, at::WIDTH, 12.0, filled, ink);
-                small(&mut out, at::BOTTOM - SMALL.line, 0.0, updated);
-            }
-            Planned::Updating { version, done } => {
-                self.words(&mut out, at::WIDTH, TITLE, colour::TEXT, "Updating");
-                out.y += 14.0;
-                let what = format!("Installing firmware {version}.");
-                self.words(&mut out, at::WIDTH, body, colour::TEXT, &what);
-                out.y += 18.0;
-                let strong = self.face(BODY_BOLD);
-                let warning = "Don't unplug or turn off this display.";
-                self.words(&mut out, at::WIDTH, strong, colour::WARNING, warning);
-                out.y += 26.0;
-                out.bar(out.y, at::WIDTH, 12.0, done.clamp(0.0, 1.0), colour::TEXT);
-                let foot = "It restarts by itself when it's done.";
-                small(&mut out, at::BOTTOM - 4.0, 0.0, foot);
-            }
+        let lines = [
+            ("Updating", TITLE, colour::TEXT),
+            (
+                "Don't unplug or turn off this display.",
+                BODY_BOLD,
+                colour::WARNING,
+            ),
+            (
+                "This can take up to 20 minutes. It restarts by itself.",
+                BODY,
+                colour::TEXT,
+            ),
+        ];
+        for (words, face, ink) in lines {
+            self.words(&mut out, at::WIDTH, self.face(face), ink, words);
+            out.y += at::SCREEN_GAP;
         }
         Drawing {
             marks: out.marks,
@@ -841,9 +901,7 @@ impl Pen<'_> {
             Screen::Page(s) => self.page(s),
             Screen::OwnDesign(title) => self.own_design(title),
             Screen::NoPages(status) => self.no_pages(status.as_ref()),
-            // Not drawn yet: a blank screen.
-            Screen::Updating => Drawing::default(),
-            Screen::Planned(p) => self.planned(p),
+            Screen::Updating => self.updating(),
         }
     }
 }
@@ -882,12 +940,23 @@ pub fn size_at(scale: f32) -> (f32, f32) {
     (at::SCREEN_WIDTH * scale, at::SCREEN_HEIGHT * scale)
 }
 
+/// Whether a page is taller than the display's screen, so that it scrolls there.
+pub fn scrolls(screen: &Screen, window: &Window) -> bool {
+    let pen = Pen {
+        ruler: window,
+        measure: &*GEIST,
+        detail: Detail::Full,
+    };
+    pen.screen(screen).scrolls
+}
+
 /// A display with this on its screen, `scale` times its real 368 × 448. The rim is drawn just
 /// outside the element's own box.
 pub fn preview(id: impl Into<SharedString>, screen: &Screen, scale: f32, window: &Window) -> Stateful<Div> {
     let detail = Detail::at(scale);
     let drawing = Pen {
         ruler: window,
+        measure: &*GEIST,
         detail,
     }
     .screen(screen);
@@ -895,10 +964,7 @@ pub fn preview(id: impl Into<SharedString>, screen: &Screen, scale: f32, window:
         Screen::Page(s) => format!("Preview of {}", s.page.title),
         Screen::NoPages(_) => "Preview of a display with no pages".to_string(),
         Screen::OwnDesign(title) => format!("No preview of {title}"),
-        Screen::Planned(Planned::Weather { .. }) => "Preview of Weather".to_string(),
-        Screen::Updating | Screen::Planned(Planned::Updating { .. }) => {
-            "The display's screen while it updates".to_string()
-        }
+        Screen::Updating => "The display's screen while it updates".to_string(),
     };
     let s = |v: f32| px(v * scale);
     let rim = |out: f32, colour: u32| {
@@ -971,17 +1037,21 @@ fn draw_mark(mark: Mark, scale: f32, detail: Detail, ruler: &dyn Ruler) -> Div {
             face,
             colour,
             words,
-            end,
+            align,
         } if detail == Detail::Thumb && face.size < BIG[BIG.len() - 1].size => {
             const THICK: f32 = 14.0;
             let long = ruler.width(&words, face).min(w);
-            let x = if end { x + w - long } else { x };
+            let x = match align {
+                Align::Left => x,
+                Align::Centre => x + (w - long) / 2.0,
+                Align::Right => x + w - long,
+            };
             place(x, y + (face.line - THICK) / 2.0, long, THICK)
                 .rounded(s(THICK / 2.0))
-                .bg(c(if colour == colour::WARNING {
-                    colour
-                } else {
+                .bg(c(if colour == colour::TEXT {
                     colour::QUIET
+                } else {
+                    colour
                 }))
         }
         Mark::Words {
@@ -991,13 +1061,18 @@ fn draw_mark(mark: Mark, scale: f32, detail: Detail, ruler: &dyn Ruler) -> Div {
             face,
             colour,
             words,
-            end,
+            align,
         } => place(x, y, w, face.line)
             .flex()
-            .when(end, |d| d.justify_end())
+            .map(|d| match align {
+                Align::Left => d,
+                Align::Centre => d.justify_center(),
+                Align::Right => d.justify_end(),
+            })
             .text_size(s(face.size))
             .line_height(s(face.line))
             .font_weight(weight(face))
+            .font_features(features())
             .text_color(c(colour))
             .whitespace_nowrap()
             .child(div().flex_none().child(words)),
@@ -1009,7 +1084,8 @@ fn draw_mark(mark: Mark, scale: f32, detail: Detail, ruler: &dyn Ruler) -> Div {
             radius,
             colour,
         } => place(x, y, w, h).rounded(s(radius)).bg(c(colour)),
-        Mark::Frame { x, y, w, h } => place(x, y, w, h)
+        Mark::Frame { x, y, w, h, radius } => place(x, y, w, h)
+            .rounded(s(radius))
             .border(s(at::LABEL_FRAME))
             .border_color(c(colour::DIM)),
     }
@@ -1032,6 +1108,7 @@ mod tests {
 
     const FULL: Pen = Pen {
         ruler: &Halves,
+        measure: &Pretend,
         detail: Detail::Full,
     };
 
@@ -1128,6 +1205,7 @@ mod tests {
         }
         let thumb = Pen {
             ruler: &Halves,
+            measure: &Pretend,
             detail: Detail::Thumb,
         };
         let d = thumb.page(&meters(6, true));
@@ -1142,7 +1220,8 @@ mod tests {
             x: 0.0,
             y: 22.0,
             w: 8.0 * 8.0 + 14.0,
-            h: 26.0
+            h: 26.0,
+            radius: 0.0,
         }));
         assert_eq!(find(&d.marks, "REPORTED"), (7.0, 25.0, SMALL_BOLD, colour::QUIET));
         assert_eq!(find(&d.marks, "Claude Max"), (0.0, 56.0, TITLE, colour::TEXT));
@@ -1413,5 +1492,173 @@ mod tests {
         assert_eq!(lines("abcdefghijklm no"), ["abcdefghij", "klm no"]);
         assert_eq!(lines("well-known-thing"), ["well-", "known-", "thing"]);
         assert_eq!(lines(""), [""]);
+    }
+
+    /// The pretend font of `protocol/v1/layout/README.md`, for the figures only.
+    struct Pretend;
+
+    impl Measure for Pretend {
+        fn width(&self, words: &str, font: Font) -> i32 {
+            Halves.width(words, layout_face(font)).ceil() as i32
+        }
+
+        fn line(&self, font: Font) -> i32 {
+            i32::from(font.size) * 5 / 4
+        }
+    }
+
+    fn layout_page(data: serde_json::Value) -> Showing {
+        let mut s = page(TextBlock { text: "x".into() });
+        s.page.kind = hub_protocol::shapes::KIND_LAYOUT.into();
+        s.page.data = Some(data);
+        s
+    }
+
+    fn sizing_file(name: &str) -> serde_json::Value {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../protocol/v1/layout");
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/{name}.json")).unwrap()).unwrap()
+    }
+
+    /// The marks of a layout page go exactly where the shared sizing files say, which the display's own
+    /// tests read too.
+    #[test]
+    fn a_layout_is_drawn_where_the_sizing_files_put_it() {
+        for name in ["weather", "home-power", "home-server", "scrolls"] {
+            let file = sizing_file(name);
+            let l = layout::read(&file["layout"]).unwrap();
+            let int = |v: &serde_json::Value| v.as_i64().unwrap() as f32;
+            let (width, height) = (int(&file["width"]), int(&file["height"]));
+            let drawn = FULL.layout(&l, width, height);
+            assert_eq!(
+                (drawn.y, drawn.scrolls),
+                (int(&file["laid_height"]), file["scrolls"].as_bool())
+            );
+
+            let mut marks = drawn.marks.iter().peekable();
+            for spot in file["spots"].as_array().unwrap() {
+                let (x, y, w, h) = (int(&spot["x"]), int(&spot["y"]), int(&spot["w"]), int(&spot["h"]));
+                match spot["type"].as_str().unwrap() {
+                    "text" | "number" => {
+                        let lines = spot["lines"].as_array().unwrap();
+                        for (i, line) in lines.iter().enumerate() {
+                            let Some(Mark::Words {
+                                x: at_x,
+                                y: at_y,
+                                w: wide,
+                                face,
+                                words,
+                                ..
+                            }) = marks.next()
+                            else {
+                                panic!("{name}: words for {spot}")
+                            };
+                            let top = y + i as f32 * h / lines.len() as f32;
+                            assert_eq!((*at_x, *at_y, *wide), (x, top, w), "{name}: {spot}");
+                            assert_eq!(Some(words.as_str()), line.as_str(), "{name}");
+                            assert_eq!(face.size, int(&spot["size"]), "{name}: {spot}");
+                            assert_eq!(Some(face.strong), spot["strong"].as_bool(), "{name}: {spot}");
+                        }
+                    }
+                    "bar" => {
+                        let track = Mark::Fill {
+                            x,
+                            y,
+                            w,
+                            h,
+                            radius: h / 2.0,
+                            colour: colour::DIM,
+                        };
+                        assert_eq!(marks.next(), Some(&track), "{name}: {spot}");
+                        let full =
+                            |m: &&Mark| matches!(m, Mark::Fill { colour, .. } if *colour != colour::DIM);
+                        marks.next_if(full);
+                    }
+                    "box" => assert!(
+                        matches!(marks.next(), Some(Mark::Frame { x: a, y: b, w: c, h: d, .. })
+                            if (*a, *b, *c, *d) == (x, y, w, h)),
+                        "{name}: {spot}"
+                    ),
+                    _ => {}
+                }
+            }
+            assert_eq!(marks.next(), None, "{name}: nothing else is drawn");
+        }
+    }
+
+    #[test]
+    fn a_layout_page_has_the_room_its_rules_are_written_for() {
+        let d = FULL.page(&layout_page(sizing_file("weather")["layout"].clone()));
+        assert_eq!(d.area, (97.0, 293.0));
+        assert!(has(&d.marks, "MANUAL") && has(&d.marks, "Updated just now"));
+        assert_eq!(find(&d.figures, "Showers").2, TITLE);
+        assert_eq!(find(&d.figures, "Feels like 11°").3, colour::QUIET);
+        let rain = d.figures.last().unwrap();
+        assert!(
+            matches!(rain, Mark::Fill { w, .. } if (w - 336.0 * 0.7).abs() < 0.01),
+            "{rain:?}"
+        );
+    }
+
+    /// `place` counts in the font files' line heights, and the lines are drawn in the faces'.
+    #[test]
+    fn a_layouts_lines_are_as_high_as_the_faces_they_are_drawn_in() {
+        let regular = [16, 20, 24].map(|size| Font { size, strong: false });
+        let strong = [16, 20, 26, 30, 38, 48, 60, 72, 88].map(|size| Font { size, strong: true });
+        for font in regular.into_iter().chain(strong) {
+            assert_eq!(GEIST.line(font) as f32, layout_face(font).line, "{font:?}");
+        }
+    }
+
+    #[test]
+    fn a_layout_makes_room_for_the_scroll_bar_once() {
+        let line = serde_json::json!({"type": "text", "text": "A line"});
+        let of = |n: usize| FULL.page(&layout_page(serde_json::json!({"parts": vec![line.clone(); n]})));
+        // Lines of 25 and gaps of 12: eight are 284 high, and nine 321.
+        let short = of(8);
+        assert!(!short.scrolls && fills(&short.marks).is_empty());
+        let long = of(9);
+        assert!(long.scrolls);
+        let wide = |d: &Drawing| match &d.figures[0] {
+            Mark::Words { w, .. } => *w,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((wide(&short), wide(&long)), (336.0, 326.0));
+        assert_eq!(fills(&long.marks), [(3.0, 293.0 * (293.0 / 321.0), colour::DIM)]);
+    }
+
+    #[test]
+    fn a_layouts_colours_and_dashes_are_the_displays() {
+        let d = FULL.page(&layout_page(serde_json::json!({"parts": [
+            {"type": "text", "text": "Fine", "colour": "good"},
+            {"type": "text", "text": "Not fine", "colour": "bad"},
+            {"type": "number", "value": null, "unit": "°", "colour": "good", "align": "centre"},
+            {"type": "bar", "percent": null, "colour": "warning"},
+        ]})));
+        assert_eq!(find(&d.figures, "Fine").3, colour::GOOD);
+        assert_eq!(find(&d.figures, "Not fine").3, colour::BAD);
+        assert_eq!(find(&d.figures, "–").3, colour::QUIET);
+        assert_eq!(fills(&d.figures).len(), 1, "an empty bar");
+    }
+
+    #[test]
+    fn a_layout_with_a_part_this_app_doesnt_know_is_a_card() {
+        let d = FULL.page(&layout_page(serde_json::json!({"parts": [{"type": "dial"}]})));
+        assert!(has(&d.figures, "It may need a firmware update."));
+    }
+
+    #[test]
+    fn the_updating_screen_says_not_to_unplug() {
+        let d = FULL.screen(&Screen::Updating);
+        assert_eq!(find(&d.marks, "Updating"), (0.0, 22.0, TITLE, colour::TEXT));
+        let said: Vec<&str> = d
+            .marks
+            .iter()
+            .filter_map(|m| match m {
+                Mark::Words { words, colour, .. } if *colour == colour::WARNING => Some(words.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said.join(" "), "Don't unplug or turn off this display.");
+        assert!(d.figures.is_empty() && fills(&d.marks).is_empty(), "no dots");
     }
 }

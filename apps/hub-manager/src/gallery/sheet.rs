@@ -3,12 +3,14 @@
 
 use gpui::{div, prelude::*, px, AnyView, App, Context, Div, Window};
 
+use hub_protocol::shapes::KIND_LAYOUT;
 use hub_protocol::{DataQuality, List, ListItem, Page, PageContent, Timestamp};
+use serde_json::{json, Value};
 
 use super::sample::{meter, now, number, page, pages, top_bar, words, DAY, HOUR, MINUTE};
 use crate::field::Field;
 use crate::kit::icon::Icon;
-use crate::kit::preview::{preview, size_at, Place, Planned, Screen, Showing, Status};
+use crate::kit::preview::{preview, size_at, Place, Screen, Showing, Status};
 use crate::kit::tokens::*;
 use crate::kit::{
     self, card, card_body, dot, heading, pill, progress, scroll_area, step_rail, step_strip, text,
@@ -46,8 +48,12 @@ pub enum Shown {
     /// What a page can say about itself, and the screens that aren't pages.
     States,
     Sizes,
-    /// Drawings that no firmware makes yet.
-    Planned,
+    /// The three examples of a Custom layout page.
+    Layout,
+    /// What a Custom layout page does at its edges.
+    LayoutStates,
+    /// The screen a display shows while it installs an update.
+    Updating,
 }
 
 pub fn view(shown: Shown, cx: &mut App) -> AnyView {
@@ -102,7 +108,15 @@ impl Render for Sheet {
                 Shown::Full => ("Previews, full pages", "Pages at their limits"),
                 Shown::States => ("Previews, states", "What a display says about a page"),
                 Shown::Sizes => ("Previews, sizes", "The same pages at every size"),
-                Shown::Planned => ("Previews, planned", "Planned, not in Display firmware 0.1.1"),
+                Shown::Layout => ("Previews, Custom layout", "As Display firmware 0.2.0 draws it"),
+                Shown::LayoutStates => (
+                    "Previews, Custom layout states",
+                    "Custom layout pages at their edges",
+                ),
+                Shown::Updating => (
+                    "Previews, updating",
+                    "While Display firmware 0.2.0 installs an update",
+                ),
             };
             let head = kit::screen_head(title, note, window);
             let cards = match this.shown {
@@ -118,7 +132,9 @@ impl Render for Sheet {
                 Shown::Full => vec![at_card_size(full_pages(), window)],
                 Shown::States => vec![at_card_size(states(), window)],
                 Shown::Sizes => sizes(window),
-                Shown::Planned => vec![at_card_size(planned(), window)],
+                Shown::Layout => layout_sizes(window),
+                Shown::LayoutStates => vec![at_card_size(layout_states(), window)],
+                Shown::Updating => updating(window),
             };
             let content = div()
                 .flex()
@@ -603,29 +619,188 @@ fn states() -> Vec<Example> {
     ]
 }
 
-fn planned() -> Vec<Example> {
+// Custom layout pages. The three examples of the design: weather, home power and home server. Filled
+// in, they are the shared sizing files that the preview and the display are held to.
+
+/// The `data` of a shared sizing file's page, as a display gets it.
+fn sizing(file: &str) -> Value {
+    let mut all: Value = serde_json::from_str(file).expect("a sizing file");
+    all["layout"].take()
+}
+
+pub(super) fn weather_filled() -> Value {
+    sizing(include_str!("../../../../protocol/v1/layout/weather.json"))
+}
+
+pub(super) fn power_filled() -> Value {
+    sizing(include_str!("../../../../protocol/v1/layout/home-power.json"))
+}
+
+pub(super) fn server_filled() -> Value {
+    sizing(include_str!("../../../../protocol/v1/layout/home-server.json"))
+}
+
+/// The weather example's design, as the hub keeps it: braces name the helper's figures.
+pub(super) fn weather_design() -> Value {
+    let day = |n: u8| {
+        let small = |key: &str| {
+            json!({ "type": "text", "text": format!("{{{key}{n}}}"), "size": "small", "colour": "quiet",
+                    "align": "centre" })
+        };
+        json!({ "type": "box", "parts": [
+            small("day"),
+            { "type": "number", "value": format!("{{high{n}}}"), "unit": "°", "size": 30, "align": "centre" },
+            small("sky")
+        ] })
+    };
+    json!({ "parts": [
+        { "type": "row", "gap": 16, "parts": [
+            { "type": "number", "value": "{now}", "unit": "°", "size": 72, "width": "fit" },
+            { "type": "column", "width": 1, "parts": [
+                { "type": "text", "text": "{sky}", "size": "title" },
+                { "type": "text", "text": "Feels like {feels}°", "colour": "quiet" }
+            ] }
+        ] },
+        { "type": "row", "gap": 8, "align": "top", "parts": [day(1), day(2), day(3)] },
+        { "type": "row", "parts": [
+            { "type": "text", "text": "Rain today", "width": 1 },
+            { "type": "number", "value": "{rain}", "unit": "%", "size": "body-bold", "width": "fit" }
+        ] },
+        { "type": "bar", "percent": "{rain}" }
+    ] })
+}
+
+/// What the weather helper sends.
+pub(super) fn weather_figures() -> Value {
+    json!({
+        "now": 14, "sky": "Showers", "feels": 11, "rain": 70,
+        "day1": "Thu", "high1": 16, "sky1": "Cloud",
+        "day2": "Fri", "high2": 18, "sky2": "Sunny",
+        "day3": "Sat", "high3": 12, "sky3": "Rain"
+    })
+}
+
+/// The weather design with the wind where the rain was: a new figure, `wind`. It still fits the screen.
+pub(super) fn windy_design() -> Value {
+    let mut design = weather_design();
+    // The last two parts are the rain's line and its bar.
+    design["parts"].as_array_mut().expect("parts").truncate(2);
+    with_parts(design, [wind_row(json!("{wind}"))])
+}
+
+/// The weather design with the wind and an outlook, which is more than the screen holds.
+pub(super) fn tall_design() -> Value {
+    let outlook = json!({ "type": "text", "text": "{outlook}" });
+    with_parts(weather_design(), [wind_row(json!("{wind}")), outlook])
+}
+
+pub(super) fn tall_figures() -> Value {
+    let mut figures = weather_figures();
+    figures["wind"] = json!(25);
+    figures["outlook"] = json!("Showers clear by evening.");
+    figures
+}
+
+fn wind_row(value: Value) -> Value {
+    json!({ "type": "row", "parts": [
+        { "type": "text", "text": "Wind", "width": 1 },
+        { "type": "number", "value": value, "unit": "km/h", "size": "body-bold", "width": "fit" }
+    ] })
+}
+
+fn with_parts(mut layout: Value, more: impl IntoIterator<Item = Value>) -> Value {
+    layout["parts"].as_array_mut().expect("parts").extend(more);
+    layout
+}
+
+/// The weather page as it shows before its helper has said anything: a dash for every figure.
+fn weather_dashes() -> Value {
+    fn blank(part: &mut Value) {
+        match part["type"].as_str() {
+            Some("number") => part["value"] = Value::Null,
+            Some("bar") => part["percent"] = Value::Null,
+            Some("text") if part["text"] == "Feels like 11°" => part["text"] = json!("Feels like –°"),
+            Some("text") if part["text"] != "Rain today" => part["text"] = Value::Null,
+            _ => {}
+        }
+        if let Some(parts) = part.get_mut("parts").and_then(Value::as_array_mut) {
+            parts.iter_mut().for_each(blank);
+        }
+    }
+    let mut layout = weather_filled();
+    blank(&mut layout);
+    layout
+}
+
+fn layout_page(title: &str, data: Value) -> Page {
+    let content = PageContent::custom(KIND_LAYOUT, data);
+    page(title, DataQuality::ProviderReported, 6 * MINUTE, content)
+}
+
+fn layout_examples() -> Vec<Example> {
     vec![
-        (
-            "Weather, a custom layout",
-            Screen::Planned(Planned::Weather {
-                now: "14°".into(),
-                sky: "Showers".into(),
-                feels: "Feels like 11°".into(),
-                days: [("Thu", "16°"), ("Fri", "18°"), ("Sat", "12°")]
-                    .map(|(d, t)| (d.into(), t.into()))
-                    .to_vec(),
-                rain_percent: 70.0,
-                updated: "Updated 6 min ago".into(),
-            }),
-        ),
-        (
-            "A screen for updates",
-            Screen::Planned(Planned::Updating {
-                version: "0.1.1".into(),
-                done: 0.58,
-            }),
-        ),
+        ("Weather", plain(layout_page("Weather", weather_filled()))),
+        ("Home power", plain(layout_page("Home power", power_filled()))),
+        ("Home server", plain(layout_page("Home server", server_filled()))),
     ]
+}
+
+fn layout_sizes(window: &Window) -> Vec<Div> {
+    let all = layout_examples();
+    [
+        ("Its real size, 1.0", 1.0),
+        ("In the page gallery, 0.4", 0.4),
+        ("In the New page list, 0.16", 0.16),
+    ]
+    .into_iter()
+    .map(|(name, scale)| {
+        card()
+            .max_w_full()
+            .child(titled(name).child(draw_all(name, &all, scale, window)))
+    })
+    .collect()
+}
+
+fn layout_states() -> Vec<Example> {
+    let tall = sizing(include_str!("../../../../protocol/v1/layout/longest-word.json"));
+    let full = sizing(include_str!("../../../../protocol/v1/layout/32-parts.json"));
+    let mut scrolls = weather_filled();
+    scrolls = with_parts(
+        scrolls,
+        [
+            wind_row(json!(25)),
+            json!({ "type": "text", "text": "Showers clear by evening." }),
+        ],
+    );
+    let unknown = json!({ "parts": [{ "type": "dial", "percent": 70 }] });
+    vec![
+        ("Dashes", plain(layout_page("Weather", weather_dashes()))),
+        (
+            "Stale",
+            with(layout_page("Weather", weather_filled()), |s| {
+                s.page.stale_after_seconds = 60;
+            }),
+        ),
+        ("Taller than the screen", plain(layout_page("Weather", scrolls))),
+        (
+            "A long word takes a smaller size",
+            plain(layout_page("Weather", tall)),
+        ),
+        ("32 parts", plain(layout_page("Rows", full))),
+        ("A part it doesn't know", plain(layout_page("Weather", unknown))),
+    ]
+}
+
+fn updating(window: &Window) -> Vec<Div> {
+    let all = vec![("Updating", Screen::Updating)];
+    [("Its real size, 1.0", 1.0), ("On a card, 0.62", 0.62)]
+        .into_iter()
+        .map(|(name, scale)| {
+            card()
+                .max_w_full()
+                .child(titled(name).child(draw_all(name, &all, scale, window)))
+        })
+        .collect()
 }
 
 fn draw_all(name: &str, examples: &[Example], scale: f32, window: &Window) -> Div {

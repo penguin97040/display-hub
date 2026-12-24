@@ -317,14 +317,9 @@ impl Choice {
 pub enum Phase {
     /// Made; the display acts on it at its next check-in.
     Waiting,
-    /// The display has said it is starting. Today's hub hears nothing more until the update has ended, so
-    /// this covers the download, the install and the restart, and however long they take the app can't
-    /// tell which it is at.
-    ///
-    /// Later: a third step, "Sent. Waiting for the display to restart", once an offer says when the hub
-    /// handed over the last byte, and a hub marks an offer `downloading` when the download request arrives.
-    /// It is a phase of its own after this one ([`Phase::Sent`]), for offers with that time only: `updating_band` in
-    /// `app/displays.rs` then has three steps for a hub that reports it, and still two for one that doesn't.
+    /// The display has said it is starting, or has asked for the download. An older hub hears nothing more
+    /// until the update has ended, so from one of those this covers the install and the restart too: see
+    /// `Model::update_step`.
     Downloading,
     /// The hub has handed over the last byte, and the display hasn't said how it went. Only from a hub
     /// that notes when that was.
@@ -384,22 +379,41 @@ pub fn phase(offer: &FirmwareOfferView) -> Phase {
 }
 
 /// Whether a display can show a Custom layout page, going by what it last reported.
-#[allow(dead_code)] // Not asked yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShowsLayout {
     Yes,
-    /// It is ours, with firmware older than 0.2.0.
+    /// It is ours, with firmware older than 0.2.0. Whether an update can be offered to it now is another
+    /// question: [`DisplayFirmware::offerable`].
     NeedsUpdate,
-    /// Its firmware comes from another maker.
+    /// Its firmware comes from another maker, or gives a version this app can't read.
     CantTell,
-    /// It has never checked in.
+    /// It hasn't said yet what it runs.
     NotSeen,
 }
 
-#[allow(dead_code)] // Not asked yet.
-pub fn can_show_layout(_d: &DisplayView) -> ShowsLayout {
-    // Not written yet: nothing is said about a display that hasn't been seen.
-    ShowsLayout::NotSeen
+/// The first Display firmware that shows Custom layout pages, and a full screen while it updates.
+const LAYOUT_FIRMWARE: [u64; 3] = [0, 2, 0];
+
+/// By the three numbers of the version alone: a test build can only be called something like `0.2.0-dev.1`,
+/// which sorts before 0.2.0 and still can.
+pub fn can_show_layout(d: &DisplayView) -> ShowsLayout {
+    let Some(info) = &d.device else {
+        return ShowsLayout::NotSeen;
+    };
+    if info.device_type != OFFICIAL_BOARD.device_type {
+        return ShowsLayout::CantTell;
+    }
+    match firmware_package::version::parse(&info.firmware_version) {
+        Some(v) if v.numbers >= LAYOUT_FIRMWARE => ShowsLayout::Yes,
+        Some(_) => ShowsLayout::NeedsUpdate,
+        None => ShowsLayout::CantTell,
+    }
+}
+
+/// Whether a display shows a full screen while it updates, going by the firmware it updates from. Older
+/// firmware keeps its page there, with a line at the foot.
+pub fn shows_updating(d: &DisplayView) -> bool {
+    can_show_layout(d) == ShowsLayout::Yes
 }
 
 /// How long after a display says it is starting an update someone may stop waiting for it. One that goes well
@@ -1625,6 +1639,51 @@ pub(crate) mod tests {
         assert!(!any_open_offer(std::slice::from_ref(&d)));
         d.firmware.as_mut().unwrap().offer = Some(offer("offered", None, "2026-11-17T09:00:00Z"));
         assert!(any_open_offer(&[d]));
+    }
+
+    #[test]
+    fn an_offer_is_sent_once_the_hub_says_when_and_only_while_it_goes_on() {
+        let mut o = offer("downloading", None, "2026-11-17T09:00:00Z");
+        o.sent_at = Some(ts("2026-11-17T09:03:00Z"));
+        assert_eq!(phase(&o), Phase::Sent);
+        assert!(Phase::Sent.is_open() && !Phase::Sent.is_problem());
+        let mut d = display(Some(vec!["k"]), "1.2.0", None);
+        d.firmware.as_mut().unwrap().offer = Some(o.clone());
+        let fw = display_firmware(&d, Some(&[]), &[], CheckingIn::OnTime);
+        assert!(fw.started() && !fw.can_cancel() && fw.under_way == UnderWay::Started);
+        for (state, phase_then) in [
+            ("installed", Phase::Installed),
+            ("rolled_back", Phase::RolledBack),
+            ("expired", Phase::Expired),
+        ] {
+            o.state = state.into();
+            assert_eq!(phase(&o), phase_then);
+        }
+    }
+
+    #[test]
+    fn a_display_shows_layouts_by_the_three_numbers_of_its_version() {
+        let mut d = display(Some(vec![]), "0.2.0", None);
+        let mut says = |device_type: &str, version: &str| {
+            let info = d.device.as_mut().unwrap();
+            info.device_type = device_type.into();
+            info.firmware_version = version.into();
+            assert_eq!(shows_updating(&d), can_show_layout(&d) == ShowsLayout::Yes);
+            can_show_layout(&d)
+        };
+        let ours = OFFICIAL_BOARD.device_type;
+        for able in ["0.2.0", "0.2.0-dev.1", "0.2.1", "0.10.0", "1.0.0"] {
+            assert_eq!(says(ours, able), ShowsLayout::Yes, "{able}");
+        }
+        for old in ["0.1.1", "0.1.99", "0.1.9-dev.1"] {
+            assert_eq!(says(ours, old), ShowsLayout::NeedsUpdate, "{old}");
+        }
+        assert_eq!(says(ours, "home-made"), ShowsLayout::CantTell);
+        assert_eq!(says("another-makers", "0.1.0"), ShowsLayout::CantTell);
+        assert_eq!(says("another-makers", "3.0.0"), ShowsLayout::CantTell);
+        d.device = None;
+        assert_eq!(can_show_layout(&d), ShowsLayout::NotSeen);
+        assert!(!shows_updating(&d));
     }
 
     /// A package with a bootloader at 0, a partition table at 0x8000 and the app at 0x10000.

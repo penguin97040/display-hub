@@ -1,4 +1,4 @@
-//! Importing and exporting a template file: the dialogs, and the words for a file that can't be used.
+//! Importing and exporting a template file, and replacing a page's design from one: the dialogs, and the words for a file that can't be used.
 //! Wording and layout only: what happens to a file is the model's (`model/import.rs`).
 //!
 //! Every word from a file is drawn as plain text, never as a link or as code to run, and nothing here says
@@ -7,14 +7,15 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui::{div, prelude::*, px, AnyElement, Context, Div};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, Window};
 use hub_core::api::NewPage;
+use hub_core::layout::{check_design, fill};
 use hub_core::Source;
-use hub_protocol::shapes::{classify_kind, KindClass};
+use hub_protocol::shapes::{classify_kind, KindClass, KIND_LAYOUT};
 use hub_protocol::{DataQuality, Page, Timestamp};
 use hub_templates::{
-    exported_from, number_text, quoted, ExportPage, FieldKind, Imported, Refusal, Settings, Template,
-    DEFAULT_TEXT_SETTING_LEN, MAX_TEMPLATE_BYTES, MAX_TEMPLATE_PAGES,
+    exported_from, number_text, quoted, ExportPage, FieldKind, Imported, PageRecipe, Refusal, Settings,
+    Template, DEFAULT_TEXT_SETTING_LEN, MAX_TEMPLATE_BYTES, MAX_TEMPLATE_PAGES,
 };
 use serde_json::Value;
 
@@ -24,15 +25,19 @@ use super::{Manager, Over};
 use crate::field::FormSlot;
 use crate::forms::{Input, TemplateForm};
 use crate::guidance::size_text;
-use crate::kit::preview::{preview, size_at, Screen, Showing};
-use crate::kit::{copy_box, text, Button, Dialog, Notice, Width};
-use crate::model::{ImportStep, Picked};
+use crate::kit::preview::{preview, scrolls, size_at, Screen, Showing};
+use crate::kit::{copy_box, narrow, text, Button, Dialog, Notice, Tile, Width};
+use crate::model::{
+    layout_needs_hub_words, sample_figures, Busy, ImportStep, LayoutDisplays, Picked, ReplaceStep, Replacing,
+};
 use crate::shown::kind_label;
 use crate::templates_store::ReadRefusal;
 
 /// The picture of the one page a file makes, and of each of several, against a display's real size.
 const SCALE: f32 = 0.5;
 const SCALE_EACH: f32 = 0.42;
+/// In a tile, of which three go side by side.
+const SCALE_CHOICE: f32 = 0.38;
 /// The most pictures shown, one row of them. The words name every page.
 const PICTURES: usize = 3;
 /// The most of a file's name that is shown.
@@ -52,7 +57,7 @@ impl Manager {
             ImportStep::Refused { file, why } => refused_dialog(&file, &why),
             ImportStep::Replace(imported) => self.replace_dialog(&imported.template),
             ImportStep::Ready(imported) => self.ready_dialog(*imported),
-            ImportStep::HubTooOld { file: _, hub } => old_hub_dialog(hub),
+            ImportStep::HubTooOld { file, hub } => old_hub_dialog(&file, &hub),
         }
     }
 
@@ -70,6 +75,12 @@ impl Manager {
         let made: Vec<NewPage> = pages.iter().map(|p| p.page.clone()).collect();
         let feeds = feed_lines(&made, |feed, kind| self.model.feed_in_use(feed, kind));
         let n = pages.len();
+        // A new page is ticked on every display.
+        let on = if made.iter().any(|p| p.kind == KIND_LAYOUT) {
+            self.model.layout_displays_if_added(Instant::now())
+        } else {
+            LayoutDisplays::default()
+        };
         let title = format!(
             "Add the {} in {}?",
             if n == 1 { "page" } else { "pages" },
@@ -80,6 +91,9 @@ impl Manager {
             .width(Width::Wide)
             .start_on("cancel")
             .body(move |this: &mut Self, window, cx| {
+                let said = this.said_here();
+                let tall = scrolls_line(&pages, window);
+                let notices = this.layout_notices("import", on, window, cx);
                 let about = div()
                     .flex()
                     .flex_col()
@@ -120,8 +134,11 @@ impl Manager {
                         .child(pictures)
                 };
                 steps_body()
+                    .children(said)
                     .child(top)
                     .children(figures_line(&pages).map(text::small))
+                    .children(tall.map(text::small))
+                    .children(notices)
                     .child(text::small(TRUST))
                     .children(this.form_fields(FormSlot::Add, window, cx))
                     .children(feeds.into_iter().map(text::muted))
@@ -181,6 +198,118 @@ impl Manager {
                     .into_any_element(),
             ]
         })
+    }
+
+    // ---- replacing a page's design -----------------------------------------------------------------
+
+    /// Opens the system's file picker for the file with the new design of the page with this id.
+    pub(super) fn choose_design_file(&mut self, page: String, cx: &mut Context<Self>) {
+        self.model.note_copied(None);
+        self.prompt_open(cx, move |path| Picked::Design(path, page));
+    }
+
+    /// "Replace the design of Weather?", on the step it has got to. Each step is a dialog of its own to the
+    /// kit, so focus starts where that step begins.
+    pub(super) fn replace_design_dialog(&mut self) -> Option<Dialog<Self>> {
+        let r = self.model.replace.clone()?;
+        Some(match (&r.step, &r.template) {
+            (ReplaceStep::Refused(why), _) => {
+                let words = refusal_words("Can't use", &r.file, why);
+                unusable_design("replace-refused", words, r.page)
+            }
+            (ReplaceStep::NoLayout, _) | (_, None) => {
+                let words = Refused {
+                    title: format!("Can't use {}", quoted(&r.file, FILE_NAME)),
+                    words: NO_LAYOUT.into(),
+                    detail: None,
+                };
+                unusable_design("replace-none", words, r.page)
+            }
+            (ReplaceStep::Choose(places), Some(template)) => {
+                let now = self.model.hub_now(Instant::now());
+                let choices = design_choices(template, places, now);
+                choose_design_dialog(&r.title, choices)
+            }
+            (ReplaceStep::Ready { new_keys }, Some(_)) => {
+                let new_keys = new_keys.clone();
+                self.replace_ready_dialog(r, &new_keys)
+            }
+        })
+    }
+
+    /// The new design's picture, what stays, and which of its figures nothing sends yet.
+    fn replace_ready_dialog(&mut self, r: Replacing, new_keys: &[String]) -> Dialog<Self> {
+        let now = self.model.hub_now(Instant::now());
+        let from_file = r
+            .template
+            .as_ref()
+            .zip(r.chosen)
+            .and_then(|(t, at)| t.pages.get(at))
+            .is_some_and(|recipe| recipe.sample.is_some());
+        let page = r
+            .design()
+            .and_then(|design| layout_page(&r.title, design, r.sample().as_ref(), now));
+        let screen = page.map(|page| showing(page, now));
+        let fed = self
+            .model
+            .pages()
+            .iter()
+            .any(|p| p.id == r.page && p.feed.is_some());
+        let lines: Vec<String> = [Some(STAYS[usize::from(fed)].to_string()), new_keys_line(new_keys)]
+            .into_iter()
+            .flatten()
+            .collect();
+        replacing("replace-ready", format!("Replace the design of {}?", r.title))
+            .width(Width::Wide)
+            .body(move |_: &mut Self, window, _| {
+                let tall = screen.as_ref().is_some_and(|s| scrolls(s, window));
+                let picture = screen.as_ref().map(|s| {
+                    let (width, _) = size_at(SCALE);
+                    // The rim is drawn outside a picture's own box.
+                    div().flex_none().p(px(4.0)).w(px(width + 8.0)).child(preview(
+                        "replace-screen",
+                        s,
+                        SCALE,
+                        window,
+                    ))
+                });
+                let figures = screen.is_some().then_some(if from_file {
+                    "The picture uses sample figures from the file."
+                } else {
+                    "The picture uses made-up figures."
+                });
+                let about = column()
+                    .flex_1()
+                    .min_w_0()
+                    .children(lines.into_iter().map(text::muted))
+                    .children(figures.map(text::small))
+                    .children(tall.then(|| text::small(SCROLLS)))
+                    .child(text::small(TRUST_DESIGN));
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(14.0))
+                    .children(picture)
+                    .child(about)
+            })
+            .buttons(|this, window, cx| {
+                let label = if this.model.busy == Some(Busy::ReplacingDesign) {
+                    "Replacing"
+                } else {
+                    "Replace design"
+                };
+                vec![
+                    this.close_button("Cancel", window, cx),
+                    Button::main("replace-yes", label)
+                        .enabled(this.model.busy.is_none())
+                        .on_click(|this: &mut Self, _, cx| {
+                            let op = this.model.submit_replace();
+                            this.run(op, cx);
+                        })
+                        .draw(this, window, cx)
+                        .into_any_element(),
+                ]
+            })
     }
 
     // ---- exporting ---------------------------------------------------------------------------------
@@ -245,8 +374,8 @@ struct Refused {
     detail: Option<String>,
 }
 
-/// The words for each reason a file isn't taken.
-fn refusal_words(file: &str, why: &ReadRefusal) -> Refused {
+/// The words for each reason a file isn't taken. `cant` starts the title: "Can't add", or "Can't use".
+fn refusal_words(cant: &str, file: &str, why: &ReadRefusal) -> Refused {
     let (words, detail) = match why {
         ReadRefusal::CantOpen => (
             "The app couldn't open this file. Check it still exists and that you can open it yourself.".into(),
@@ -301,14 +430,14 @@ fn refusal_words(file: &str, why: &ReadRefusal) -> Refused {
         },
     };
     Refused {
-        title: format!("Can't add {}", quoted(file, FILE_NAME)),
+        title: format!("{cant} {}", quoted(file, FILE_NAME)),
         words,
         detail,
     }
 }
 
 fn refused_dialog(file: &str, why: &ReadRefusal) -> Dialog<Manager> {
-    let Refused { title, words, detail } = refusal_words(file, why);
+    let Refused { title, words, detail } = refusal_words("Can't add", file, why);
     new_page("import-refused", title)
         .start_on("cancel")
         .body(move |this: &mut Manager, window, cx| {
@@ -330,15 +459,147 @@ fn refused_dialog(file: &str, why: &ReadRefusal) -> Dialog<Manager> {
 }
 
 /// The file makes a page that the hub is too old for.
-fn old_hub_dialog(hub: String) -> Dialog<Manager> {
-    new_page("import-old-hub", "The hub needs an update first")
+fn old_hub_dialog(file: &str, hub: &str) -> Dialog<Manager> {
+    let words = layout_needs_hub_words(hub);
+    new_page("import-old-hub", format!("Can't add {}", quoted(file, FILE_NAME)))
         .start_on("cancel")
-        .body(move |_: &mut Manager, _, _| {
-            column().child(text::muted(format!(
-                "This page needs hub software 0.2.0 or newer. Yours is {hub}."
-            )))
+        .body(move |_: &mut Manager, _, _| column().child(text::muted(words)))
+        .buttons(|this, window, cx| {
+            vec![
+                this.close_button("Close", window, cx),
+                Button::main("import-update-hub", "How to update the hub")
+                    .enabled(this.model.can_leave())
+                    .on_click(|this: &mut Manager, _, _| {
+                        this.model.close_new_page();
+                        this.over = Some(Over::UpdateHub);
+                    })
+                    .draw(this, window, cx)
+                    .into_any_element(),
+            ]
         })
-        .buttons(|this, window, cx| vec![this.close_button("Close", window, cx)])
+}
+
+// ---- a new design for a page ------------------------------------------------------------------------
+
+const NO_LAYOUT: &str = "This file has no Custom layout page, so it can't replace this design.";
+/// What replacing a design leaves alone, for a page without a feed and for one with.
+const STAYS: [&str; 2] = [
+    "Its title and displays stay the same.",
+    "Its title, feed and displays stay the same.",
+];
+const SCROLLS: &str = "This page is taller than the screen, so it scrolls.";
+const TRUST_DESIGN: &str =
+    "What a design says may not be true, so use it only if you trust where it came from.";
+
+/// A step of Replace the design. Escape and Cancel close it, unless the hub is being asked.
+fn replacing(id: &'static str, title: String) -> Dialog<Manager> {
+    Dialog::new(id, title)
+        .start_on("cancel")
+        .on_close(|this: &mut Manager, _, _| this.model.escape())
+}
+
+/// A file with no design to use, and the way to choose another.
+fn unusable_design(id: &'static str, why: Refused, page: String) -> Dialog<Manager> {
+    let Refused { title, words, detail } = why;
+    replacing(id, title)
+        .body(move |this: &mut Manager, window, cx| {
+            column().child(text::muted(words)).children(detail.map(|detail| {
+                let shown = copy_box("replace-details-text", "What is wrong with the file", &detail);
+                this.with_copy(shown, "replace-details", "Copy details", detail, window, cx)
+            }))
+        })
+        .buttons(move |this, window, cx| {
+            vec![
+                this.close_button("Close", window, cx),
+                Button::main("replace-another", "Choose another file…")
+                    .enabled(!this.model.working())
+                    .on_click(move |this: &mut Manager, _, cx| this.choose_design_file(page.clone(), cx))
+                    .draw(this, window, cx)
+                    .into_any_element(),
+            ]
+        })
+}
+
+/// One of the designs in a file: its place in the template's pages, its title and its picture.
+struct DesignChoice {
+    at: usize,
+    title: String,
+    screen: Screen,
+}
+
+fn design_choices(template: &Template, places: &[usize], now: Option<Timestamp>) -> Vec<DesignChoice> {
+    let answers = stand_ins(&TemplateForm::new(template.clone(), None), None);
+    places
+        .iter()
+        .filter_map(|at| {
+            let recipe = template.pages.get(*at)?;
+            let design = recipe.design.as_ref()?;
+            // As a page made from it would be called.
+            let title = page_of(template, recipe, &answers).map_or_else(|| recipe.title.clone(), |p| p.title);
+            let sample = recipe.sample.clone().unwrap_or_else(|| sample_figures(design));
+            let page = layout_page(&title, design, Some(&sample), now);
+            Some(DesignChoice {
+                at: *at,
+                screen: page.map_or_else(|| Screen::OwnDesign(title.clone().into()), |p| showing(p, now)),
+                title,
+            })
+        })
+        .collect()
+}
+
+/// "This file has 3 Custom layout pages. Which one do you want?"
+fn choose_design_dialog(page: &str, choices: Vec<DesignChoice>) -> Dialog<Manager> {
+    let words = format!(
+        "This file has {} Custom layout pages. Which one do you want?",
+        choices.len()
+    );
+    replacing("replace-choose", format!("Replace the design of {page}?"))
+        .width(Width::Wide)
+        .body(move |this: &mut Manager, window, cx| {
+            let idle = this.model.busy.is_none();
+            let tiles: Vec<_> = choices
+                .iter()
+                .map(|choice| {
+                    let at = choice.at;
+                    Tile::new(format!("replace-choice-{at}"), choice.title.clone())
+                        .on_click(move |this: &mut Manager, _, _| {
+                            if idle {
+                                this.model.choose_design(at);
+                            }
+                        })
+                        .draw(this, window, cx)
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.0))
+                        .p(px(12.0))
+                        .child(preview(
+                            format!("replace-choice-screen-{at}"),
+                            &choice.screen,
+                            SCALE_CHOICE,
+                            window,
+                        ))
+                        .child(text::body(choice.title.clone()).text_center())
+                })
+                .collect();
+            column().child(text::muted(words)).child(
+                div()
+                    .grid()
+                    .grid_cols(if narrow(window) { 2 } else { 3 })
+                    .gap(px(10.0))
+                    .children(tiles),
+            )
+        })
+        .buttons(|this, window, cx| vec![this.close_button("Cancel", window, cx)])
+}
+
+/// "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash."
+fn new_keys_line(keys: &[String]) -> Option<String> {
+    let yet = match keys {
+        [] => return None,
+        [_] => "Your helper doesn't send it yet, so it will show a dash.",
+        _ => "Your helper doesn't send them yet, so they will show dashes.",
+    };
+    Some(format!("The new design also needs: {}. {yet}", listed(keys)))
 }
 
 /// A saved template that can't be used any more, on the list of templates. `why` is a whole sentence.
@@ -388,7 +649,7 @@ pub(super) fn imported_preview(
             stale_after_seconds: None,
             template: None,
             settings: None,
-            design: None,
+            design: recipe.design.clone(),
         });
         page.into_iter()
             .map(|p| (p, first.and_then(|r| r.sample.clone())))
@@ -408,13 +669,15 @@ pub(super) fn imported_preview(
 
 /// The pages these answers make, each with the sample of the part of the template it came from.
 fn pages_of(template: &Template, answers: &Settings) -> Vec<(NewPage, Option<Value>)> {
-    let one = |recipe: &hub_templates::PageRecipe| {
-        let mut alone = template.clone();
-        alone.pages = vec![recipe.clone()];
-        let page = alone.make_pages(answers).ok()?.pop()?;
-        Some((page, recipe.sample.clone()))
-    };
+    let one = |recipe: &PageRecipe| Some((page_of(template, recipe, answers)?, recipe.sample.clone()));
     template.pages.iter().filter_map(one).collect()
+}
+
+/// The page these answers make from one part of the template.
+fn page_of(template: &Template, recipe: &PageRecipe, answers: &Settings) -> Option<NewPage> {
+    let mut alone = template.clone();
+    alone.pages = vec![recipe.clone()];
+    alone.make_pages(answers).ok()?.pop()
 }
 
 /// The form's answers, with something in place of each that is missing or wrong. `word` is what stands in
@@ -466,6 +729,18 @@ fn picture(page: &NewPage, sample: Option<Value>, now: Option<Timestamp>) -> (Sc
     if classify_kind(&page.kind) != KindClass::Shape {
         return (Screen::OwnDesign(page.title.clone().into()), Figures::NoPicture);
     }
+    if let Some(design) = page.design.as_ref().filter(|_| page.kind == KIND_LAYOUT) {
+        let from_file = sample.and_then(|s| layout_page(&page.title, design, Some(&s), now));
+        let figures = match from_file {
+            Some(_) => Figures::FromFile,
+            None => Figures::MadeUp,
+        };
+        let made_up = || layout_page(&page.title, design, Some(&sample_figures(design)), now);
+        return match from_file.or_else(made_up) {
+            Some(page) => (showing(page, now), figures),
+            None => (Screen::OwnDesign(page.title.clone().into()), Figures::NoPicture),
+        };
+    }
     let made_up = Page {
         title: page.title.clone(),
         updated_at: now,
@@ -482,13 +757,32 @@ fn picture(page: &NewPage, sample: Option<Value>, now: Option<Timestamp>) -> (Sc
         Some(_) => Figures::FromFile,
         None => Figures::MadeUp,
     };
-    let screen = Screen::Page(Showing {
-        page: from_file.unwrap_or(made_up),
+    (showing(from_file.unwrap_or(made_up), now), figures)
+}
+
+fn showing(page: Page, now: Option<Timestamp>) -> Screen {
+    Screen::Page(Showing {
+        page,
         now,
         place: None,
         status: None,
-    });
-    (screen, figures)
+    })
+}
+
+/// A Custom layout page with these figures in its design, filled in as the hub does it. `None` if they
+/// don't fit.
+fn layout_page(title: &str, design: &Value, figures: Option<&Value>, now: Option<Timestamp>) -> Option<Page> {
+    let none = Value::Object(serde_json::Map::new());
+    let filled = fill(&check_design(design).ok()?, figures.unwrap_or(&none)).ok()?;
+    let page = Page {
+        title: title.into(),
+        kind: KIND_LAYOUT.into(),
+        updated_at: now,
+        data_quality: DataQuality::Demo,
+        data: Some(filled.data),
+        ..example("", KIND_LAYOUT)
+    };
+    page.check().is_ok().then_some(page)
 }
 
 const TRUST: &str =
@@ -528,6 +822,35 @@ fn figures_line(pages: &[Pictured]) -> Option<String> {
         }
         (false, false) => return None,
     })
+}
+
+/// Said when a page is taller than a display's screen with the figures in its picture.
+fn scrolls_line(pages: &[Pictured], window: &Window) -> Option<String> {
+    let shown = &pages[..pages.len().min(PICTURES)];
+    let tall: Vec<String> = shown
+        .iter()
+        .filter(|p| p.page.kind == KIND_LAYOUT && scrolls(&p.screen, window))
+        .map(|p| p.page.title.clone())
+        .collect();
+    match tall.as_slice() {
+        [] => None,
+        _ if pages.len() == 1 => Some(SCROLLS.into()),
+        [one] => Some(format!("{one} is taller than the screen, so it scrolls.")),
+        several => Some(format!(
+            "{} are taller than the screen, so they scroll.",
+            listed(several)
+        )),
+    }
+}
+
+/// Said in the page's panel, for a layout page as it is now.
+pub(super) fn taller_than_screen(
+    page: &Page,
+    now: Option<Timestamp>,
+    window: &Window,
+) -> Option<&'static str> {
+    let tall = page.kind == KIND_LAYOUT && scrolls(&showing(page.clone(), now), window);
+    tall.then_some(SCROLLS)
 }
 
 /// Who fills the pages: a line about the feeds nothing sends to yet, which says what a feed is, and one for
@@ -628,29 +951,36 @@ fn export_words(page: &ExportPage<'_>, template: Option<&Template>) -> [String; 
     };
     let feed_name = feed.map_or(String::new(), |f| format!(", its feed name ({f})"));
     let and_feed = if feed.is_some() { " and feed name" } else { "" };
+    // The hub holds a Custom layout page's design, which goes in the file even when the template's differs.
+    let on_hub = page.design.is_some();
     match made_from {
         // The page's own title and feed, which may be made from answers: nothing is said of those.
         None => [
             format!(
-                "The file holds the page's title{feed_name}, its design and sample figures. It doesn't hold your live \
-                 figures."
+                "The file holds the page's title{feed_name}, its design{} and sample figures. It doesn't hold your \
+                 live figures.",
+                if on_hub { " as the hub has it" } else { "" }
             ),
             format!("Check the title{and_feed} before you share it."),
         ],
         Some((t, _)) => {
-            let (what, answers) = if t.settings.is_empty() {
-                ("design", "")
-            } else {
-                (
-                    "questions and design",
-                    " or your answers to the template's questions",
-                )
+            let asks = !t.settings.is_empty();
+            let what = match (asks, on_hub) {
+                (false, false) => "the template's design",
+                (true, false) => "the template's questions and design",
+                (false, true) => "this page's design as the hub has it",
+                (true, true) => "the template's questions, this page's design as the hub has it",
             };
-            let comma = if feed.is_some() { "," } else { "" };
+            let answers = if asks {
+                " or your answers to the template's questions"
+            } else {
+                ""
+            };
+            let comma = if feed.is_some() || (asks && on_hub) { "," } else { "" };
             [
                 format!(
-                    "The file holds the template's {what}{feed_name}{comma} and sample figures. It doesn't hold your \
-                     live figures{answers}."
+                    "The file holds {what}{feed_name}{comma} and sample figures. It doesn't hold your live \
+                     figures{answers}."
                 ),
                 format!("Check its words{and_feed} before you share it."),
             ]
@@ -744,14 +1074,14 @@ mod tests {
 
     #[test]
     fn each_refusal_says_exactly_what_is_wrong() {
-        let refused = |why| refusal_words("weather.json", &ReadRefusal::Refused(why));
+        let refused = |why| refusal_words("Can't add", "weather.json", &ReadRefusal::Refused(why));
         let plain = |words: &str| Refused {
             title: "Can't add weather.json".into(),
             words: words.into(),
             detail: None,
         };
         assert_eq!(
-            refusal_words("weather.json", &ReadRefusal::CantOpen),
+            refusal_words("Can't add", "weather.json", &ReadRefusal::CantOpen),
             plain(
                 "The app couldn't open this file. Check it still exists and that you can open it yourself."
             )
@@ -816,13 +1146,16 @@ mod tests {
     #[test]
     fn a_refused_files_name_is_cleaned_and_cut() {
         let name = format!("{}\u{202e}{}.json", "a".repeat(10), "b".repeat(80));
-        let said = refusal_words(&name, &ReadRefusal::CantOpen).title;
+        let said = refusal_words("Can't add", &name, &ReadRefusal::CantOpen).title;
         assert_eq!(said, format!("Can't add {}", quoted(&name, 40)));
         assert!(!said.contains('\u{202e}'));
         assert_eq!(said.chars().count(), "Can't add ".len() + 40);
         // The model cuts it too: a second time changes nothing.
         let cut = quoted(&name, 40);
-        assert_eq!(refusal_words(&cut, &ReadRefusal::CantOpen).title, said);
+        assert_eq!(
+            refusal_words("Can't add", &cut, &ReadRefusal::CantOpen).title,
+            said
+        );
     }
 
     #[test]
@@ -1000,11 +1333,121 @@ mod tests {
     }
 
     #[test]
+    fn a_layouts_export_holds_the_design_the_hub_has() {
+        let design = json!({ "parts": [{ "type": "text", "text": "Hi" }] });
+        let page = ExportPage {
+            title: "Weather",
+            kind: "layout",
+            source: Source::Helper,
+            feed: Some("weather"),
+            design: Some(&design),
+        };
+        assert_eq!(
+            export_words(&page, None)[0],
+            "The file holds the page's title, its feed name (weather), its design as the hub has it and sample \
+             figures. It doesn't hold your live figures."
+        );
+        let mut t = weather();
+        t.pages[0].kind = "layout".into();
+        assert!(exported_from(&page, Some(&t)).is_some());
+        assert_eq!(
+            export_words(&page, Some(&t))[0],
+            "The file holds the template's questions, this page's design as the hub has it, its feed name \
+             (weather), and sample figures. It doesn't hold your live figures or your answers to the template's \
+             questions."
+        );
+        t.settings.clear();
+        let [holds, _] = export_words(&page, Some(&t));
+        assert!(
+            holds.starts_with("The file holds this page's design as the hub has it, its feed name (weather)")
+        );
+    }
+
+    #[test]
     fn an_exported_files_name_comes_from_the_title() {
         assert_eq!(export_file_name("Weather"), "Weather.json");
         assert_eq!(export_file_name("Power/Gas: now?"), "Power-Gas- now.json");
         assert_eq!(export_file_name("../.."), "page.json");
         assert_eq!(export_file_name("  "), "page.json");
         assert!(!export_file_name("a\u{202e}b").contains('\u{202e}'));
+    }
+
+    #[test]
+    fn a_refused_design_file_is_said_as_one_to_use() {
+        let said = refusal_words(
+            "Can't use",
+            "weather.json",
+            &ReadRefusal::Refused(Refusal::NotATemplate),
+        );
+        assert_eq!(said.title, "Can't use weather.json");
+    }
+
+    #[test]
+    fn the_figures_a_new_design_needs_are_named() {
+        let line = |keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+            new_keys_line(&keys)
+        };
+        assert_eq!(line(&[]), None);
+        assert_eq!(
+            line(&["wind"]).unwrap(),
+            "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash."
+        );
+        assert_eq!(
+            line(&["gusts", "wind"]).unwrap(),
+            "The new design also needs: gusts and wind. Your helper doesn't send them yet, so they will show \
+             dashes."
+        );
+    }
+
+    /// Two designs, one with sample figures, and a page that has none.
+    fn layouts() -> Template {
+        template(json!({
+            "format": 1, "id": "weather/1", "name": "Weather", "description": "Today's weather.",
+            "settings": [{"key": "town", "label": "Town", "type": "text", "required": true}],
+            "pages": [
+                {"title": "{town}", "kind": "layout", "source": "helper", "feed": "weather",
+                 "design": {"parts": [
+                     {"type": "text", "text": "{sky}"},
+                     {"type": "number", "value": "{now}", "unit": "°"}
+                 ]},
+                 "sample": {"sky": "Showers", "now": 14}},
+                {"title": "Note", "kind": "text", "source": "manual"},
+                {"title": "Rain", "kind": "layout", "source": "helper", "feed": "weather",
+                 "design": {"parts": [{"type": "bar", "percent": "{rain}"}]}}
+            ]
+        }))
+    }
+
+    #[test]
+    fn a_layout_is_pictured_with_its_figures_filled_in() {
+        let t = layouts();
+        let made = imported_preview(&t, &TemplateForm::new(t.clone(), None), None);
+        let figures: Vec<Figures> = made.iter().map(|p| p.figures).collect();
+        assert_eq!(figures, [Figures::FromFile, Figures::MadeUp, Figures::MadeUp]);
+        let Screen::Page(s) = &made[0].screen else {
+            panic!("a layout has a picture");
+        };
+        assert_eq!(
+            (s.page.kind.as_str(), s.page.data_quality),
+            (KIND_LAYOUT, DataQuality::Demo)
+        );
+        let parts = &s.page.data.as_ref().unwrap()["parts"];
+        assert_eq!(
+            (&parts[0]["text"], &parts[1]["value"]),
+            (&json!("Showers"), &json!(14))
+        );
+        let Screen::Page(s) = &made[2].screen else {
+            panic!()
+        };
+        assert!(s.page.data.as_ref().unwrap()["parts"][0]["percent"].is_number());
+    }
+
+    #[test]
+    fn each_design_in_a_file_is_offered_by_its_title() {
+        let choices = design_choices(&layouts(), &[0, 2], None);
+        let offered: Vec<(usize, &str)> = choices.iter().map(|c| (c.at, c.title.as_str())).collect();
+        assert_eq!(offered, [(0, "Town"), (2, "Rain")]);
+        assert!(choices.iter().all(|c| matches!(c.screen, Screen::Page(_))));
     }
 }

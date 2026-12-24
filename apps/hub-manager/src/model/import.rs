@@ -5,8 +5,10 @@
 //! and kept on this computer.
 
 use hub_templates::{ExportPage, Imported, Refusal, Settings};
+use serde_json::Value;
 
 use super::*;
+use crate::firmware::{can_show_layout, ShowsLayout};
 use crate::templates_store::{ReadRefusal, Saved};
 
 /// Where importing a template file has got to, in the New page dialog.
@@ -19,27 +21,43 @@ pub enum ImportStep {
     /// Checked, and ready to add. Its form is [`AddFlow::form`].
     Ready(Box<Imported>),
     /// It makes a page that the hub, at this version, is too old for.
-    #[allow(dead_code)] // Not made yet.
     HubTooOld { file: String, hub: String },
 }
 
+/// The hub software a Custom layout page needs.
+pub const LAYOUT_HUB: &str = "0.2.0";
+/// And the Display firmware.
+const LAYOUT_FIRMWARE: &str = "0.2.0";
+
+/// That the hub, at this version, is too old for a Custom layout page.
+pub fn layout_needs_hub_words(hub: &str) -> String {
+    format!("This page needs hub software {LAYOUT_HUB} or newer. Yours is {hub}.")
+}
+
+pub(super) fn layout_needs_hub(hub: &str) -> Guidance {
+    Guidance {
+        tone: Tone::Problem,
+        title: "The hub needs an update first".into(),
+        detail: layout_needs_hub_words(hub),
+        next: Next::None,
+    }
+}
+
 /// Where Replace the design has got to.
-#[allow(dead_code)] // Not made yet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReplaceStep {
     /// The file can't be used.
     Refused(ReadRefusal),
     /// Several of its pages have a design: which one? Each is a place in the template's `pages`.
     Choose(Vec<usize>),
-    /// Checked, and ready. `new_keys` are the figures that the new design wants and the page's old one
-    /// didn't.
+    /// Checked, and ready. `new_keys` are the figures that the new design wants, the page's old one didn't,
+    /// and its helper hasn't sent: each shows a dash until it does.
     Ready { new_keys: Vec<String> },
     /// None of its pages has a design.
     NoLayout,
 }
 
 /// The Replace the design dialog.
-#[allow(dead_code)] // Not made yet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Replacing {
     /// The id of the page whose design is replaced.
@@ -49,7 +67,125 @@ pub struct Replacing {
     pub file: String,
     /// What the file holds. `None` for one that was refused.
     pub template: Option<Template>,
+    /// Which of its pages has the design to use, once that is settled: a place in the template's `pages`.
+    pub chosen: Option<usize>,
     pub step: ReplaceStep,
+}
+
+impl Replacing {
+    fn recipe(&self) -> Option<&hub_templates::PageRecipe> {
+        self.template.as_ref()?.pages.get(self.chosen?)
+    }
+
+    /// The new design.
+    pub fn design(&self) -> Option<&Value> {
+        self.recipe()?.design.as_ref()
+    }
+
+    /// Figures to picture it with: the file's own, else made up.
+    pub fn sample(&self) -> Option<Value> {
+        let sample = self.recipe()?.sample.clone();
+        sample.or_else(|| Some(sample_figures(self.design()?)))
+    }
+}
+
+/// Made-up figures for a design that comes with none: "Sample" for words, 12 for a number and 60 for a bar.
+/// Colours are left out, as each then has its usual one.
+pub fn sample_figures(design: &Value) -> Value {
+    fn only(v: &Value) -> Option<String> {
+        let key = v.as_str()?.strip_prefix('{')?.strip_suffix('}')?;
+        Some(key.to_string())
+    }
+    fn look(v: &Value, out: &mut serde_json::Map<String, Value>) {
+        let Some(part) = v.as_object() else { return };
+        for piece in part
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .split('{')
+            .skip(1)
+        {
+            if let Some((key, _)) = piece.split_once('}') {
+                out.entry(key).or_insert_with(|| "Sample".into());
+            }
+        }
+        // These can only be numbers, whatever words the same figure is also in.
+        if let Some(key) = part.get("value").and_then(only) {
+            out.insert(key, 12.into());
+        }
+        if let Some(key) = part.get("percent").and_then(only) {
+            out.insert(key, 60.into());
+        }
+        for p in part.get("parts").and_then(Value::as_array).into_iter().flatten() {
+            look(p, out);
+        }
+    }
+    let mut out = serde_json::Map::new();
+    look(design, &mut out);
+    out.into()
+}
+
+/// The figures a page's new design would show a dash for until its helper sends them, though its old one
+/// didn't want them.
+fn new_keys(page: &PageView, design: &Value) -> Vec<String> {
+    use hub_core::layout::{check_design, fill};
+    if page.source != Source::Helper {
+        return Vec::new();
+    }
+    let Ok(new) = check_design(design) else {
+        return Vec::new();
+    };
+    let old = page.design.as_ref().and_then(|d| check_design(d).ok());
+    let old = old.map(|d| d.keys()).unwrap_or_default();
+    let sent = page.content.as_ref().and_then(|c| c.data.as_ref());
+    // With no figures at all, what is missing is every one that shows.
+    let wanted = fill(&new, &serde_json::json!({})).map_or_else(|_| Vec::new(), |f| f.missing);
+    let known = |key: &String| old.contains(key) || sent.is_some_and(|s| s.get(key).is_some());
+    wanted.into_iter().filter(|key| !known(key)).collect()
+}
+
+/// What to say about the displays that show a Custom layout page, or would.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LayoutDisplays {
+    pub need_update: Vec<NeedsUpdate>,
+    /// The names of those with another maker's firmware.
+    pub cant_tell: Vec<String>,
+}
+
+/// A display whose firmware is too old to show a Custom layout page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedsUpdate {
+    pub id: String,
+    pub name: String,
+    /// The update to offer it now, for [`Model::ask_update`], if there is one that is new enough.
+    pub package: Option<String>,
+}
+
+impl LayoutDisplays {
+    pub fn update_words(&self) -> Option<String> {
+        let names: Vec<String> = self.need_update.iter().map(|d| d.name.clone()).collect();
+        let (need, they, say) = match names.len() {
+            0 => return None,
+            1 => ("needs", "it says it", "show it"),
+            _ => ("need", "they say they", "show it"),
+        };
+        Some(format!(
+            "{} {need} Display firmware {LAYOUT_FIRMWARE} to show this page. Until then {they} can't {say}.",
+            guidance::all_of(&names)
+        ))
+    }
+
+    pub fn cant_tell_words(&self) -> Option<String> {
+        let whose = match self.cant_tell.len() {
+            0 => return None,
+            1 => "Its firmware comes from another maker.",
+            _ => "Their firmware comes from other makers.",
+        };
+        Some(format!(
+            "The app can't tell whether {} can show this page. {whose}",
+            guidance::all_of(&self.cant_tell)
+        ))
+    }
 }
 
 /// What is still to be done to the templates kept on this computer. It is about them, not the hub, so it
@@ -58,6 +194,8 @@ pub struct Replacing {
 pub struct Keeping {
     /// One to save, or being saved.
     pub(super) saving: Option<Box<Template>>,
+    /// The one being saved came with a new design for a page, rather than with new pages.
+    with_design: bool,
     /// What was kept under its id before, to go back to if it can't be saved.
     replaced: Option<Box<Template>>,
     /// The id of one to remove.
@@ -150,11 +288,18 @@ impl Model {
             }
         };
         let id = &imported.template.id;
+        let too_old = self
+            .hub_too_old_for_layout()
+            .filter(|_| imported.template.pages.iter().any(|p| p.kind == KIND_LAYOUT));
         match self.add.templates.iter().find(|t| t.id == *id) {
             // Refused as the file was read, too: nothing may take the place of one that comes with the app.
             Some(_) if !self.is_imported(id) => {
                 let why = ReadRefusal::Refused(Refusal::BuiltInId(id.clone()));
                 self.add.import = Some(ImportStep::Refused { file, why });
+            }
+            _ if too_old.is_some() => {
+                let hub = too_old.unwrap_or_default();
+                self.add.import = Some(ImportStep::HubTooOld { file, hub });
             }
             Some(mine) if *mine != imported.template => {
                 self.add.import = Some(ImportStep::Replace(imported));
@@ -183,6 +328,230 @@ impl Model {
             Some(ImportStep::Replace(t)) => self.import_ready(t),
             other => self.add.import = other,
         }
+    }
+
+    // ---- Custom layout pages ------------------------------------------------------------------------
+
+    /// The hub's version, if it is too old for a Custom layout page. One that hasn't answered counts as that,
+    /// as nothing may be sent to it until it is known.
+    pub fn hub_too_old_for_layout(&self) -> Option<String> {
+        let known = || self.last.as_ref().map(|r| r.status.version.clone());
+        (!self.hub_at_least(LAYOUT_HUB)).then(|| known().unwrap_or_else(|| "not known yet".into()))
+    }
+
+    /// What to say about the displays that show this page, if it is a Custom layout.
+    pub fn layout_displays(&self, page: &str, now: Instant) -> LayoutDisplays {
+        if !self.pages().iter().any(|p| p.id == page && p.kind == KIND_LAYOUT) {
+            return LayoutDisplays::default();
+        }
+        self.showing_layout(now, |d| {
+            self.shown_ids(&d.id).is_some_and(|ids| ids.contains(&page))
+        })
+    }
+
+    /// And about every display, as a new page is ticked on them all.
+    pub fn layout_displays_if_added(&self, now: Instant) -> LayoutDisplays {
+        self.showing_layout(now, |_| true)
+    }
+
+    fn showing_layout(&self, now: Instant, shows: impl Fn(&DisplayView) -> bool) -> LayoutDisplays {
+        let mut out = LayoutDisplays::default();
+        for d in self.displays().iter().filter(|d| shows(d)) {
+            match can_show_layout(d) {
+                ShowsLayout::Yes | ShowsLayout::NotSeen => {}
+                ShowsLayout::CantTell => out.cant_tell.push(d.name.clone()),
+                ShowsLayout::NeedsUpdate => out.need_update.push(NeedsUpdate {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    package: self.layout_update(&d.id, now),
+                }),
+            }
+        }
+        out
+    }
+
+    /// The update that would let a display show a Custom layout page, if one can be started now.
+    fn layout_update(&self, display: &str, now: Instant) -> Option<String> {
+        use firmware_package::version::parse;
+        let fw = self.display_firmware(display, now)?;
+        // By the three numbers alone, as `can_show_layout` goes by: 0.2.0-dev.1 can.
+        let least = parse(LAYOUT_FIRMWARE).map(|v| v.numbers);
+        let new_enough = |v: &str| parse(v).map(|v| v.numbers) >= least;
+        let update = fw.offerable().filter(|c| new_enough(&c.version))?;
+        self.can_start_update().then(|| update.package_id.clone())
+    }
+
+    /// Whether this page can be given another design.
+    pub fn can_replace_design(&self, page: &str) -> bool {
+        self.connected()
+            && self.hub_at_least(LAYOUT_HUB)
+            && self.pages().iter().any(|p| p.id == page && p.kind == KIND_LAYOUT)
+    }
+
+    /// Whether Replace the design is showing: it is Pages' own.
+    pub fn replace_shown(&self) -> bool {
+        self.replace.is_some() && self.section == Section::Pages
+    }
+
+    /// Whether a file chosen for this page's design can still be used: nothing else has opened meanwhile.
+    pub(super) fn can_take_design(&self, page: &str) -> bool {
+        let same = self.replace.as_ref().is_none_or(|r| r.page == page);
+        same && self.can_replace_design(page) && !self.add.open && !self.enrol.open
+    }
+
+    pub(super) fn read_design(&mut self, path: PathBuf, page: String) -> Option<Op> {
+        let op = self.start_asked(Busy::ReadingTemplate, Op::ReadTemplate { path })?;
+        self.design_for = Some(page);
+        Some(op)
+    }
+
+    /// The file chosen for a page's design was read.
+    pub(super) fn take_design(
+        &mut self,
+        page: &str,
+        file: String,
+        result: Result<Box<Imported>, ReadRefusal>,
+    ) {
+        if !self.can_take_design(page) {
+            let lost = Picked::Design(PathBuf::new(), page.to_string());
+            return self.pick_dropped(&lost);
+        }
+        let Some(p) = self.pages().iter().find(|p| p.id == page) else {
+            return;
+        };
+        let mut out = Replacing {
+            page: p.id.clone(),
+            title: p.title.clone(),
+            file,
+            template: None,
+            chosen: None,
+            step: ReplaceStep::NoLayout,
+        };
+        match result {
+            Err(why) => out.step = ReplaceStep::Refused(why),
+            Ok(imported) => {
+                let mut template = imported.template;
+                // As for a new page's.
+                template.setup = None;
+                match designs_for(&template, p).as_slice() {
+                    [] => {}
+                    [one] => {
+                        out.chosen = Some(*one);
+                        out.step = ReplaceStep::Ready { new_keys: vec![] };
+                    }
+                    many => out.step = ReplaceStep::Choose(many.to_vec()),
+                }
+                out.template = Some(template);
+            }
+        }
+        if let (ReplaceStep::Ready { new_keys: keys }, Some(design)) = (&out.step, out.design()) {
+            debug_assert!(keys.is_empty());
+            out.step = ReplaceStep::Ready {
+                new_keys: new_keys(p, design),
+            };
+        }
+        self.replace = Some(out);
+    }
+
+    /// Which of the file's pages has the design to use: `at` is one of those in [`ReplaceStep::Choose`].
+    pub fn choose_design(&mut self, at: usize) {
+        let Some(mut r) = self.replace.take() else { return };
+        if matches!(&r.step, ReplaceStep::Choose(from) if from.contains(&at)) {
+            r.chosen = Some(at);
+            let page = self.pages().iter().find(|p| p.id == r.page);
+            let new_keys = page.zip(r.design()).map(|(p, d)| new_keys(p, d));
+            r.step = ReplaceStep::Ready {
+                new_keys: new_keys.unwrap_or_default(),
+            };
+        }
+        self.replace = Some(r);
+    }
+
+    /// "Replace design". The dialog stays until the hub has done it.
+    pub fn submit_replace(&mut self) -> Option<Op> {
+        let r = self.replace.as_ref()?;
+        if !matches!(r.step, ReplaceStep::Ready { .. }) {
+            return None;
+        }
+        let (page, title) = (r.page.clone(), r.title.clone());
+        let (design, template) = (r.design()?.clone(), r.template.as_ref()?.id.clone());
+        // The hub drops sample figures that don't fit the new design, so it is sent some that do.
+        let demo = |p: &&PageView| p.id == r.page && p.source == Source::Demo;
+        let sample = self.pages().iter().find(demo).and_then(|_| r.sample());
+        if let Some(hub) = self.hub_too_old_for_layout() {
+            return self.problem(layout_needs_hub(&hub));
+        }
+        if !self.can_replace_design(&page) {
+            return self.problem(Guidance {
+                tone: Tone::Problem,
+                title: format!("{title} is no longer on the hub"),
+                detail: "It may have been removed from another computer.".into(),
+                next: Next::None,
+            });
+        }
+        self.start_asked(
+            Busy::ReplacingDesign,
+            Op::ReplaceDesign {
+                page,
+                design,
+                template,
+                sample,
+            },
+        )
+    }
+
+    /// "Cancel", or "Close".
+    pub fn close_replace(&mut self) {
+        self.replace = None;
+        self.drop_form_notice();
+    }
+
+    /// A page has its new design. Says whether a refresh couldn't read the firmware lists, as
+    /// `take_refresh` does.
+    pub(super) fn design_replaced(&mut self, page: PageView, refresh: Option<Refresh>, now: Instant) -> bool {
+        let holds = |p: &PageView| p.content.as_ref().is_some_and(|c| c.data.is_some());
+        // First, as the page may be open, and its new form comes from there.
+        self.keep_with_design();
+        self.replace = None;
+        let mut dropped = false;
+        if let Some(mut last) = self.last.clone() {
+            if let Some(p) = last.pages.iter_mut().find(|p| p.id == page.id) {
+                dropped = holds(p) && !holds(&page);
+                *p = page.clone();
+            }
+            if refresh.is_none() {
+                self.follow_edited_pages(&last);
+            }
+            self.last = Some(last);
+        }
+        let detail = match (dropped, page.source) {
+            (false, _) => self.next_poll_text(),
+            (true, Source::Helper) => {
+                "The last figures don't fit the new design, so the page waits for the next report.".into()
+            }
+            (true, _) => "The last figures don't fit the new design, so the page has none now.".into(),
+        };
+        let unreadable = self.take_refresh_opt(refresh, now);
+        self.notice = Some(Guidance::done(
+            format!("Replaced the design of {}.", page.title),
+            detail,
+        ));
+        unreadable
+    }
+
+    /// Keeps the template a new design came with, for the page's form, unless one of its name is here: that is
+    /// never replaced without being asked about.
+    fn keep_with_design(&mut self) {
+        let template = self.replace.take().and_then(|r| r.template);
+        let here = |t: &Template| self.add.templates.iter().any(|mine| mine.id == t.id);
+        let Some(new) = template.filter(|t| !here(t) && self.add.keeping.saving.is_none()) else {
+            return;
+        };
+        self.add.imported.push(new.id.clone());
+        self.add.templates.push(new.clone());
+        self.add.keeping.replaced = None;
+        self.add.keeping.with_design = true;
+        self.add.keeping.saving = Some(Box::new(new));
     }
 
     // ---- feeding its pages -------------------------------------------------------------------------
@@ -218,7 +587,8 @@ impl Model {
                 continue;
             }
             let mut steps = FeedSteps::new(&feed, &page.kind);
-            if let Some(sample) = &recipe.sample {
+            let made_up = || recipe.design.as_ref().map(sample_figures);
+            if let Some(sample) = recipe.sample.clone().or_else(made_up) {
                 steps.example = Some(sample.to_string());
             }
             out.push(steps);
@@ -258,6 +628,7 @@ impl Model {
                 self.add.templates.push(new.clone());
             }
         }
+        self.add.keeping.with_design = false;
         self.add.keeping.saving = Some(Box::new(new));
     }
 
@@ -304,7 +675,14 @@ impl Model {
         }
         self.notice = Some(Guidance {
             tone: Tone::Problem,
-            title: "The page was added, but the app couldn't keep the template on this computer".into(),
+            title: format!(
+                "The {}, but the app couldn't keep the template on this computer",
+                if self.add.keeping.with_design {
+                    "design was replaced"
+                } else {
+                    "page was added"
+                }
+            ),
             detail,
             next: self.notice.as_ref().map_or(Next::None, |n| n.next.lasting()),
         });
@@ -376,7 +754,10 @@ impl Model {
             return Err(cant("It isn't on the hub any more.".into()));
         };
         // Made up by the app, for a template that has no sample of its own.
-        let sample = example_data(page.kind).and_then(|e| serde_json::from_str(e).ok());
+        let sample = match page.design {
+            Some(design) => Some(sample_figures(design)),
+            None => example_data(page.kind).and_then(|e| serde_json::from_str(e).ok()),
+        };
         hub_templates::export(page, template, sample).map_err(cant)
     }
 
@@ -421,6 +802,28 @@ impl Model {
             Ok(json) => self.start_asked(Busy::Exporting, Op::SaveExport { path, json }),
             Err(g) => self.problem(g),
         }
+    }
+}
+
+/// The pages of a template whose design could go in this page, by their places: the one with its feed, else
+/// them all.
+fn designs_for(t: &Template, page: &PageView) -> Vec<usize> {
+    let all: Vec<usize> = (0..t.pages.len())
+        .filter(|&i| t.pages[i].kind == KIND_LAYOUT && t.pages[i].design.is_some())
+        .collect();
+    let answers = page.settings.clone().unwrap_or_default();
+    let has_feed = |i: &usize| {
+        let mut alone = t.clone();
+        alone.pages = vec![t.pages[*i].clone()];
+        let made = alone.make_pages(&answers).ok().and_then(|p| p.into_iter().next());
+        let feed = made.map_or_else(|| t.pages[*i].feed.clone(), |p| p.feed);
+        feed.is_some() && feed == page.feed
+    };
+    let same: Vec<usize> = all.iter().copied().filter(has_feed).collect();
+    if same.len() == 1 {
+        same
+    } else {
+        all
     }
 }
 
@@ -984,11 +1387,38 @@ pub(super) mod tests {
         let (mut m, now) = keeps(vec![weather()]);
         let mut p = page("w", Source::Helper);
         p.template = Some("weather/1".into());
+        (p.kind, p.feed) = ("big_number".into(), Some("weather".into()));
         m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![p])))), now);
         m.begin_edit("w", now);
         assert_eq!(
             m.edit.as_ref().unwrap().form.as_ref().unwrap().template.name,
             "Weather"
+        );
+        assert!(!m.edit.as_ref().unwrap().other_version);
+    }
+
+    #[test]
+    fn another_version_of_a_pages_template_isnt_its_form() {
+        let made = |change: &dyn Fn(&mut PageView)| {
+            let (mut m, now) = keeps(vec![weather()]);
+            let mut p = page("w", Source::Helper);
+            p.template = Some("weather/1".into());
+            (p.kind, p.feed) = ("big_number".into(), Some("weather".into()));
+            p.settings = Some([("town".to_string(), json!("Timaru"))].into_iter().collect());
+            change(&mut p);
+            m.finish(Ok(Outcome::Refreshed(Some(refresh(vec![p])))), now);
+            m.begin_edit("w", now);
+            let e = m.edit.unwrap();
+            assert_ne!(e.form.is_some(), e.other_version);
+            e.form.is_some()
+        };
+        assert!(made(&|_| ()));
+        assert!(!made(&|p| p.kind = "text".into()), "makes another kind of page");
+        assert!(!made(&|p| p.feed = Some("tides".into())), "or for another feed");
+        let answer = |key: &str, v: Value| Some([(key.to_string(), v)].into_iter().collect());
+        assert!(
+            !made(&|p| p.settings = answer("suburb", json!("North"))),
+            "or asks something else"
         );
     }
 
@@ -1113,5 +1543,349 @@ pub(super) mod tests {
         assert!(m.export_json("w").is_err());
         assert!(m.pick(Picked::Export("w.json".into(), "w".into())).is_none());
         assert_eq!(m.notice.as_ref().unwrap().title, "The template file wasn't saved");
+    }
+
+    // ---- Custom layout pages ------------------------------------------------------------------------
+
+    fn design(keys: &[&str]) -> Value {
+        let parts: Vec<Value> = keys
+            .iter()
+            .map(|k| json!({ "type": "text", "text": format!("{{{k}}}") }))
+            .collect();
+        json!({ "parts": parts })
+    }
+
+    /// A template with a Custom layout page for each of these feeds, whose design shows a figure of that name
+    /// and the temperature.
+    fn layouts(id: &str, feeds: &[&str]) -> Box<Imported> {
+        let pages: Vec<Value> = feeds
+            .iter()
+            .map(|f| {
+                json!({ "title": f, "kind": "layout", "source": "helper", "feed": f, "design": design(&["temp", f]) })
+            })
+            .collect();
+        imported(json!({ "id": id, "name": "Garden", "description": "The garden.", "pages": pages }))
+    }
+
+    fn garden(source: Source) -> PageView {
+        let mut p = page("garden", source);
+        (p.title, p.kind) = ("Garden".into(), "layout".into());
+        p.feed = Some("garden".into());
+        p.template = Some("old-garden/1".into());
+        p.design = Some(design(&["temp"]));
+        p
+    }
+
+    fn hub_at(version: &str, pages: Vec<PageView>) -> Refresh {
+        let mut r = refresh(pages);
+        r.status.version = version.into();
+        r
+    }
+
+    fn on_hub(version: &str, pages: Vec<PageView>) -> (Model, Instant) {
+        let (mut m, now) = connected(vec![]);
+        m.finish(Ok(Outcome::Refreshed(Some(hub_at(version, pages)))), now);
+        m.section = Section::Pages;
+        (m, now)
+    }
+
+    fn choose_a_design(m: &mut Model, now: Instant, result: Read) {
+        let op = m.pick(Picked::Design("garden.json".into(), "garden".into()));
+        assert!(matches!(op, Some(Op::ReadTemplate { .. })), "{:?}", m.notice);
+        assert!(!m.can_leave());
+        let file = "garden.json".into();
+        m.finish(Ok(Outcome::TemplateRead { file, result }), now);
+        assert!(!m.add.open && m.add.import.is_none(), "it isn't an import");
+    }
+
+    fn step(m: &Model) -> &ReplaceStep {
+        &m.replace.as_ref().unwrap().step
+    }
+
+    #[test]
+    fn an_old_hub_is_never_sent_a_layout() {
+        for old in ["0.1.0", "0.1.1", "not a version"] {
+            let (mut m, now) = on_hub(old, vec![garden(Source::Helper)]);
+            // As a file.
+            choose(&mut m, now, Ok(layouts("garden/1", &["garden"])));
+            let too_old = ImportStep::HubTooOld {
+                file: "weather.json".into(),
+                hub: old.into(),
+            };
+            assert_eq!(m.add.import.as_ref(), Some(&too_old));
+            assert!(m.can_choose_template() && m.submit_add().is_none());
+            // As a template kept here before.
+            let t = layouts("garden/1", &["garden"]).template;
+            m.add.imported.push(t.id.clone());
+            m.add.templates.push(t);
+            m.close_new_page();
+            m.open_new_page();
+            m.pick_template(m.add.templates.len() - 1);
+            assert!(m.submit_add().is_none() && m.busy.is_none());
+            let words = &m.notice.as_ref().unwrap().detail;
+            assert_eq!(*words, layout_needs_hub_words(old));
+            // As a new design.
+            m.close_new_page();
+            assert!(!m.can_replace_design("garden"));
+            assert!(m.pick(Picked::Design("g.json".into(), "garden".into())).is_none());
+            // And if the hub turns out to be older while the dialog is open.
+            let (mut m, now) = on_hub("0.2.0", vec![garden(Source::Helper)]);
+            choose_a_design(&mut m, now, Ok(layouts("garden/2", &["garden"])));
+            let older = hub_at(old, vec![garden(Source::Helper)]);
+            m.finish(Ok(Outcome::Refreshed(Some(older))), now);
+            assert!(m.submit_replace().is_none() && m.busy.is_none());
+        }
+        let (mut m, now) = on_hub("0.2.0", vec![]);
+        choose(&mut m, now, Ok(layouts("garden/1", &["garden"])));
+        assert!(matches!(m.add.import, Some(ImportStep::Ready(_))));
+        let made = sent(&mut m);
+        assert!(made[0].design.is_some() && made[0].kind == KIND_LAYOUT);
+    }
+
+    #[test]
+    fn a_new_design_says_which_figures_its_helper_doesnt_send_yet() {
+        let keys = |source, sent: Option<Value>| {
+            let mut p = garden(source);
+            if let Some(figures) = sent {
+                p = with_content(p, DataQuality::ProviderReported, "2026-11-10T19:00:00Z", figures);
+            }
+            let (mut m, now) = on_hub("0.2.0", vec![p]);
+            choose_a_design(&mut m, now, Ok(layouts("garden/2", &["garden"])));
+            let r = m.replace.as_ref().unwrap();
+            assert_eq!(r.design(), Some(&design(&["temp", "garden"])));
+            assert_eq!(r.sample(), Some(json!({ "temp": "Sample", "garden": "Sample" })));
+            match step(&m) {
+                ReplaceStep::Ready { new_keys } => new_keys.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(keys(Source::Helper, None), ["garden"], "the old design had temp");
+        let sent = |v: Value| keys(Source::Helper, Some(v));
+        assert_eq!(sent(json!({ "temp": "9" })), ["garden"]);
+        // Sent though the old design didn't show it, or sent as not known.
+        assert!(sent(json!({ "temp": "9", "garden": "wet" })).is_empty());
+        assert!(sent(json!({ "temp": "9", "garden": null })).is_empty());
+        assert!(keys(Source::Demo, None).is_empty(), "no helper sends to it");
+    }
+
+    #[test]
+    fn a_new_design_is_the_one_for_the_pages_feed_or_is_chosen() {
+        let pick = |file: Read| {
+            let (mut m, now) = on_hub("0.2.0", vec![garden(Source::Helper)]);
+            choose_a_design(&mut m, now, file);
+            (m, now)
+        };
+        let (m, _) = pick(Ok(layouts("g/1", &["tides", "garden"])));
+        assert_eq!(m.replace.as_ref().unwrap().chosen, Some(1));
+        let (m, _) = pick(Ok(layouts("g/1", &["tides"])));
+        assert_eq!(m.replace.as_ref().unwrap().chosen, Some(0), "the only one");
+
+        let (mut m, _) = pick(Ok(layouts("g/1", &["tides", "bus"])));
+        assert_eq!(*step(&m), ReplaceStep::Choose(vec![0, 1]));
+        assert!(m.submit_replace().is_none());
+        m.choose_design(7);
+        assert!(matches!(step(&m), ReplaceStep::Choose(_)));
+        m.choose_design(1);
+        assert!(matches!(step(&m), ReplaceStep::Ready { .. }));
+        match m.submit_replace() {
+            Some(Op::ReplaceDesign {
+                page,
+                design: sent,
+                template,
+                sample,
+            }) => {
+                assert_eq!(sample, None, "a helper sends its figures");
+                assert_eq!((page.as_str(), template.as_str()), ("garden", "g/1"));
+                assert_eq!(sent, design(&["temp", "bus"]));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(m.busy, Some(Busy::ReplacingDesign));
+
+        let (mut m, _) = pick(Ok(weather()));
+        assert_eq!(*step(&m), ReplaceStep::NoLayout);
+        assert!(m.submit_replace().is_none());
+        let (mut m, _) = pick(Err(ReadRefusal::CantOpen));
+        assert_eq!(*step(&m), ReplaceStep::Refused(ReadRefusal::CantOpen));
+        assert!(m.submit_replace().is_none() && m.replace_shown());
+        m.escape();
+        assert!(m.replace.is_none());
+    }
+
+    #[test]
+    fn a_sample_page_gets_figures_for_its_new_design() {
+        let (mut m, now) = on_hub("0.2.0", vec![garden(Source::Demo)]);
+        choose_a_design(&mut m, now, Ok(layouts("g/1", &["garden"])));
+        let Some(Op::ReplaceDesign { sample, .. }) = m.submit_replace() else {
+            panic!("replaces")
+        };
+        assert_eq!(sample, Some(json!({ "temp": "Sample", "garden": "Sample" })));
+    }
+
+    #[test]
+    fn a_design_file_isnt_opened_over_something_else() {
+        // For another page, a page that has gone, one of another kind, and with another dialog open.
+        let (mut m, now) = on_hub(
+            "0.2.0",
+            vec![garden(Source::Helper), page("note", Source::Manual)],
+        );
+        let picked = |id: &str| Picked::Design("g.json".into(), id.into());
+        for id in ["note", "gone"] {
+            assert!(m.pick(picked(id)).is_none());
+            assert!(m.notice.is_some());
+        }
+        m.open_new_page();
+        assert!(m.pick(picked("garden")).is_none());
+        m.close_new_page();
+        // The page goes while the file is read.
+        assert!(m.pick(picked("garden")).is_some());
+        m.last.as_mut().unwrap().pages.clear();
+        let (file, result) = ("g.json".into(), Ok(layouts("g/1", &["garden"])));
+        m.finish(Ok(Outcome::TemplateRead { file, result }), now);
+        assert!(m.replace.is_none() && m.notice.is_some());
+    }
+
+    #[test]
+    fn a_replaced_design_brings_its_template_and_never_loses_another() {
+        let figures = || json!({ "temp": "9" });
+        let replaced = |mine: Vec<Box<Imported>>, content: bool, with_refresh: bool| {
+            let mut p = with_content(
+                garden(Source::Helper),
+                DataQuality::ProviderReported,
+                "2026-11-10T19:00:00Z",
+                figures(),
+            );
+            let (mut m, now) = on_hub("0.2.0", vec![p.clone()]);
+            for t in mine {
+                m.add.imported.push(t.template.id.clone());
+                m.add.templates.push(t.template);
+            }
+            m.keep_selected(now);
+            assert!(m.edit.as_ref().unwrap().form.is_none());
+            choose_a_design(&mut m, now, Ok(layouts("garden/2", &["garden"])));
+            m.submit_replace().unwrap();
+            p.design = Some(design(&["temp", "garden"]));
+            p.template = Some("garden/2".into());
+            p.content = p.content.filter(|_| content);
+            let refresh = with_refresh.then(|| hub_at("0.2.0", vec![p.clone()]));
+            m.finish(
+                Ok(Outcome::DesignReplaced {
+                    page: Box::new(p),
+                    refresh,
+                }),
+                now,
+            );
+            assert!(m.replace.is_none() && m.busy.is_none());
+            (m, now)
+        };
+        for with_refresh in [true, false] {
+            let (mut m, now) = replaced(vec![], true, with_refresh);
+            assert_eq!(m.notice.as_ref().unwrap().title, "Replaced the design of Garden.");
+            assert_eq!(m.pages()[0].design, Some(design(&["temp", "garden"])));
+            let e = m.edit.as_ref().unwrap();
+            assert_eq!(e.form.as_ref().unwrap().template.id, "garden/2");
+            assert!(
+                !e.is_changed() && m.edit_notices.is_empty(),
+                "{:?}",
+                m.edit_notices
+            );
+            assert!(matches!(m.save_template_due(), Some(Op::SaveTemplate { .. })));
+            m.finish(Err(Failure::File("full".into())), now);
+            let said = m.notice.as_ref().unwrap();
+            assert!(said.title.starts_with("The design was replaced, but"), "{said:?}");
+
+            let (m, _) = replaced(vec![], false, with_refresh);
+            let said = &m.notice.as_ref().unwrap().detail;
+            assert!(said.contains("waits for the next report"), "{said}");
+        }
+        // A different one of that name stays, and isn't taken for the page's.
+        let other = || {
+            let mut t = layouts("garden/2", &["tides"]);
+            t.template.name = "Mine".into();
+            t
+        };
+        let (mut m, _) = replaced(vec![other()], true, true);
+        assert_eq!(kept(&m, "garden/2")[0].name, "Mine");
+        assert!(m.save_template_due().is_none());
+        assert!(m.edit.as_ref().unwrap().other_version);
+    }
+
+    #[test]
+    fn a_design_that_wasnt_replaced_keeps_the_dialog_and_the_page() {
+        let (mut m, now) = on_hub("0.2.0", vec![garden(Source::Helper)]);
+        choose_a_design(&mut m, now, Ok(layouts("garden/2", &["garden"])));
+        m.submit_replace().unwrap();
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now);
+        assert!(m.replace_shown() && m.notice.is_some());
+        assert!(m.save_template_due().is_none() && kept(&m, "garden/2").is_empty());
+        assert!(m.submit_replace().is_some(), "and it can be tried again");
+    }
+
+    #[test]
+    fn a_layout_page_says_which_displays_need_an_update() {
+        let named = |name: &str, version: &str, maker: bool| {
+            let mut d = super::super::tests::display(&name.to_lowercase(), name);
+            let ours = crate::firmware::OFFICIAL_BOARD.device_type;
+            d.device = Some(hub_protocol::device::DeviceInfo {
+                device_type: if maker { "another-makers" } else { ours }.into(),
+                firmware_version: version.into(),
+                hardware_revision: "rev-a".into(),
+                protocol_version: 1,
+                firmware: None,
+            });
+            d
+        };
+        let mut never = named("Shed", "0.1.0", false);
+        never.device = None;
+        let displays = vec![
+            named("Desk", "0.1.1", false),
+            named("Kitchen", "0.1.0", false),
+            named("Hall", "0.2.0", false),
+            named("Workshop", "0.1.0", true),
+            never,
+        ];
+        let mut now_has = hub_at(
+            "0.2.0",
+            vec![garden(Source::Helper), page("note", Source::Manual)],
+        );
+        for d in &displays {
+            now_has
+                .ticks
+                .insert(d.id.clone(), vec!["garden".into(), "note".into()]);
+        }
+        now_has.ticks.insert("kitchen".into(), vec!["note".into()]);
+        now_has.displays = displays;
+        let (mut m, now) = connected(vec![]);
+        m.finish(Ok(Outcome::Refreshed(Some(now_has))), now);
+        let on = m.layout_displays("garden", now);
+        assert_eq!(
+            on.update_words().unwrap(),
+            "Desk needs Display firmware 0.2.0 to show this page. Until then it says it can't show it."
+        );
+        assert_eq!(on.need_update[0].package, None, "none is here to offer");
+        assert_eq!(
+            on.cant_tell_words().unwrap(),
+            "The app can't tell whether Workshop can show this page. Its firmware comes from another maker."
+        );
+        assert_eq!(
+            m.layout_displays_if_added(now).update_words().unwrap(),
+            "Desk and Kitchen need Display firmware 0.2.0 to show this page. Until then they say they can't show it."
+        );
+        assert_eq!(m.layout_displays("note", now), LayoutDisplays::default());
+    }
+
+    #[test]
+    fn made_up_figures_suit_the_part_they_are_in() {
+        let design = json!({ "parts": [
+            { "type": "row", "parts": [
+                { "type": "text", "text": "{name}: {both}", "colour": "{warn}" },
+                { "type": "number", "value": "{both}" },
+            ]},
+            { "type": "box", "parts": [{ "type": "bar", "percent": "{full}" }, { "type": "bar", "percent": 5 }] }
+        ]});
+        assert_eq!(
+            sample_figures(&design),
+            json!({ "name": "Sample", "both": 12, "full": 60 })
+        );
     }
 }

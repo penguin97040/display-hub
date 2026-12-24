@@ -5,17 +5,22 @@ use std::time::Instant;
 use gpui::{prelude::*, AnyView, App, Window};
 use hub_client::ClientError;
 use hub_core::api::PageView;
-use hub_core::Source;
+use hub_core::{Source, StoredContent};
 use hub_protocol::{DataQuality, List, ListItem};
 use hub_templates::{Imported, Refusal, Template};
 use serde_json::{json, Value};
 
-use super::displays::{after, guarded, model, stored, Hub, Shown};
-use super::sample::{meter, page, words, DAY, HOUR, MINUTE};
+use super::displays::{after, display, guarded, model, package, stored, Hub, Shown};
+use super::sample::{meter, now, page, words, DAY, HOUR, MINUTE};
+use super::sheet::{
+    power_filled, server_filled, tall_design, tall_figures, weather_design, weather_figures, windy_design,
+};
 use crate::app::Manager;
 use crate::forms::{Shape, TemplateForm};
 use crate::kit;
-use crate::model::{Busy, Failure, ImportStep, Model, Outcome, Section, HUB_PAGE_LIMIT};
+use crate::model::{
+    Busy, Failure, ImportStep, Model, Outcome, ReplaceStep, Replacing, Section, HUB_PAGE_LIMIT,
+};
 use crate::templates_store::{LeftOut, ReadRefusal};
 
 /// Pages, with this one selected and then whatever `then` does.
@@ -1183,11 +1188,245 @@ pub fn import_mistake(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+// Custom layout pages. The same story: here `weather.json` makes a `layout` page called Weather, which a
+// helper fills from the feed `weather`.
+
+/// The Display firmware that draws a layout, and the one before it.
+const DRAWS_LAYOUT: &str = "0.2.0";
+const BEFORE_LAYOUT: &str = "0.1.1";
+
+fn on_firmware(d: &mut Shown, version: &str) {
+    if let Some(info) = &mut d.view.device {
+        info.firmware_version = version.into();
+    }
+    if let Some(f) = &mut d.view.firmware {
+        f.offer = None;
+    }
+}
+
+/// Desk and Kitchen both on firmware that shows every page, so there is nothing to say about them.
+fn up_to_date(hub: &mut Hub, displays: &mut [Shown]) {
+    hub.packages.insert(0, package('c', DRAWS_LAYOUT, None));
+    for d in displays {
+        on_firmware(d, DRAWS_LAYOUT);
+    }
+}
+
+/// Desk can show a layout, Kitchen needs the update that waits for it, and nothing can be told about
+/// Workshop, whose firmware comes from another maker.
+fn mixed(hub: &mut Hub, displays: &mut Vec<Shown>) {
+    up_to_date(hub, displays);
+    let kitchen = &mut displays[1];
+    on_firmware(kitchen, BEFORE_LAYOUT);
+    if let Some(f) = &mut kitchen.view.firmware {
+        f.available_package_id = Some("c".repeat(64));
+    }
+    let mut workshop = display("workshop", "Workshop", "1.2.0", 2 * MINUTE, &["note"]);
+    if let Some(info) = &mut workshop.view.device {
+        info.device_type = "kea-displays-panel".into();
+        info.hardware_revision = "panel-v1".into();
+        if let Some(f) = &mut info.firmware {
+            f.key_ids = vec!["0123456789abcdef".into()];
+        }
+    }
+    displays.push(workshop);
+}
+
+/// Puts the Weather layout page in the place of the usual one, on every display. `figures` are what
+/// its helper last sent.
+fn weather_layout(hub: &mut Hub, displays: &mut [Shown], design: Value, figures: Option<Value>) {
+    let p = find(hub, "weather");
+    p.kind = "layout".into();
+    p.source = Source::Helper;
+    p.feed = Some("weather".into());
+    p.design = Some(design);
+    p.content = figures.map(|data| StoredContent {
+        quality: DataQuality::ProviderReported,
+        updated_at: Some(now().plus_seconds(-6 * MINUTE)),
+        data: Some(data),
+        note: None,
+    });
+    for d in displays {
+        d.ticked.push("weather".into());
+    }
+}
+
+/// A template with these `layout` pages.
+fn layout_template(pages: Value) -> Template {
+    template(json!({
+        "format": 1,
+        "id": "weather/1",
+        "name": "Weather",
+        "description": "The weather today and for three days, sent by a helper.",
+        "pages": pages
+    }))
+}
+
+fn layout_page(title: &str, feed: &str, design: Value, sample: Value) -> Value {
+    json!({
+        "title": title, "kind": "layout", "source": "helper", "feed": feed,
+        "design": design, "sample": sample
+    })
+}
+
+fn weather_as_layout(design: Value, sample: Value) -> Template {
+    layout_template(json!([layout_page("Weather", "weather", design, sample)]))
+}
+
+/// The three examples of the design in one file.
+fn three_layouts() -> Template {
+    layout_template(json!([
+        layout_page("Weather", "weather", weather_design(), weather_figures()),
+        layout_page("Home power", "power", power_filled(), json!({})),
+        layout_page("Home server", "server", server_filled(), json!({})),
+    ]))
+}
+
+fn import_over(
+    change: impl FnOnce(&mut Hub, &mut Vec<Shown>),
+    t: Template,
+    then: impl FnOnce(&mut Model),
+    cx: &mut App,
+) -> AnyView {
+    on(
+        "queenstown-trip",
+        |hub, displays| {
+            hub.pages.retain(|p| p.id != "weather");
+            change(hub, displays);
+        },
+        |m| {
+            m.open_new_page();
+            ready(m, imported(t));
+            then(m);
+        },
+        cx,
+    )
+}
+
+pub fn import_layout(_: &mut Window, cx: &mut App) -> AnyView {
+    let t = weather_as_layout(weather_design(), weather_figures());
+    import_over(|hub, displays| up_to_date(hub, displays), t, |_| {}, cx)
+}
+
+pub fn import_layout_scrolls(_: &mut Window, cx: &mut App) -> AnyView {
+    let t = weather_as_layout(tall_design(), tall_figures());
+    import_over(|hub, displays| up_to_date(hub, displays), t, |_| {}, cx)
+}
+
+pub fn import_layout_displays(_: &mut Window, cx: &mut App) -> AnyView {
+    let t = weather_as_layout(weather_design(), weather_figures());
+    import_over(mixed, t, |_| {}, cx)
+}
+
+/// The hub is from before Custom layout pages, so the file is refused.
+pub fn import_layout_old_hub(_: &mut Window, cx: &mut App) -> AnyView {
+    importing(
+        |m| {
+            if let Some(r) = &mut m.last {
+                r.status.version = BEFORE_LAYOUT.into();
+            }
+            m.add.import = Some(ImportStep::HubTooOld {
+                file: FILE.into(),
+                hub: BEFORE_LAYOUT.into(),
+            });
+            m.add.import_file = FILE.into();
+        },
+        cx,
+    )
+}
+
+/// The Weather layout page's panel, with a display to update and one that can't be told about.
+pub fn layout(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "weather",
+        |hub, displays| {
+            mixed(hub, displays);
+            weather_layout(hub, displays, weather_design(), Some(weather_figures()));
+        },
+        |_| {},
+        cx,
+    )
+}
+
+/// Before its helper has sent anything.
+pub fn layout_waiting(_: &mut Window, cx: &mut App) -> AnyView {
+    on(
+        "weather",
+        |hub, displays| {
+            up_to_date(hub, displays);
+            weather_layout(hub, displays, weather_design(), None);
+        },
+        |_| {},
+        cx,
+    )
+}
+
+/// Replace the design over the Weather page, at this step with this file.
+fn replacing(file: Template, step: ReplaceStep, then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
+    on(
+        "weather",
+        |hub, displays| {
+            up_to_date(hub, displays);
+            weather_layout(hub, displays, weather_design(), Some(weather_figures()));
+        },
+        |m| {
+            m.replace = Some(Replacing {
+                page: "weather".into(),
+                title: "Weather".into(),
+                file: FILE.into(),
+                template: Some(file),
+                // The first page of the file, once it is settled which goes in.
+                chosen: matches!(step, ReplaceStep::Ready { .. }).then_some(0),
+                step,
+            });
+            then(m);
+        },
+        cx,
+    )
+}
+
+fn ready_to_replace(new_keys: &[&str]) -> ReplaceStep {
+    ReplaceStep::Ready {
+        new_keys: new_keys.iter().map(|k| k.to_string()).collect(),
+    }
+}
+
+pub fn replace(_: &mut Window, cx: &mut App) -> AnyView {
+    let file = weather_as_layout(weather_design(), weather_figures());
+    replacing(file, ready_to_replace(&[]), |_| {}, cx)
+}
+
+/// The new design shows the wind, which the helper doesn't send.
+pub fn replace_new_keys(_: &mut Window, cx: &mut App) -> AnyView {
+    let mut sample = weather_figures();
+    if let Some(figures) = sample.as_object_mut() {
+        figures.remove("rain");
+    }
+    sample["wind"] = json!(25);
+    let file = weather_as_layout(windy_design(), sample);
+    replacing(file, ready_to_replace(&["wind"]), |_| {}, cx)
+}
+
+pub fn replace_choose(_: &mut Window, cx: &mut App) -> AnyView {
+    replacing(three_layouts(), ReplaceStep::Choose(vec![0, 1, 2]), |_| {}, cx)
+}
+
+pub fn replace_none(_: &mut Window, cx: &mut App) -> AnyView {
+    replacing(weather_several(), ReplaceStep::NoLayout, |_| {}, cx)
+}
+
+pub fn replace_working(_: &mut Window, cx: &mut App) -> AnyView {
+    let file = weather_as_layout(weather_design(), weather_figures());
+    let busy = |m: &mut Model| m.busy = Some(Busy::ReplacingDesign);
+    replacing(file, ready_to_replace(&[]), busy, cx)
+}
+
 #[cfg(test)]
 mod tests {
     use hub_templates::{MAX_DESCRIPTION_LEN, MAX_LABEL_LEN, MAX_NAME_LEN};
 
     use super::*;
+    use crate::gallery::sheet::weather_filled;
 
     #[test]
     fn every_made_up_template_passes_the_checks() {
@@ -1196,6 +1435,26 @@ mod tests {
             assert_eq!(t.pages.len(), 1, "{}", t.id);
         }
         assert_eq!(weather_several().pages.len(), 3);
+    }
+
+    #[test]
+    fn the_layout_templates_are_made_up_whole() {
+        for t in [
+            weather_as_layout(weather_design(), weather_figures()),
+            weather_as_layout(windy_design(), weather_figures()),
+            weather_as_layout(tall_design(), tall_figures()),
+            three_layouts(),
+        ] {
+            assert!(t.pages.iter().all(|p| p.design.is_some() && p.sample.is_some()));
+        }
+        assert_eq!(three_layouts().pages.len(), 3);
+    }
+
+    #[test]
+    fn the_made_up_layouts_read_as_a_display_reads_them() {
+        for data in [weather_filled(), power_filled(), server_filled()] {
+            hub_protocol::layout::read(&data).expect("a layout");
+        }
     }
 
     #[test]

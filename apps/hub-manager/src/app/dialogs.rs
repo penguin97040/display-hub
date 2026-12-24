@@ -12,7 +12,9 @@ use crate::firmware::{known_board, Signer, SignerKind, Trust, UnderWay, LONG_UPD
 use crate::guidance::{self, Tone as Said};
 use crate::kit::tokens::*;
 use crate::kit::{fact, fact_mono, fact_under, heading, list_row, text, Button, Dialog, Notice, Width};
-use crate::model::{Busy, Closing, Confirm, HubUpdate, PackageSays, Section, Unfinished};
+use crate::model::{
+    Busy, Closing, Confirm, HubUpdate, LayoutDisplays, NeedsUpdate, PackageSays, Section, Unfinished,
+};
 
 impl Manager {
     /// The dialog to show now, if any. A question comes first: it may be about the form under it,
@@ -58,6 +60,9 @@ impl Manager {
         }
         if self.model.new_page_shown() {
             return Some(self.new_page_dialog());
+        }
+        if self.model.replace_shown() {
+            return self.replace_design_dialog();
         }
         if self.model.helper.open && self.model.section == Section::Hub {
             return Some(self.helper_dialog());
@@ -196,6 +201,72 @@ impl Manager {
                 })
                 .buttons(move |this, window, cx| vec![this.over_button(leave, window, cx)]),
         )
+    }
+
+    /// A button for each display that can be updated now, beside the words saying that it needs to be. `at`
+    /// tells the buttons in one place from those in another.
+    pub(super) fn update_buttons(
+        &mut self,
+        at: &'static str,
+        displays: Vec<NeedsUpdate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let several = displays.len() > 1;
+        let idle = self.model.busy.is_none();
+        let buttons: Vec<AnyElement> = displays
+            .into_iter()
+            .filter_map(|d| Some((d.package?, d.id, d.name)))
+            .map(|(package, id, name)| {
+                let spoken = format!("Update {name} over Wi-Fi");
+                let label = if several {
+                    spoken.clone()
+                } else {
+                    "Update over Wi-Fi".into()
+                };
+                Button::secondary(format!("{at}-update-{id}"), label)
+                    .spoken(spoken)
+                    .small()
+                    .enabled(idle)
+                    .on_click(move |this: &mut Self, _, _| {
+                        this.model.ask_update(&id, &package, Instant::now());
+                    })
+                    .draw(self, window, cx)
+                    .into_any_element()
+            })
+            .collect();
+        (!buttons.is_empty()).then(|| div().flex().flex_wrap().gap(px(8.0)).children(buttons))
+    }
+
+    /// Which displays can't show a Custom layout page, or may not be able to, and the way to put that right.
+    pub(super) fn layout_notices(
+        &mut self,
+        at: &'static str,
+        on: LayoutDisplays,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if let Some(words) = on.update_words() {
+            let (lead, rest) = guidance::first_sentence(&words);
+            let said = Notice::warning(lead.to_string(), rest.to_string()).draw(format!("{at}-needs-update"));
+            let buttons = self.update_buttons(at, on.need_update.clone(), window, cx);
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(said)
+                    .children(buttons)
+                    .into_any_element(),
+            );
+        }
+        if let Some(words) = on.cant_tell_words() {
+            let (lead, rest) = guidance::first_sentence(&words);
+            let said = Notice::new(crate::kit::Tone::Quiet, lead.to_string(), rest.to_string());
+            out.push(said.draw(format!("{at}-cant-tell")).into_any_element());
+        }
+        out
     }
 
     /// Closes a dialog that only the window keeps, with what its Copy button said.

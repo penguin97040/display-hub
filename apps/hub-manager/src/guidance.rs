@@ -958,11 +958,10 @@ pub fn offer_words(
                 .or(running)
                 .unwrap_or("its previous version");
             (
-                format!("The update to {v} didn't work"),
+                format!("Update didn't work. This display went back to {back}"),
                 format!(
-                    "This display went back to {back}, with its pages and settings kept. That happens when new \
-                     Display firmware doesn't start properly or can't reach the hub. {} Or leave it: it is working on \
-                     {back}.",
+                    "Its pages and settings were kept. That happens when new Display firmware ({v}) doesn't start \
+                     properly or can't reach the hub. {} Or leave it: it is working on {back}.",
                     try_again(retry)
                 ),
             )

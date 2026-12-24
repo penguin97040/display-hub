@@ -14,7 +14,9 @@ use hub_protocol::device::DeviceInfo;
 use hub_protocol::provisioning::{Bundle, Wifi};
 use hub_protocol::Timestamp;
 
-use super::{same_port, Busy, Model, Moment, Op, PortInfo, Section, Watch, RESTARTS_IN};
+use super::{
+    checked_in_since, same_port, Busy, Model, Moment, Op, PortInfo, Section, Watch, DISPLAYS_HUB, RESTARTS_IN,
+};
 use crate::field::Field;
 use crate::firmware::{Loaded, ProgressCell};
 use crate::guidance::{self, Guidance};
@@ -123,6 +125,12 @@ pub struct Enrol {
     /// What this one was before its firmware was installed again: the hub gives it a new id, and keeps the
     /// old one's card.
     pub(crate) replaces: Option<Replaced>,
+    /// What this one is to have from it, if the hub is asked to give it that.
+    pub(super) place: Option<Place>,
+    /// What the question before an install said it would take over. An install takes nothing else.
+    pub(super) asked_place: Option<Place>,
+    /// The hub's id for the code in the latest setup details, if it gives one: what to ask it about them by.
+    pub(super) grant: Option<String>,
     /// Tells these setup details from any others, for `Picked::SetupFile`.
     pub details: u32,
 }
@@ -161,6 +169,11 @@ pub(super) struct NameOut {
     known: Vec<String>,
     /// Tells its one-time code from any other, as [`Enrol::details`] does. Never the code itself.
     code: u32,
+    /// The hub's ids for its codes, the latest last: details made again under the same name have a code of
+    /// their own, and the first may have been used after all.
+    grants: Vec<String>,
+    /// The display that used one of those, by its id: the hub said so, so nothing is left to work out.
+    used_by: Option<String>,
     /// When that runs out, by the hub's clock. Nothing can join with it after that.
     until: Option<Timestamp>,
     /// The port its details went to, unless they went to a file, and how that was listed.
@@ -172,8 +185,12 @@ pub(super) struct NameOut {
 }
 
 impl NameOut {
-    /// Whether this display has joined with these details, as far as its name can say.
+    /// Whether this display has joined with these details: for certain if the hub said which has, or else as
+    /// far as its name can say.
     fn may_be(&self, d: &DisplayView) -> bool {
+        if let Some(id) = &self.used_by {
+            return d.id == *id;
+        }
         d.name == self.name && !self.known.contains(&d.id)
     }
 }
@@ -204,6 +221,26 @@ pub(crate) struct Replaced {
     /// When the install began, by the hub's clock. The install may have gone to another board, so if this
     /// display has checked in since, it is still in use.
     pub since: Option<Timestamp>,
+}
+
+/// What a display installed on again takes over from the one it was, as the hub had it then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Place {
+    pub id: String,
+    pub name: String,
+    /// The pages ticked on it, by id.
+    pub pages: Vec<String>,
+}
+
+impl Place {
+    /// What taking it means, and for whom if `which` is another display.
+    pub(super) fn words(&self, which: &str) -> String {
+        let name = &self.name;
+        format!(
+            "It takes {name}'s place on the hub, with the same name and pages. If {which} isn't {name}, cancel, and \
+             use Add a display instead: {name} would lose access to the hub."
+        )
+    }
 }
 
 impl Default for Enrol {
@@ -245,6 +282,9 @@ impl Default for Enrol {
             device: None,
             waiting_since: None,
             replaces: None,
+            place: None,
+            asked_place: None,
+            grant: None,
             details: 0,
         }
     }
@@ -373,10 +413,10 @@ impl Model {
     /// Leaves the wizard to save setup details in a file instead.
     pub fn save_as_file(&mut self) {
         let name = std::mem::take(&mut self.enrol.name);
-        let replaces = self.enrol.replaces.take();
+        let (replaces, place) = (self.enrol.replaces.take(), self.enrol.place.take());
         self.open_enrol();
         self.enrol.name = name;
-        self.enrol.replaces = replaces;
+        (self.enrol.replaces, self.enrol.place) = (replaces, place);
         self.enrol.route = Route::File;
         self.enrol.stage = EnrolStage::Form;
     }
@@ -388,10 +428,10 @@ impl Model {
         // The old details can't be used once it has new ones.
         self.names_out.retain(|o| !o.ours);
         let name = std::mem::take(&mut self.enrol.name);
-        let replaces = self.enrol.replaces.take();
+        let (replaces, place) = (self.enrol.replaces.take(), self.enrol.place.take());
         self.open_enrol();
         self.enrol.name = name;
-        self.enrol.replaces = replaces;
+        (self.enrol.replaces, self.enrol.place) = (replaces, place);
     }
 
     /// Whether the details step ends in an install, not in sending setup details.
@@ -1056,15 +1096,21 @@ impl Model {
             Some(_) => self.enrol.details,
             None => self.next_number(),
         };
+        let grant = self.enrol.grant.clone();
         let same = |o: &&mut NameOut| o.ours && o.name == name && o.port.as_deref() == port;
         if let Some(o) = self.names_out.iter_mut().find(same) {
             // New details under the same name: a display that joined since the first ones may still be it.
             (o.code, o.until) = (code, until);
+            if let Some(grant) = grant.filter(|g| !o.grants.contains(g)) {
+                o.grants.push(grant);
+            }
             return;
         }
         self.names_out.push(NameOut {
             known: self.enrol.known.clone(),
             code,
+            grants: grant.into_iter().collect(),
+            used_by: None,
             until,
             device: port.and_then(|p| self.board_listed(p)),
             port: port.map(str::to_string),
@@ -1097,6 +1143,43 @@ impl Model {
             }
         }
         (!names.is_empty()).then(|| names.join(" or "))
+    }
+
+    /// The codes to ask the hub about, by its ids: those that a display may have, and that nothing is known to
+    /// have used.
+    pub(super) fn codes_to_ask(&self) -> Vec<String> {
+        let joined = matches!(self.enrol.stage, EnrolStage::Joined { .. });
+        let mut ask: Vec<String> = Vec::new();
+        let unused = |o: &&NameOut| o.used_by.is_none() && !(o.ours && joined);
+        for grant in self.names_out.iter().filter(unused).flat_map(|o| &o.grants) {
+            if !ask.contains(grant) {
+                ask.push(grant.clone());
+            }
+        }
+        ask
+    }
+
+    /// Takes what the hub said of those: the display that used each, by the code's id. One it doesn't name
+    /// may not have been used, or couldn't be asked about, so nothing is made of that.
+    pub(super) fn note_used(&mut self, used: &HashMap<String, String>) {
+        for i in 0..self.names_out.len() {
+            let Some(id) = self.names_out[i].grants.iter().find_map(|g| used.get(g)) else {
+                continue;
+            };
+            for o in &mut self.names_out {
+                if o.grants.iter().any(|g| used.get(g) == Some(id)) {
+                    o.used_by = Some(id.clone());
+                } else if !o.known.contains(id) {
+                    // So it is no other that is waited for, whatever its name.
+                    o.known.push(id.clone());
+                }
+            }
+        }
+    }
+
+    /// Whether the hub has said which display the wizard is waiting for.
+    fn told_which(&self) -> bool {
+        self.ours(None).any(|o| o.used_by.is_some())
     }
 
     /// The displays that may have joined with details sent to this port.
@@ -1139,9 +1222,10 @@ impl Model {
             let until = *o.until.get_or_insert_with(|| now.plus_seconds(CODE_LASTS));
             let joined = displays.iter().find(|d| o.may_be(d));
             // One with the name being waited for may be that one, so it settles nothing yet.
+            let certain = o.used_by.is_some();
             let settles = !o.ours && {
                 let name = &self.names_out[i].name;
-                !self.ours(None).any(|o| o.name == *name)
+                certain || !self.ours(None).any(|o| o.name == *name)
             };
             match joined {
                 Some(d) if settles => {
@@ -1150,7 +1234,9 @@ impl Model {
                     self.names_out
                         .retain(|other| other.name != o.name || other.code != o.code);
                     for o in &mut self.names_out {
-                        o.known.push(d.id.clone());
+                        if !o.known.contains(&d.id) {
+                            o.known.push(d.id.clone());
+                        }
                     }
                     self.enrol.known.push(d.id.clone());
                     self.code_used(&o);
@@ -1166,9 +1252,13 @@ impl Model {
     }
 
     /// A display joined with this code, or with another that is still out under the same name: then which one isn't
-    /// known, and those left with either are done only once the rest of them have joined too.
+    /// known, and those left with either are done only once the rest of them have joined too. It is known if the
+    /// hub said which display used it.
     fn code_used(&mut self, used: &NameOut) {
-        let others = self.names_out.iter().filter(|o| o.name == used.name);
+        let others = self
+            .names_out
+            .iter()
+            .filter(|o| used.used_by.is_none() && o.name == used.name);
         let mut either: Vec<u32> = others.map(|o| o.code).collect();
         if either.is_empty() {
             self.change_left(|left| left.retain(|l| !l.codes.contains(&used.code)));
@@ -1216,7 +1306,7 @@ impl Model {
         // With more than one that could be it, or another that is still to join under that name, the app
         // can't say that any of them is.
         let name = match self.may_be_it(displays)[..] {
-            [d] if !self.name_is_shared(&d.name) => d.name.clone(),
+            [d] if self.told_which() || !self.name_is_shared(&d.name) => d.name.clone(),
             _ => return,
         };
         if !matches!(self.enrol.stage, EnrolStage::Waiting { .. }) {
@@ -1292,10 +1382,8 @@ impl Model {
 
     // ---- which one it is ----------------------------------------------------------------------------
 
-    /// The displays among these that may be the one being waited for: new since its details went, with the
-    /// name in them, of the kind that took them, and checked in.
-    // Later: the hub could say which display used a one-time code (`EnrolmentGrant` has no id for that, and
-    // nor does `DisplayView`). It would then be known, not worked out.
+    /// The displays among these that may be the one being waited for, once checked in: the one that the hub says
+    /// used its code, or else those new since its details went, with the name in them, of the kind that took them.
     pub(super) fn may_be_it<'a>(&self, displays: &'a [DisplayView]) -> Vec<&'a DisplayView> {
         let same_kind = |d: &DisplayView| match (&d.device, &self.enrol.device) {
             (Some(has), Some(sent)) => {
@@ -1303,8 +1391,10 @@ impl Model {
             }
             _ => true,
         };
+        let told = self.told_which();
         let is_it = |d: &&DisplayView| {
-            self.ours(None).any(|o| o.may_be(d)) && d.last_seen_at.is_some() && same_kind(d)
+            let mut out = self.ours(None).filter(|o| !told || o.used_by.is_some());
+            out.any(|o| o.may_be(d)) && d.last_seen_at.is_some() && (told || same_kind(d))
         };
         displays.iter().filter(is_it).collect()
     }
@@ -1334,8 +1424,113 @@ impl Model {
             return None;
         }
         let may = self.may_be_it(displays);
-        let doubt = may.len() > 1 || may.iter().any(|d| self.name_is_shared(&d.name));
+        let doubt = may.len() > 1 || (!self.told_which() && may.iter().any(|d| self.name_is_shared(&d.name)));
         doubt.then_some(may.len())
+    }
+
+    // ---- taking the place of the one it was --------------------------------------------------------
+
+    /// What an install on this port would take over: from the display whose menu it was started from, or, once
+    /// it is being set up again, from the one it was to replace before. The question before an install and the
+    /// install itself both go by this.
+    pub(super) fn place_to_take(&self, port: &str) -> Option<Place> {
+        if self.enrol.display.is_some() {
+            return self.place_on(port);
+        }
+        self.place_still_to_take(Some(port)).cloned()
+    }
+
+    /// What the display on this port would take over, for a reinstall started from a display's menu: the hub
+    /// gives the new one the old one's name and pages, and removes the old one. Not when what answered on the
+    /// port can't be that display: another board, or one that isn't set up. A port that gave no answer says
+    /// nothing either way, so the question before the install says what happens if it isn't.
+    fn place_on(&self, port: &str) -> Option<Place> {
+        let id = self.enrol.display.as_ref()?;
+        if !self.hub_at_least(DISPLAYS_HUB) {
+            return None;
+        }
+        let d = self.displays().iter().find(|d| d.id == *id)?;
+        let set_up = !matches!(self.answer(port), Some(Ok(on_usb)) if !on_usb.provisioned);
+        if !(set_up && self.may_be_board_of(d, port)) {
+            return None;
+        }
+        let pages = self.last.as_ref()?.ticks.get(id).cloned()?;
+        Some(Place {
+            id: id.clone(),
+            name: d.name.clone(),
+            pages,
+        })
+    }
+
+    /// Whether what answered on this port, if anything did, is the same kind of board as this display.
+    fn may_be_board_of(&self, d: &DisplayView, port: &str) -> bool {
+        match (self.answer(port), &d.device) {
+            (Some(Ok(on_usb)), Some(had)) => {
+                had.device_type == on_usb.device.device_type
+                    && had.hardware_revision == on_usb.device.hardware_revision
+            }
+            _ => true,
+        }
+    }
+
+    /// The place of the display that was installed on again, while it hasn't been taken. Not if that display has
+    /// checked in since, as another board was on the port then, nor for another kind of board.
+    fn place_still_to_take(&self, port: Option<&str>) -> Option<&Place> {
+        let (place, old) = (self.enrol.place.as_ref()?, self.enrol.replaces.as_ref()?);
+        let d = self.displays().iter().find(|d| d.id == place.id)?;
+        let can = place.id == old.id
+            && self.hub_at_least(DISPLAYS_HUB)
+            && !checked_in_since(d, old.since)
+            && port.is_none_or(|port| self.may_be_board_of(d, port));
+        can.then_some(place)
+    }
+
+    /// The display whose place the next setup details take, by its id. [`Model::place_warning`] says so before
+    /// they are made.
+    pub(super) fn takes_place_of(&self) -> Option<String> {
+        let place = self.place_still_to_take(self.enrol.port.as_deref())?;
+        Some(place.id.clone())
+    }
+
+    /// What to say beside the setup details, while making them takes another display's place on the hub. Before
+    /// an install, the question says it.
+    pub fn place_warning(&self) -> Option<String> {
+        let place = self.place_still_to_take(self.enrol.port.as_deref())?;
+        (!self.installs()).then(|| place.words("this display"))
+    }
+
+    /// The name of the display that has checked in, if it has the name and the pages it had before its firmware
+    /// was installed again. Only what the hub now has counts, not what it was asked for.
+    pub fn kept_its_place(&self) -> Option<&str> {
+        let place = self.enrol.place.as_ref()?;
+        if !matches!(self.enrol.stage, EnrolStage::Joined { .. }) {
+            return None;
+        }
+        let id = self.ours(None).find_map(|o| o.used_by.as_ref())?;
+        let old_gone = !self.displays().iter().any(|d| d.id == place.id);
+        let d = self.displays().iter().find(|d| d.id == *id)?;
+        let ticked = self.last.as_ref()?.ticks.get(id)?;
+        let same_pages = ticked.len() == place.pages.len() && ticked.iter().all(|p| place.pages.contains(p));
+        (old_gone && d.name == place.name && same_pages).then_some(d.name.as_str())
+    }
+
+    /// A display back from a reinstall, with its old place, for the gallery.
+    #[cfg(feature = "dev-gallery")]
+    pub fn back_in_its_place(&mut self, old: &str, new: &str) {
+        self.open_reinstall(old);
+        self.enrol.place = self.place_on("");
+        self.enrol.grant = Some("code".into());
+        self.details_out(None);
+        self.note_used(&[("code".to_string(), new.to_string())].into());
+        let name = self.display_name(old);
+        if let Some(hub) = &mut self.last {
+            for d in hub.displays.iter_mut().filter(|d| d.id == old) {
+                d.id = new.to_string();
+            }
+            let ticks = hub.ticks.remove(old);
+            hub.ticks.extend(ticks.map(|t| (new.to_string(), t)));
+        }
+        self.enrol.stage = EnrolStage::Joined { name };
     }
 
     /// Whether the steps of an install are what to show, not those of a display that keeps its firmware:
@@ -1866,6 +2061,82 @@ mod tests {
         m.names_out[0].known = vec!["d".into()];
         refreshed(&mut m, r);
         assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
+    }
+
+    /// Waiting for a display whose setup code the hub calls "g", on a hub that can say who used it.
+    fn sent_with_id() -> (Model, Instant) {
+        let (mut m, now) = sent();
+        m.last.as_mut().unwrap().status.version = DISPLAYS_HUB.into();
+        m.names_out[0].grants = vec!["g".into()];
+        (m, now)
+    }
+
+    /// The hub's answer, once it has said which displays used which codes.
+    fn told(m: &mut Model, used: &[(&str, &str)], r: Refresh, now: Instant) {
+        let used = used.iter().map(|(g, d)| (g.to_string(), d.to_string()));
+        m.note_used(&used.collect());
+        refreshed(m, r, now);
+    }
+
+    #[test]
+    fn the_hub_saying_which_display_used_the_code_settles_it() {
+        // Of two alike, which the app couldn't tell apart by itself.
+        let (mut m, now) = sent_with_id();
+        assert_eq!(m.codes_to_ask(), ["g"]);
+        let r = hub_has(&m, &[("d", "Desk", "simulated"), ("e", "Desk", "simulated")]);
+        told(&mut m, &[("g", "e")], r, now);
+        assert_eq!(m.enrol.stage, EnrolStage::Joined { name: "Desk".into() });
+        assert!(m.codes_to_ask().is_empty(), "nothing is left to ask");
+        // Whatever it is called by now, and not before it has checked in.
+        let (mut m, now) = sent_with_id();
+        let mut r = hub_has(&m, &[("e", "Study", "simulated")]);
+        r.displays.last_mut().unwrap().last_seen_at = None;
+        told(&mut m, &[("g", "e")], r, now);
+        assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
+        let r = hub_has(&m, &[]);
+        let mut r = r;
+        r.displays.last_mut().unwrap().last_seen_at = Some(r.status.now);
+        refreshed(&mut m, r, now);
+        assert_eq!(m.enrol.stage, EnrolStage::Joined { name: "Study".into() });
+    }
+
+    #[test]
+    fn a_display_that_used_another_code_isnt_taken_for_the_one_waited_for() {
+        let (mut m, now) = sent_with_id();
+        let mut other = m.names_out[0].clone();
+        (other.ours, other.code, other.grants) = (false, 99, vec!["other".into()]);
+        m.names_out.push(other);
+        assert_eq!(m.codes_to_ask(), ["g", "other"]);
+        let r = hub_has(&m, &[("e", "Desk", "simulated")]);
+        told(&mut m, &[("other", "e")], r, now);
+        assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
+        assert_eq!(m.several_joined(), None);
+        // The other has joined, so only this one is asked about, and it is known when it comes.
+        assert_eq!(m.codes_to_ask(), ["g"]);
+        let r = hub_has(&m, &[("d", "Desk", "simulated")]);
+        told(&mut m, &[("g", "d")], r, now);
+        assert_eq!(m.enrol.stage, EnrolStage::Joined { name: "Desk".into() });
+    }
+
+    #[test]
+    fn a_hub_that_cant_say_leaves_it_to_be_worked_out_as_before() {
+        let (mut m, now) = sent_with_id();
+        let r = hub_has(&m, &[("d", "Desk", "simulated")]);
+        told(&mut m, &[], r, now);
+        assert_eq!(m.enrol.stage, EnrolStage::Joined { name: "Desk".into() });
+        assert_eq!(m.kept_its_place(), None);
+    }
+
+    #[test]
+    fn details_made_again_leave_the_first_code_worth_asking_about() {
+        let (mut m, now) = sent_with_id();
+        m.enrol.grant = Some("h".into());
+        m.details_out(Some("COM5"));
+        m.details_out(Some("COM5"));
+        assert_eq!(m.codes_to_ask(), ["g", "h"]);
+        let r = hub_has(&m, &[("d", "Desk", "simulated")]);
+        told(&mut m, &[("g", "d")], r, now);
+        assert_eq!(m.enrol.stage, EnrolStage::Joined { name: "Desk".into() });
     }
 
     #[test]

@@ -22,6 +22,7 @@ use hub_core::Source;
 use hub_protocol::limits::{MAX_PAGES, MAX_TITLE_LEN};
 use hub_protocol::pairing::PairingString;
 use hub_protocol::provisioning::{Bundle, Wifi, MAX_HOSTS};
+use hub_protocol::shapes::KIND_LAYOUT;
 use hub_protocol::{DataQuality, ErrorCode, Snapshot, Timestamp};
 use zeroize::Zeroizing;
 
@@ -131,7 +132,7 @@ pub struct Refresh {
     /// lists it had, rather than taking the hub for one without signed updates.
     pub firmware_error: Option<std::sync::Arc<ClientError>>,
     /// The displays that used setup codes, for the codes asked about ([`Op::Refresh`]): the grant's id,
-    /// then the display's.
+    /// then the display's. One that no display has used yet, or that the hub didn't say, isn't there.
     #[allow(dead_code)] // Not read yet.
     pub used: HashMap<String, String>,
 }
@@ -166,7 +167,6 @@ pub enum Op {
     },
     Refresh {
         /// The ids of setup codes ([`EnrolmentGrant::id`]) to ask the hub about: which display used each.
-        #[allow(dead_code)] // Not read yet.
         codes: Vec<String>,
     },
     /// Adds these pages, one after another, in order.
@@ -204,13 +204,14 @@ pub enum Op {
         replaces: Option<String>,
     },
     /// Gives a Custom layout page a new design.
-    #[allow(dead_code)] // Not made yet.
     ReplaceDesign {
         /// The page's id.
         page: String,
         design: serde_json::Value,
         /// The id of the template the design came from.
         template: String,
+        /// Sample figures that suit it, for a page that shows those.
+        sample: Option<serde_json::Value>,
     },
     #[allow(dead_code)] // Not made yet.
     RenameDisplay {
@@ -355,7 +356,6 @@ pub enum Outcome {
     DesignReplaced {
         /// The page as the hub answered with it. Its content is gone if the last figures don't fit the new
         /// design.
-        #[allow(dead_code)] // Not read yet.
         page: Box<PageView>,
         refresh: Option<Refresh>,
     },
@@ -472,7 +472,6 @@ pub enum Busy {
     RemovingTemplate,
     /// Writing a page as a template file.
     Exporting,
-    #[allow(dead_code)] // Not made yet.
     ReplacingDesign,
     #[allow(dead_code)] // Not made yet.
     RenamingDisplay,
@@ -1254,6 +1253,8 @@ pub struct Model {
     lists_told: bool,
     /// Replace the design is open.
     pub replace: Option<Replacing>,
+    /// The page a template file is being read for, to take its design.
+    design_for: Option<String>,
     /// Rename a display is open.
     pub rename: Option<Rename>,
 }
@@ -1319,7 +1320,7 @@ pub enum Picked {
     /// Save the page with this id here, as a template file.
     Export(PathBuf, String),
     /// Take the design in this template file for the page with this id.
-    #[allow(dead_code)] // Not made yet.
+    #[allow(dead_code)] // Pages asks for it.
     Design(PathBuf, String),
 }
 
@@ -1413,6 +1414,7 @@ impl Model {
             pending_firmware: None,
             lists_told: false,
             replace: None,
+            design_for: None,
             rename: None,
         }
     }
@@ -1563,7 +1565,6 @@ impl Model {
     }
 
     /// Whether the hub, when it last answered, was of this version or a newer one. False before it has.
-    #[allow(dead_code)] // Not asked yet.
     pub fn hub_at_least(&self, wanted: &str) -> bool {
         use std::cmp::Ordering;
         let order = |r: &Refresh| crate::firmware::compare_versions(&r.status.version, wanted);
@@ -1657,7 +1658,8 @@ impl Model {
         if !self.connected() {
             return None;
         }
-        let op = self.start(Busy::Refreshing, Op::Refresh { codes: Vec::new() });
+        let codes = self.codes_to_ask();
+        let op = self.start(Busy::Refreshing, Op::Refresh { codes });
         if op.is_some() {
             self.background_refresh = false;
         }
@@ -1797,6 +1799,7 @@ impl Model {
         self.fw.label_edit = None;
         self.key_details = None;
         self.replace = None;
+        self.design_for = None;
         self.rename = None;
         self.pick_lost = self.picked.take();
         self.note_outstanding();
@@ -1869,6 +1872,13 @@ impl Model {
                 return None;
             }
         };
+        if page.kind == KIND_LAYOUT {
+            form.error = Some(FormError::new(
+                Some(FieldId::HelperPageKind),
+                "A Custom layout page needs a design. Make it from a template file that has one.",
+            ));
+            return None;
+        }
         form.error = None;
         let taken: Vec<String> = self.pages().iter().map(|p| p.title.clone()).collect();
         page.title = unique_title(&page.title, &taken);
@@ -1916,10 +1926,21 @@ impl Model {
             }
             return;
         }
+        if self.rename.is_some() {
+            if idle {
+                self.close_rename();
+            }
+            return;
+        }
         match self.section {
             Section::Pages if self.add.open => {
                 if idle {
                     self.close_new_page();
+                }
+            }
+            Section::Pages if self.replace.is_some() => {
+                if idle {
+                    self.close_replace();
                 }
             }
             Section::Hub if self.helper.open => {
@@ -1991,6 +2012,13 @@ impl Model {
             self.notice = Some(g);
             return None;
         }
+        // Before anything is sent: a hub that old would refuse the page, and not say why.
+        if let Some(hub) = self
+            .hub_too_old_for_layout()
+            .filter(|_| pages.iter().any(|p| p.kind == KIND_LAYOUT))
+        {
+            return self.problem(layout_needs_hub(&hub));
+        }
         let shown = match pages.as_slice() {
             [one] => one.title.clone(),
             many => format!("{} pages", many.len()),
@@ -2047,6 +2075,10 @@ impl Model {
             let shown = |e: &&FormError| naming || e.at != Some(FieldId::SignerLabel);
             return self.field_error.as_ref().filter(shown);
         }
+        if self.replace_shown() {
+            // It has no fields, and the editor behind it isn't what it is about.
+            return None;
+        }
         if !self.new_page_shown() {
             return self.edit.as_ref()?.error.as_ref();
         }
@@ -2080,7 +2112,12 @@ impl Model {
 
     /// Whether the form in view is in a dialog, rather than on a section's own page.
     pub fn form_in_dialog(&self) -> bool {
-        self.enrol.open || self.helper.open || self.fw.publisher_open || self.new_page_shown()
+        self.enrol.open
+            || self.helper.open
+            || self.fw.publisher_open
+            || self.new_page_shown()
+            || self.replace_shown()
+            || self.rename.is_some()
     }
 
     /// Displays that joined the hub since setup details that may have reached the display just
@@ -2166,7 +2203,7 @@ impl Model {
                     tag,
                     freshness,
                     note: content.and_then(|c| c.note.clone()),
-                    shown: Shown::of_data(&p.kind, content.and_then(|c| c.data.as_ref()), hub_now),
+                    shown: Shown::of_page(p, hub_now),
                     on_displays: self.on_displays_text(&p.id),
                 }
             })
@@ -2569,7 +2606,7 @@ impl Model {
         };
         let asked = Op::NewEnrolment {
             name: name.clone(),
-            replaces: None,
+            replaces: self.takes_place_of(),
         };
         let op = self.start_asked(Busy::Enrolling, asked)?;
         self.enrol.checked_wifi = Some(wifi);
@@ -2780,6 +2817,7 @@ impl Model {
             {
                 self.read_template(path)
             }
+            Picked::Design(path, page) if self.can_take_design(&page) => self.read_design(path, page),
             Picked::Export(path, page) if self.connected() && self.pages().iter().any(|p| p.id == page) => {
                 self.save_export(path, &page)
             }
@@ -3198,6 +3236,7 @@ impl Model {
         } else {
             self.lists_told = false;
         }
+        self.note_used(&r.used);
         self.look_for_joined(&r.displays, r.status.now);
         self.setup_displays(&r.displays);
         self.follow_edited_pages(&r);
@@ -3455,6 +3494,7 @@ impl Model {
                         // Keys waiting from an install are added when the details are sent, to the
                         // port it was installed through.
                         self.enrol.bundle = Some(b);
+                        self.enrol.grant = grant.id.clone();
                         self.enrol.details = self.next_number();
                         self.enrol.stage = EnrolStage::Ready;
                         self.enrol.why = None;
@@ -3490,7 +3530,10 @@ impl Model {
                 }
             }
             Ok(Outcome::GuideSaved | Outcome::OfficialSaved) => {}
-            Ok(Outcome::TemplateRead { file, result }) => self.take_template(file, result),
+            Ok(Outcome::TemplateRead { file, result }) => match self.design_for.take() {
+                Some(page) => self.take_design(&page, file, result),
+                None => self.take_template(file, result),
+            },
             Ok(Outcome::TemplateSaved) => self.add.keeping.saving = None,
             Ok(Outcome::TemplateRemoved { id }) => self.template_removed(&id),
             Ok(Outcome::Exported(path)) => {
@@ -3596,11 +3639,13 @@ impl Model {
                 after,
                 refresh,
                 label,
-                grant: _,
-            }) => unreadable = self.take_installed(after, refresh, label, now),
-            Ok(Outcome::DesignReplaced { page: _, refresh }) => {
-                self.replace = None;
-                unreadable = self.take_refresh_opt(refresh, now);
+                grant,
+            }) => {
+                self.enrol.grant = grant;
+                unreadable = self.take_installed(after, refresh, label, now);
+            }
+            Ok(Outcome::DesignReplaced { page, refresh }) => {
+                unreadable = self.design_replaced(*page, refresh, now);
             }
             Ok(Outcome::DisplayRenamed { refresh }) => {
                 self.rename = None;
@@ -4018,6 +4063,19 @@ pub(crate) mod tests {
             settings: None,
             design: None,
         }
+    }
+
+    /// A Custom layout page that has had no figures yet.
+    pub(crate) fn layout_page(design: serde_json::Value) -> PageView {
+        let mut p = page("garden", Source::Helper);
+        (p.kind, p.design) = (KIND_LAYOUT.into(), Some(design));
+        p.content = Some(StoredContent {
+            quality: DataQuality::Unavailable,
+            updated_at: None,
+            data: None,
+            note: None,
+        });
+        p
     }
 
     pub(super) fn with_content(
@@ -6657,6 +6715,12 @@ mod own_helper_tests {
         m.enrol.open = true;
         m.escape();
         assert!(!m.enrol.open);
+        m.rename = Some(Rename {
+            id: "d".into(),
+            name: Field::default(),
+        });
+        m.escape();
+        assert!(m.rename.is_none());
     }
 
     #[test]

@@ -123,6 +123,9 @@ impl Manager {
                     EnrolStage::Ready => this.ready_step(out, window, cx),
                     EnrolStage::Waiting { how } => this.waiting_step(out, &how),
                     EnrolStage::Joined { .. } => out
+                        .children(this.model.kept_its_place().map(|name| {
+                            text::body(format!("{name} keeps its name and pages."))
+                        }))
                         .child(text::muted(
                             "If this display is showing your pages, you can unplug it, and power it from any USB charger \
                              within reach of your Wi-Fi. To choose which pages it shows, use its card under Displays.",
@@ -567,6 +570,7 @@ impl Manager {
         };
         let file = self.model.enrol.route == Route::File;
         out.children(why)
+            .children(self.takes_a_place())
             .children(file.then(|| text::muted(words.clone())))
             .children(firmware)
             .child(name)
@@ -574,6 +578,14 @@ impl Manager {
             .children((!file).then(|| text::small(words)))
             .children(keys)
             .children(about)
+    }
+
+    /// That the setup details take another display's place on the hub, while they do.
+    fn takes_a_place(&self) -> Option<AnyElement> {
+        let words = self.model.place_warning()?;
+        let (lead, rest) = guidance::first_sentence(&words);
+        let notice = Notice::warning(lead.to_string(), rest.to_string());
+        Some(notice.draw("takes-a-place").into_any_element())
     }
 
     /// The firmware to install, with a way to choose another: what goes above the details, and the rest about
@@ -858,7 +870,8 @@ impl Manager {
             return out.child(text::muted(format!(
                 "The setup details are ready, and work for {left} more. Save them as a file, then load it on the \
                  display before they run out. For how to do that, see the display maker's instructions."
-            )));
+            )))
+            .children(self.takes_a_place());
         }
         if self.model.may_have_joined() {
             // Most likely it has them, so only that is said, not how to send them again.
@@ -880,6 +893,7 @@ impl Manager {
             "The setup details are ready, and work for {left} more. Sending them erases nothing. \
              {not_taken}"
         )))
+        .children(self.takes_a_place())
         .children(keys)
         .children(gone)
         .child(ports)

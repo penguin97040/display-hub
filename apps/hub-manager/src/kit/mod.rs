@@ -25,6 +25,7 @@ mod choice;
 mod command;
 mod dialog;
 mod field;
+mod geist;
 pub mod icon;
 mod menu;
 mod nav;

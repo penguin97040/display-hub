@@ -399,6 +399,48 @@ pub fn downloading_long_heard(_: &mut Window, cx: &mut App) -> AnyView {
     long_update(MINUTE, cx)
 }
 
+/// The hub has handed all of it over, and Desk is to restart.
+pub fn update_sent(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| {
+            behind(displays);
+            give(&mut displays[0], sent(NEW));
+        },
+        cx,
+    )
+}
+
+/// Desk's firmware shows a full screen while it updates.
+pub fn updating_new(_: &mut Window, cx: &mut App) -> AnyView {
+    updating_from("0.2.0", "0.2.1", cx)
+}
+
+/// Desk's is from before that: its page stays, with a line at the foot.
+pub fn updating_old(_: &mut Window, cx: &mut App) -> AnyView {
+    updating_from("0.1.1", "0.2.0", cx)
+}
+
+fn updating_from(runs: &str, to: &'static str, cx: &mut App) -> AnyView {
+    scene(
+        |hub, displays| {
+            hub.packages.insert(0, package('c', to, None));
+            if let Some(info) = &mut displays[0].view.device {
+                info.firmware_version = runs.into();
+            }
+            let mut o = offer(to, "downloading", 2 * MINUTE);
+            o.package_id = "c".repeat(64);
+            give(&mut displays[0], o);
+        },
+        cx,
+    )
+}
+
+fn sent(version: &str) -> FirmwareOfferView {
+    let mut o = offer(version, "downloading", 3 * MINUTE);
+    o.sent_at = Some(now().plus_seconds(-30));
+    o
+}
+
 fn long_update(seen: i64, cx: &mut App) -> AnyView {
     scene(
         |_, displays| {
@@ -1646,6 +1688,31 @@ pub fn update_offline(_: &mut Window, cx: &mut App) -> AnyView {
         },
         cx,
     )
+}
+
+/// Desk is being given another name.
+pub fn rename(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, |m| m.open_rename("desk"), cx)
+}
+
+/// With a name that can't be used.
+pub fn rename_problem(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_rename("desk");
+            if let Some(rename) = &mut m.rename {
+                rename.name.set("");
+            }
+            m.save_rename();
+        },
+        cx,
+    )
+}
+
+/// Desk's firmware was installed again, and the hub gave it its own place back.
+pub fn install_done_same(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, |m| m.back_in_its_place("desk", "desk-again"), cx)
 }
 
 /// Desk is back after its firmware was installed again.

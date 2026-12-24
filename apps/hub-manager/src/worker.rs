@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use hub_client::usb::{UsbDisplay, UsbError};
 use hub_client::HubClient;
-use hub_core::{Clock, SystemClock};
+use hub_core::api::{NewPage, PageContentInput};
+use hub_core::{Clock, Source, SystemClock};
 use hub_protocol::pairing::hex;
 use hub_protocol::provisioning::Bundle;
 use zeroize::Zeroizing;
@@ -214,6 +215,48 @@ async fn refresh(s: &Session) -> Result<Refresh, Failure> {
     })
 }
 
+fn sample_content(figures: serde_json::Value) -> PageContentInput {
+    PageContentInput {
+        data: Some(figures),
+        note: None,
+        expect_source: Some(Source::Demo),
+    }
+}
+
+/// Adds a page, with sample figures if it shows those. One that can't be given them is removed again, as the
+/// client does for a usage page.
+async fn add_page(s: &Session, new: &NewPage) -> Result<(), hub_client::ClientError> {
+    let page = s.client.add_page_with_samples(&s.token, new).await?;
+    let design = page.design.as_ref().filter(|_| page.source == Source::Demo);
+    if let Some(design) = design {
+        let content = sample_content(crate::model::sample_figures(design));
+        if let Err(e) = s.client.set_page_content(&s.token, &page.id, &content).await {
+            let _ = s.client.remove_page(&s.token, &page.id).await;
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Which display used each of these setup codes. One the hub can't say anything about, as an older hub
+/// can't, is left out: it only means that the app goes on without knowing.
+async fn used(s: &Session, codes: Vec<String>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for id in codes {
+        match s.client.enrolment(&s.token, &id).await {
+            Ok(e) => {
+                if let Some(display) = e.used_by {
+                    out.insert(id, display);
+                }
+            }
+            // The rest would only wait for the same.
+            Err(e) if e.is_connection() => break,
+            Err(_) => {}
+        }
+    }
+    out
+}
+
 /// Whether a failure means the hub has no such route: a hub older than signed updates.
 fn no_such_route(e: &hub_client::ClientError) -> bool {
     matches!(
@@ -362,38 +405,42 @@ fn send_after_install(
 }
 
 /// The provisioning half of a first install, once the board has restarted and the port is free:
-/// setup details from the hub, with the package's keys, sent over USB.
+/// setup details from the hub, with the package's keys, sent over USB. Also gives the id of their setup code,
+/// if the hub gave one.
 fn provision_installed(
     rt: &tokio::runtime::Handle,
     s: &Session,
     ports: &dyn Ports,
     job: &InstallJob,
-) -> AfterFlash {
+) -> (AfterFlash, Option<String>) {
     job.watch.begin(Moment::of(Instant::now()));
     let grant = match rt.block_on(
         s.client
             .new_enrolment(&s.token, &job.name, job.replaces.as_deref()),
     ) {
         Ok(g) => g,
-        Err(e) => return AfterFlash::Hub(e),
+        Err(e) => return (AfterFlash::Hub(e), None),
     };
+    let code = grant.id.clone();
     let mut bundle =
         match hub_client::provisioning::bundle(&grant, job.hosts.clone(), job.hub_port, job.wifi.clone()) {
             Ok(b) => b,
-            Err(e) => return AfterFlash::Hub(hub_client::ClientError::Invalid(e)),
+            Err(e) => return (AfterFlash::Hub(hub_client::ClientError::Invalid(e)), code),
         };
     bundle.firmware = Some(job.firmware.clone());
     let problems = bundle.problems();
     if !problems.is_empty() {
-        return AfterFlash::Hub(hub_client::ClientError::Invalid(problems.join("; ")));
+        let e = hub_client::ClientError::Invalid(problems.join("; "));
+        return (AfterFlash::Hub(e), code);
     }
-    match send_after_install(ports, &RealTime, job, &bundle, send_usb) {
+    let after = match send_after_install(ports, &RealTime, job, &bundle, send_usb) {
         Ok(d) => AfterFlash::Sent(d),
         Err(error) => AfterFlash::Usb {
             error,
             bundle: Box::new(bundle),
         },
-    }
+    };
+    (after, code)
 }
 
 /// The refresh that follows a change. The change is already made, so a refresh that fails must not
@@ -443,18 +490,22 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 refresh: refresh_after(&session).await,
             })
         }
-        // Which display used each of `codes` isn't asked yet.
-        Op::Refresh { codes: _ } => {
+        Op::Refresh { codes } => {
             let unread = ctx.clone();
             blocking(move || unread.read_again()).await?;
-            Ok(Outcome::Refreshed(Some(refresh(&ctx.session()?).await?)))
+            let s = ctx.session()?;
+            // Before the lists, so that a display said to have used one is on them.
+            let used = used(&s, codes).await;
+            let mut now = refresh(&s).await?;
+            now.used = used;
+            Ok(Outcome::Refreshed(Some(now)))
         }
         Op::AddPages { pages } => {
             let s = ctx.session()?;
             let total = pages.len();
             let mut failed = None;
             for (added, new) in pages.iter().enumerate() {
-                if let Err(error) = s.client.add_page_with_samples(&s.token, new).await {
+                if let Err(error) = add_page(&s, new).await {
                     // Nothing was added yet: an ordinary failure. Otherwise the pages already added
                     // stay, so say how far it got.
                     if added == 0 {
@@ -485,9 +536,7 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                     .await
                     .map_err(c)?;
             }
-            // Later: send the source this content is for, so that the hub refuses it on a page another
-            // computer has switched to sample data, instead of taking it as that. The hub's PUT of a
-            // page's content needs to check an expected source first. Until then the refresh tells.
+            // On its own, or for a hub that doesn't take both together.
             if let Some(content) = content {
                 s.client
                     .set_page_content(&s.token, &id, &content)
@@ -549,9 +598,12 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
             page,
             design,
             template,
+            sample,
         } => {
             let s = ctx.session()?;
             let change = hub_core::api::PageChange {
+                // Refused, all of it, if another computer has given the page another source.
+                content: sample.map(sample_content),
                 design: Some(design),
                 template: Some(template),
                 ..Default::default()
@@ -753,7 +805,7 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 (after, job)
             })
             .await;
-            let after = after.map_err(Failure::Install)?;
+            let (after, grant) = after.map_err(Failure::Install)?;
             // The owner's name for the maker's key, after any install the hub can be told about,
             // whether or not the setup details went: the hub keeps it by key id, so it is harmless
             // before a display trusts the key. A failure here doesn't undo the install: the model
@@ -770,7 +822,7 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 after,
                 refresh: refresh_after(&s).await,
                 label,
-                grant: None,
+                grant,
             })
         }
     }
@@ -2074,8 +2126,8 @@ mod tests {
         )
         .await;
         m.begin_edit(id, Instant::now());
-        // What another computer does to the page's source, or the first request of a switch to sample
-        // data: the figures would go in a second one.
+        // What another computer does to the page's source, or an older app in the first of two requests: the
+        // figures would go in a second one.
         let s = ctx.session().unwrap();
         let demo = hub_core::api::PageChange {
             source: Some(hub_core::Source::Demo),
@@ -2090,9 +2142,10 @@ mod tests {
             .position(|s| s.key == "source")
             .unwrap();
         form.pick(source, "demo");
-        let Some(Op::SaveEdit { change, .. }) = m.save_edit(Instant::now()) else {
+        let Some(Op::SaveEdit { mut change, .. }) = m.save_edit(Instant::now()) else {
             panic!("saves")
         };
+        assert!(change.content.take().is_some(), "this one sends them together");
         s.client.change_page(&s.token, id, &change).await.unwrap();
         m.finish(
             Err(Failure::Client(hub_client::ClientError::Timeout)),
@@ -2118,15 +2171,135 @@ mod tests {
         let op = m.save_edit(Instant::now());
         run(&mut m, &ctx, op).await;
         s.client.change_page(&s.token, id, &demo).await.unwrap();
-        for tag in ["Sample data", "Typed in"] {
-            let edit = m.edit.as_mut().unwrap();
-            let rows = edit.content.as_mut().unwrap().meter_rows_mut().unwrap();
-            rows[0].percent.set("37.5");
-            let op = m.save_edit(Instant::now());
+        let edit = m.edit.as_mut().unwrap();
+        let rows = edit.content.as_mut().unwrap().meter_rows_mut().unwrap();
+        rows[0].percent.set("37.5");
+        let op = m.save_edit(Instant::now());
+        run(&mut m, &ctx, op).await;
+        // The hub refused it as sample data, and nothing typed here is lost.
+        assert!(m.edit_notices[0].words.title.contains("wasn't saved"));
+        let on_hub = s.client.pages(&s.token).await.unwrap();
+        assert_eq!(on_hub[0].source, hub_core::Source::Demo);
+        let op = m.refresh();
+        run(&mut m, &ctx, op).await;
+        assert_eq!(m.page_rows(Instant::now())[0].tag, "Sample data");
+        assert!(m.edit.as_ref().unwrap().is_changed());
+        // Typed in again, it goes with the source.
+        m.edit
+            .as_mut()
+            .unwrap()
+            .form
+            .as_mut()
+            .unwrap()
+            .pick(source, "manual");
+        let op = m.save_edit(Instant::now());
+        run(&mut m, &ctx, op).await;
+        let row = &m.page_rows(Instant::now())[0];
+        assert_eq!(row.tag, "Typed in");
+        assert!(format!("{:?}", row.shown).contains("37.5"), "{:?}", row.shown);
+        assert!(!m.edit.as_ref().unwrap().is_changed() && m.edit_notices.is_empty());
+        let _ = tx.send(());
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_design_is_replaced_on_the_hub_and_a_used_code_names_its_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hubd::open_hub(
+            hubd::config::Config {
+                data_dir: dir.path().join("hub"),
+                ..Default::default()
+            },
+            Arc::new(FakeClock::parse("2026-11-10T20:00:00Z")),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(hubd::serve_https(hub.clone(), listener, async {
+            let _ = rx.await;
+        }));
+        let pairing = PairingString {
+            host: "127.0.0.1".into(),
+            port,
+            spki_sha256: hub.identity.spki_sha256,
+            secret: hub.new_admin_pairing("test").unwrap(),
+        };
+        let ctx = Ctx::new(Arc::new(MemoryStore::default()), dir.path().join("pc"));
+        let mut m = Model::new(None, "Desk PC");
+        m.pairing.set(&pairing.encode());
+        let op = m.submit_pairing();
+        run(&mut m, &ctx, op).await;
+
+        let file = |id: &str, figure: &str| {
+            let path = dir.path().join("garden.json");
+            let json = serde_json::json!({
+                "format": 1, "id": id, "name": "Garden", "description": "The garden.",
+                "pages": [{ "title": "Garden", "kind": "layout", "source": "helper", "feed": "garden",
+                    "design": { "parts": [{ "type": "text", "text": format!("Now {{{figure}}}") }] } }]
+            });
+            std::fs::write(&path, json.to_string()).unwrap();
+            path
+        };
+        m.section = crate::model::Section::Pages;
+        m.open_new_page();
+        let opened = m.add.opened;
+        let op = m.pick(crate::model::Picked::Template(file("garden/1", "temp"), opened));
+        run(&mut m, &ctx, op).await;
+        let op = m.submit_add();
+        run(&mut m, &ctx, op).await;
+        let op = m.save_template_due();
+        run(&mut m, &ctx, op).await;
+        m.close_new_page();
+        let id = m.pages()[0].id.clone();
+        m.begin_edit(&id, Instant::now());
+        let op = m.pick(crate::model::Picked::Design(file("garden/2", "wind"), id.clone()));
+        run(&mut m, &ctx, op).await;
+        let op = m.submit_replace();
+        run(&mut m, &ctx, op).await;
+        assert!(m.replace.is_none(), "{:?}", m.notice);
+        let p = &m.pages()[0];
+        assert_eq!(p.template.as_deref(), Some("garden/2"));
+        assert!(p.design.as_ref().unwrap().to_string().contains("wind"));
+        let form = m.edit.as_ref().unwrap().form.as_ref().unwrap();
+        assert_eq!(form.template.id, "garden/2");
+        assert!(!m.edit.as_ref().unwrap().is_changed());
+
+        // As sample data, it is added with figures, and gets others with another design.
+        for figure in ["temp", "wind"] {
+            let text = format!("Now {{{figure}}}");
+            let design = serde_json::json!({ "parts": [{ "type": "text", "text": text }] });
+            let op = match m.pages().iter().find(|p| p.source == Source::Demo) {
+                None => Op::AddPages {
+                    pages: vec![serde_json::from_value(serde_json::json!({
+                        "title": "Sample", "kind": "layout", "source": "demo", "design": design
+                    }))
+                    .unwrap()],
+                },
+                Some(p) => Op::ReplaceDesign {
+                    page: p.id.clone(),
+                    sample: Some(crate::model::sample_figures(&design)),
+                    design,
+                    template: "garden/2".into(),
+                },
+            };
+            if let Err(e) = execute(ctx.clone(), op).await {
+                panic!("{e:?}");
+            }
+            let op = m.refresh();
             run(&mut m, &ctx, op).await;
-            assert_eq!(m.page_rows(Instant::now())[0].tag, tag);
-            assert_eq!(m.edit.as_ref().unwrap().is_changed(), tag == "Sample data");
-            assert_eq!(m.notice.is_some(), tag == "Typed in", "{:?}", m.notice);
+            let rows = m.page_rows(Instant::now());
+            assert_eq!(rows[1].shown, Shown::Text("Now Sample".into()));
+        }
+
+        // A code no display has used, and one the hub has never heard of, say nothing.
+        let s = ctx.session().unwrap();
+        let grant = s.client.new_enrolment(&s.token, "Desk", None).await.unwrap();
+        let codes = grant.id.into_iter().chain(["unheard-of".to_string()]).collect();
+        match execute(ctx.clone(), Op::Refresh { codes }).await {
+            Ok(Outcome::Refreshed(Some(r))) => assert!(r.used.is_empty()),
+            Ok(_) => panic!("refreshes"),
+            Err(e) => panic!("{e:?}"),
         }
         let _ = tx.send(());
         server.await.unwrap().unwrap();

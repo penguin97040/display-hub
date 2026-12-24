@@ -42,7 +42,19 @@ const SCENES: &[(&str, Scene)] = &[
     ("previews-full", |_, cx| sheet::view(sheet::Shown::Full, cx)),
     ("previews-states", |_, cx| sheet::view(sheet::Shown::States, cx)),
     ("previews-sizes", |_, cx| sheet::view(sheet::Shown::Sizes, cx)),
-    ("previews-planned", |_, cx| sheet::view(sheet::Shown::Planned, cx)),
+    ("previews-layout", |_, cx| sheet::view(sheet::Shown::Layout, cx)),
+    ("previews-layout-states", |_, cx| {
+        sheet::view(sheet::Shown::LayoutStates, cx)
+    }),
+    ("previews-updating", |_, cx| {
+        sheet::view(sheet::Shown::Updating, cx)
+    }),
+    ("displays-update-sent", displays::update_sent),
+    ("displays-updating-new", displays::updating_new),
+    ("displays-updating-old", displays::updating_old),
+    ("displays-rename", displays::rename),
+    ("displays-rename-problem", displays::rename_problem),
+    ("displays-install-same", displays::install_done_same),
     ("displays-reinstall", displays::reinstall),
     ("displays-install-ready", displays::install_ready),
     ("displays-install-typed-port", displays::install_typed_port),
@@ -312,6 +324,17 @@ const SCENES: &[(&str, Scene)] = &[
     ("pages-import-too-many", pages::import_too_many),
     ("pages-import-unknown-kind", pages::import_unknown_kind),
     ("pages-import-mistake", pages::import_mistake),
+    ("pages-import-layout", pages::import_layout),
+    ("pages-import-layout-scrolls", pages::import_layout_scrolls),
+    ("pages-import-layout-old-hub", pages::import_layout_old_hub),
+    ("pages-import-layout-displays", pages::import_layout_displays),
+    ("pages-layout", pages::layout),
+    ("pages-layout-waiting", pages::layout_waiting),
+    ("pages-replace", pages::replace),
+    ("pages-replace-new-keys", pages::replace_new_keys),
+    ("pages-replace-choose", pages::replace_choose),
+    ("pages-replace-none", pages::replace_none),
+    ("pages-replace-working", pages::replace_working),
     ("pages-export", pages::export),
     ("pages-export-form", pages::export_form),
     // For trying the keyboard: Send turns itself off, and "…" is a menu in a dialog.
