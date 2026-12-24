@@ -169,7 +169,9 @@ fn hello_on<P: Read + Write>(conn: &mut Conn<'_, P>) -> Result<UsbDisplay, UsbEr
     loop {
         match conn.next(deadline, Some(&msg))? {
             None => return Err(UsbError::NoAnswer),
-            Some(FromDisplay::Hello { device, provisioned }) => {
+            Some(FromDisplay::Hello {
+                device, provisioned, ..
+            }) => {
                 if device.protocol_version != PROTOCOL_VERSION {
                     return Err(UsbError::Incompatible(device.protocol_version));
                 }

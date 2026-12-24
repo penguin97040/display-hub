@@ -1,6 +1,7 @@
 //! Pages as the hub stores them, where their content comes from, and the text rules for what owners
 //! type in.
 
+use hub_protocol::json;
 use hub_protocol::limits::{MAX_LABEL_LEN, MAX_NOTE_LEN, MAX_TITLE_LEN};
 use hub_protocol::text::sanitise_text;
 use hub_protocol::{DataQuality, Timestamp};
@@ -53,7 +54,7 @@ pub struct StoredPage {
     /// The page id: lower-case letters, digits and hyphens.
     pub id: String,
     pub title: String,
-    /// A ready-made shape (`meter`, `big_number`, `text`, `list`) or a custom `name/version` kind.
+    /// A ready-made shape (`meter`, `big_number`, `text`, `list`, `layout`) or a custom `name/version` kind.
     pub kind: String,
     pub source: Source,
     /// The named feed that fills the page ([`valid_feed`]). A helper may write only to pages whose
@@ -69,6 +70,14 @@ pub struct StoredPage {
     /// secret: the page's helper can read them, so API keys and passwords never go here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
+    /// The design of a Custom layout page, which the figures in `content` are filled into
+    /// ([`crate::layout`]). `None` for every other kind.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::optional_value"
+    )]
+    pub design: Option<serde_json::Value>,
 }
 
 /// A page's template settings: a JSON object of answers, such as `{"service": "claude-max"}`.

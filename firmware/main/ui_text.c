@@ -162,6 +162,7 @@ ui_form ui_form_of(const dh_page *p)
     case DH_SHAPE_BIG_NUMBER:
     case DH_SHAPE_TEXT:
     case DH_SHAPE_LIST:
+    case DH_SHAPE_LAYOUT:
         return UI_FORM_FIGURES;
     case DH_SHAPE_CUSTOM:
         break;

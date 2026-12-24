@@ -42,6 +42,11 @@ add_executable(dh_unit_tests unit_tests.c)
 target_link_libraries(dh_unit_tests PRIVATE dh_core)
 target_compile_options(dh_unit_tests PRIVATE ${DH_WARNINGS})
 
+add_executable(dh_layout_tests layout_tests.c)
+target_link_libraries(dh_layout_tests PRIVATE dh_core)
+target_compile_options(dh_layout_tests PRIVATE ${DH_WARNINGS})
+target_compile_definitions(dh_layout_tests PRIVATE DH_PROTOCOL_DIR="${DH_PROTOCOL_DIR}")
+
 add_executable(dh_conform conform_cli.c)
 target_link_libraries(dh_conform PRIVATE dh_core)
 target_compile_options(dh_conform PRIVATE ${DH_WARNINGS})
@@ -117,6 +122,7 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 enable_testing()
 add_test(NAME unit COMMAND dh_unit_tests)
+add_test(NAME layout COMMAND dh_layout_tests)
 add_test(NAME vectors
     COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_LIST_DIR}/run_conformance.py"
             vectors $<TARGET_FILE:dh_conform> "${DH_PROTOCOL_DIR}/vectors")

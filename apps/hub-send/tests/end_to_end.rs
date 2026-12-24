@@ -103,6 +103,7 @@ async fn login_then_pages_to_allowed_other_kind_and_forbidden_feeds() {
                     // What the owner chose for the note page, for the helper to read.
                     settings: (id == "garden-note")
                         .then(|| serde_json::json!({"bed": "beans"}).as_object().unwrap().clone()),
+                    design: None,
                 },
             )
             .await

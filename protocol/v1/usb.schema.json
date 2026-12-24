@@ -35,6 +35,7 @@
         "hardware_revision": { "type": "string", "minLength": 1, "maxLength": 48 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "provisioned": { "type": "boolean", "description": "Whether it already holds a bundle. If so it refuses another until factory-reset on the device." },
+        "chip_id": { "type": "string", "pattern": "^[0-9a-f]{16}$", "description": "Optional, from firmware 0.2.0: a short code worked out from the chip, to tell one display from another. It is sent over USB only, never to a hub." },
         "firmware": {
           "type": "object",
           "description": "Optional, as in a heartbeat: the display's trusted key ids, security floor and spare app partition size. See docs/firmware-updates.md.",

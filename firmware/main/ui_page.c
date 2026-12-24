@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ui_font.h"
+#include "ui_layout.h"
 #include "ui_text.h"
 
 // A meter with more bars than this is drawn smaller, so six fit on the screen.
@@ -275,6 +276,9 @@ void ui_page_draw(lv_obj_t *parent, const dh_snapshot *s, const dh_page *p, bool
         break;
     case DH_SHAPE_LIST:
         draw_list(area, p);
+        break;
+    case DH_SHAPE_LAYOUT:
+        ui_layout_draw(area, &p->content.u.layout);
         break;
     default:
         break;

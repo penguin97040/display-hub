@@ -69,6 +69,7 @@ pub fn answer<P: Read + Write>(port: &mut P, dir: &Path) -> std::io::Result<Opti
                     &FromDisplay::Hello {
                         device: paired::device_info(dir),
                         provisioned: is_provisioned(dir),
+                        chip_id: None,
                     },
                 )?,
                 ToDisplay::Provision { bundle } => {

@@ -15,7 +15,7 @@ use crate::kit::preview::{preview, size_at, Place, Screen, Showing, Status};
 use crate::kit::tokens::*;
 use crate::kit::{
     self, band, card, card_body, card_head, dot, heading, narrow, pill, scroll_area, step_strip, text,
-    window_padding, AddTile, Button, Menu, Notice, Tick, Tone,
+    window_padding, AddTile, Button, Dialog, Menu, Notice, Tick, Tone,
 };
 use crate::model::{GuideGo, Section, TickView};
 
@@ -544,7 +544,7 @@ impl Manager {
             return div();
         };
         let waiting = *phase == Phase::Waiting;
-        let downloading = *phase == Phase::Downloading;
+        let downloading = matches!(phase, Phase::Downloading | Phase::Sent);
         // A step this app doesn't know is no part of its strip.
         let step = (waiting || downloading).then(|| usize::from(!waiting));
         let known = self.model.online != Some(false);
@@ -627,6 +627,14 @@ impl Manager {
                 .child(words.flex_1().min_w_0())
                 .child(cancel),
         )
+    }
+}
+
+impl Manager {
+    /// "Rename Desk".
+    pub(super) fn rename_dialog(&mut self) -> Option<Dialog<Self>> {
+        // Not drawn yet: nothing opens it.
+        None
     }
 }
 

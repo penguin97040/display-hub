@@ -151,6 +151,8 @@ fn content_expect(c: PageContent, now: hub_protocol::Timestamp) -> ContentExpect
                 })
                 .collect(),
         },
+        // Not drawn yet: `drawable` makes one a card.
+        PageContent::Layout(_) => ContentExpect::Text { text: String::new() },
         PageContent::Custom { .. } => unreachable!("this display draws no custom kinds"),
     }
 }
@@ -327,7 +329,7 @@ pub fn cases(protocol_dir: &Path) -> std::io::Result<Vec<Case>> {
             "error-unauthorised",
             "No usable credential: a fault, not a reason to forget the hub.",
             401,
-            error("unauthorised", "The hub doesn't recognise this credential."),
+            error("unauthorised", "The hub couldn't tell who sent this request."),
         ),
         (
             "error-forbidden",

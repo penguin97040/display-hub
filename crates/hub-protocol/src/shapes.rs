@@ -1,4 +1,4 @@
-//! What a page's `kind` and `data` mean: the four ready-made shapes, and custom kinds.
+//! What a page's `kind` and `data` mean: the five ready-made shapes, and custom kinds.
 //!
 //! A display reads these leniently (unknown fields are ignored) with [`Page::content`], and a hub
 //! checks them strictly before sending. Either way, a page the display can't draw becomes a
@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::layout::{self, Layout, LayoutProblem};
 use crate::limits::*;
 use crate::text::{check_text, TextProblem};
 use crate::timestamp::Timestamp;
@@ -20,7 +21,8 @@ pub const KIND_METER: &str = "meter";
 pub const KIND_BIG_NUMBER: &str = "big_number";
 pub const KIND_TEXT: &str = "text";
 pub const KIND_LIST: &str = "list";
-pub const SHAPES: [&str; 4] = [KIND_METER, KIND_BIG_NUMBER, KIND_TEXT, KIND_LIST];
+pub const KIND_LAYOUT: &str = "layout";
+pub const SHAPES: [&str; 5] = [KIND_METER, KIND_BIG_NUMBER, KIND_TEXT, KIND_LIST, KIND_LAYOUT];
 
 /// What a display says on a page it can't show, under the page's title.
 pub const CANT_SHOW_TEXT: &str = "This display can't show this page.";
@@ -30,7 +32,8 @@ pub const CANT_SHOW_UPDATE_HINT: &str = "It may need a firmware update.";
 /// Why a display can't show one page.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CantShow {
-    /// A shape name or custom kind this display doesn't support.
+    /// A shape name or custom kind this display doesn't support, or a `layout` with a type of part it
+    /// doesn't know.
     #[error("unknown page kind")]
     UnknownKind,
     /// The `data` breaks its shape's rules, or is there when it must not be.
@@ -153,6 +156,8 @@ pub enum PageContent {
     BigNumber(BigNumber),
     Text(TextBlock),
     List(List),
+    /// A Custom layout page: parts flowing down the page, with their figures filled in.
+    Layout(Layout),
     /// A well-formed custom kind such as `nearby-flights/1`. The hub doesn't look inside `data`
     /// beyond it being an object that nests no deeper than [`MAX_CUSTOM_DEPTH`]. Only a display
     /// whose firmware knows the kind can draw it.
@@ -181,6 +186,7 @@ impl PageContent {
             PageContent::BigNumber(b) => (KIND_BIG_NUMBER.into(), to(&b)),
             PageContent::Text(t) => (KIND_TEXT.into(), to(&t)),
             PageContent::List(l) => (KIND_LIST.into(), to(&l)),
+            PageContent::Layout(l) => (KIND_LAYOUT.into(), to(&l)),
             PageContent::Custom { kind, data } => (kind, data),
         }
     }
@@ -204,6 +210,12 @@ impl From<TextBlock> for PageContent {
 impl From<List> for PageContent {
     fn from(l: List) -> Self {
         PageContent::List(l)
+    }
+}
+
+impl From<Layout> for PageContent {
+    fn from(l: Layout) -> Self {
+        PageContent::Layout(l)
     }
 }
 
@@ -438,6 +450,14 @@ pub(crate) fn read_with(
                 opt_text_field(&format!("items[{i}].detail"), &it.detail, MAX_LIST_TEXT_LEN)?;
             }
             Ok(PageContent::List(l))
+        }
+        KIND_LAYOUT => {
+            let read = if strict { layout::read_strict } else { layout::read };
+            read(data).map(PageContent::Layout).map_err(|e| match e {
+                // The kind is one a hub knows, so a hub is told which part is wrong.
+                LayoutProblem::UnknownPart(_) if !strict => CantShow::UnknownKind,
+                LayoutProblem::UnknownPart(why) | LayoutProblem::Bad(why) => bad(why),
+            })
         }
         _ => unreachable!("classify_kind only allows the shapes above"),
     }

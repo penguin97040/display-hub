@@ -842,7 +842,7 @@ pub fn leave_plugged_in(name: &str, fw: &DisplayFirmware, known: bool) -> Option
     let until = "leave it plugged in until it shows its pages again.";
     let phase = fw.offer.as_ref().map(|(_, phase)| phase)?;
     Some(match (phase, fw.under_way) {
-        (_, UnderWay::No) | (Phase::Downloading, _) => return None,
+        (_, UnderWay::No) | (Phase::Downloading | Phase::Sent, _) => return None,
         (Phase::Waiting, _) if !known => {
             format!("{name} may have started the update since then, so leave it plugged in.")
         }
@@ -886,6 +886,9 @@ pub fn last_known(phase: &Phase, offer: &FirmwareOfferView, paused: bool) -> Str
         Phase::Waiting => "Was waiting for its next check-in when the hub last answered".into(),
         Phase::Downloading => {
             format!("Was downloading and installing Display firmware {v} when the hub last answered")
+        }
+        Phase::Sent => {
+            format!("Was restarting with Display firmware {v} when the hub last answered")
         }
         _ => format!("Was updating to Display firmware {v} when the hub last answered"),
     }
@@ -937,6 +940,12 @@ pub fn offer_words(
         ),
         Phase::Downloading => (
             format!("Downloading and installing Display firmware {v}"),
+            format!(
+                "If it takes longer than {LONG_UPDATE_MINUTES} minutes, you can stop waiting for it here."
+            ),
+        ),
+        Phase::Sent => (
+            "Sent. Waiting for the display to restart".into(),
             format!(
                 "If it takes longer than {LONG_UPDATE_MINUTES} minutes, you can stop waiting for it here."
             ),

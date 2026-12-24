@@ -191,6 +191,7 @@ mod tests {
             }),
             template: None,
             settings: None,
+            design: None,
         }
     }
 

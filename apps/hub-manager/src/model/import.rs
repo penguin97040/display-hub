@@ -18,6 +18,38 @@ pub enum ImportStep {
     Replace(Box<Imported>),
     /// Checked, and ready to add. Its form is [`AddFlow::form`].
     Ready(Box<Imported>),
+    /// It makes a page that the hub, at this version, is too old for.
+    #[allow(dead_code)] // Not made yet.
+    HubTooOld { file: String, hub: String },
+}
+
+/// Where Replace the design has got to.
+#[allow(dead_code)] // Not made yet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReplaceStep {
+    /// The file can't be used.
+    Refused(ReadRefusal),
+    /// Several of its pages have a design: which one? Each is a place in the template's `pages`.
+    Choose(Vec<usize>),
+    /// Checked, and ready. `new_keys` are the figures that the new design wants and the page's old one
+    /// didn't.
+    Ready { new_keys: Vec<String> },
+    /// None of its pages has a design.
+    NoLayout,
+}
+
+/// The Replace the design dialog.
+#[allow(dead_code)] // Not made yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacing {
+    /// The id of the page whose design is replaced.
+    pub page: String,
+    pub title: String,
+    /// The file's name, already through [`hub_templates::quoted`].
+    pub file: String,
+    /// What the file holds. `None` for one that was refused.
+    pub template: Option<Template>,
+    pub step: ReplaceStep,
 }
 
 /// What is still to be done to the templates kept on this computer. It is about them, not the hub, so it
@@ -85,7 +117,10 @@ impl Model {
             && add.helper_page.is_none()
             && add.setup.is_none()
             && add.feed.is_empty()
-            && matches!(add.import, None | Some(ImportStep::Refused { .. }))
+            && matches!(
+                add.import,
+                None | Some(ImportStep::Refused { .. } | ImportStep::HubTooOld { .. })
+            )
     }
 
     pub(super) fn read_template(&mut self, path: PathBuf) -> Option<Op> {

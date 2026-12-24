@@ -1,6 +1,6 @@
 [package]
 name = "hubd"
-version = "0.1.1"
+version = "0.2.0"
 description = "Display Hub service for a Raspberry Pi"
 edition.workspace = true
 license.workspace = true

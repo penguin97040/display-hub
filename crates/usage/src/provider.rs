@@ -106,6 +106,7 @@ pub fn demo_content(service: Service) -> PageContentInput {
     PageContentInput {
         data: Some(meter_data(&figures.metrics)),
         note: figures.note,
+        expect_source: None,
     }
 }
 

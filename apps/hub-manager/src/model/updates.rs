@@ -65,6 +65,8 @@ pub struct InstallJob {
     pub progress: ProgressCell,
     /// The board, from when it restarts: its maker's keys go only while it is in sight.
     pub watch: Watch,
+    /// The id of the display on the hub that this one takes the place of.
+    pub replaces: Option<String>,
 }
 
 impl std::fmt::Debug for InstallJob {
@@ -518,7 +520,7 @@ impl Model {
     /// when it last answered. Not while the hub can't be reached: how it is going isn't known then, and
     /// nothing can be stopped.
     pub fn update_overdue(&self, fw: &DisplayFirmware) -> bool {
-        let (true, Some(r), Some((offer, Phase::Downloading | Phase::Going(_)))) =
+        let (true, Some(r), Some((offer, Phase::Downloading | Phase::Sent | Phase::Going(_)))) =
             (self.can_start_update(), &self.last, &fw.offer)
         else {
             return false;
@@ -1050,6 +1052,7 @@ impl Model {
             wifi: Some(wifi),
             label,
             progress: progress.clone(),
+            replaces: None,
         };
         let op = self.start_asked(
             Busy::Installing { port: port.clone() },
@@ -1466,6 +1469,7 @@ pub(super) mod tests {
             expires_at: ts("2026-11-11T19:50:00Z"),
             updated_at: ts("2026-11-10T19:55:00Z"),
             ended_at: (state == "installed").then(|| ts("2026-11-10T19:58:00Z")),
+            sent_at: None,
         }
     }
 
@@ -1678,6 +1682,7 @@ pub(super) mod tests {
             expires_at: ts("2026-11-11T19:59:00Z"),
             updated_at: ts("2026-11-10T19:59:30Z"),
             ended_at: None,
+            sent_at: None,
         }
     }
 
@@ -1695,7 +1700,7 @@ pub(super) mod tests {
         // Due after 15 seconds, not 30.
         assert!(m.refresh_due(now + std::time::Duration::from_secs(10)).is_none());
         let op = m.refresh_due(now + std::time::Duration::from_secs(16));
-        assert!(matches!(op, Some(Op::Refresh)));
+        assert!(matches!(op, Some(Op::Refresh { .. })));
         m.busy = None;
         assert!(matches!(m.cancel_offer("d"), Some(Op::CancelOffer { display }) if display == "d"));
     }
@@ -2490,6 +2495,7 @@ pub(super) mod tests {
                 after: AfterFlash::Sent(usb_display()),
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );
@@ -2524,6 +2530,7 @@ pub(super) mod tests {
                 after: AfterFlash::Sent(usb_display()),
                 refresh: None,
                 label: MakerName::Failed(refused),
+                grant: None,
             }),
             now,
         );
@@ -2565,6 +2572,7 @@ pub(super) mod tests {
                 },
                 refresh: None,
                 label: MakerName::Failed(refused()),
+                grant: None,
             }),
             now,
         );
@@ -2586,6 +2594,7 @@ pub(super) mod tests {
                 after,
                 refresh: None,
                 label: MakerName::Unreachable,
+                grant: None,
             }),
             now,
         );
@@ -2630,6 +2639,7 @@ pub(super) mod tests {
                 },
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );
@@ -2672,6 +2682,7 @@ pub(super) mod tests {
                 after: AfterFlash::Hub(e),
                 refresh: answered.then(|| m.last.clone().unwrap()),
                 label: MakerName::Done,
+                grant: None,
             };
             m.finish(Ok(installed), now);
             m.online
@@ -2697,6 +2708,7 @@ pub(super) mod tests {
                 after: AfterFlash::Hub(ClientError::Timeout),
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );
@@ -2738,6 +2750,7 @@ pub(super) mod tests {
                 spki_sha256: "ab".repeat(32),
                 server_name: hub_protocol::provisioning::HUB_SERVER_NAME.into(),
             },
+            id: None,
         }
     }
 
@@ -2751,6 +2764,7 @@ pub(super) mod tests {
                 after: AfterFlash::Hub(ClientError::Timeout),
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );
@@ -3802,6 +3816,7 @@ pub(super) mod tests {
                 },
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );
@@ -4015,6 +4030,7 @@ pub(super) mod tests {
                     after: AfterFlash::Hub(e),
                     refresh: None,
                     label: MakerName::Unreachable,
+                    grant: None,
                 }),
                 now,
             );
@@ -4205,6 +4221,7 @@ pub(super) mod tests {
                     after,
                     refresh: None,
                     label: MakerName::Done,
+                    grant: None,
                 }),
                 now,
             );
@@ -4237,6 +4254,7 @@ pub(super) mod tests {
                 after: AfterFlash::Sent(usb_display()),
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );
@@ -4312,6 +4330,7 @@ pub(super) mod tests {
                 after: AfterFlash::Sent(usb_display()),
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );
@@ -4354,6 +4373,7 @@ pub(super) mod tests {
             },
             refresh: None,
             label: MakerName::Done,
+            grant: None,
         }
     }
 
@@ -4441,6 +4461,7 @@ pub(super) mod tests {
                 after: AfterFlash::Sent(usb_display()),
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );

@@ -51,14 +51,15 @@
             "maxLength": 48
           },
           "kind": {
-            "description": "A ready-made shape (meter, big_number, text or list), or a custom kind such as nearby-flights/1. The version is part of a custom kind.",
+            "description": "A ready-made shape (meter, big_number, text, list or layout), or a custom kind such as nearby-flights/1. The version is part of a custom kind.",
             "oneOf": [
               {
                 "enum": [
                   "meter",
                   "big_number",
                   "text",
-                  "list"
+                  "list",
+                  "layout"
                 ]
               },
               {
@@ -212,6 +213,25 @@
                     "properties": {
                       "data": {
                         "$ref": "#/$defs/list"
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "layout"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "data": {
+                        "$ref": "#/$defs/layout"
                       }
                     }
                   }
@@ -422,6 +442,12 @@
           }
         }
       }
+    },
+    "layout": {
+      "type": "object",
+      "required": [
+        "parts"
+      ]
     }
   }
 }

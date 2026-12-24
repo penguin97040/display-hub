@@ -210,6 +210,7 @@ async fn refresh(s: &Session) -> Result<Refresh, Failure> {
         ticks,
         firmware,
         firmware_error,
+        used: HashMap::new(),
     })
 }
 
@@ -369,7 +370,10 @@ fn provision_installed(
     job: &InstallJob,
 ) -> AfterFlash {
     job.watch.begin(Moment::of(Instant::now()));
-    let grant = match rt.block_on(s.client.new_enrolment(&s.token, &job.name)) {
+    let grant = match rt.block_on(
+        s.client
+            .new_enrolment(&s.token, &job.name, job.replaces.as_deref()),
+    ) {
         Ok(g) => g,
         Err(e) => return AfterFlash::Hub(e),
     };
@@ -439,7 +443,8 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 refresh: refresh_after(&session).await,
             })
         }
-        Op::Refresh => {
+        // Which display used each of `codes` isn't asked yet.
+        Op::Refresh { codes: _ } => {
             let unread = ctx.clone();
             blocking(move || unread.read_again()).await?;
             Ok(Outcome::Refreshed(Some(refresh(&ctx.session()?).await?)))
@@ -528,11 +533,39 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 .map_err(c)?;
             Ok(Outcome::Refreshed(refresh_after(&s).await))
         }
-        Op::NewEnrolment { name } => {
+        Op::NewEnrolment { name, replaces } => {
             let s = ctx.session()?;
-            let grant = s.client.new_enrolment(&s.token, &name).await.map_err(c)?;
+            let grant = s
+                .client
+                .new_enrolment(&s.token, &name, replaces.as_deref())
+                .await
+                .map_err(c)?;
             Ok(Outcome::Enrolment {
                 grant,
+                refresh: refresh_after(&s).await,
+            })
+        }
+        Op::ReplaceDesign {
+            page,
+            design,
+            template,
+        } => {
+            let s = ctx.session()?;
+            let change = hub_core::api::PageChange {
+                design: Some(design),
+                template: Some(template),
+                ..Default::default()
+            };
+            let page = s.client.change_page(&s.token, &page, &change).await.map_err(c)?;
+            Ok(Outcome::DesignReplaced {
+                page: Box::new(page),
+                refresh: refresh_after(&s).await,
+            })
+        }
+        Op::RenameDisplay { id, name } => {
+            let s = ctx.session()?;
+            s.client.rename_display(&s.token, &id, &name).await.map_err(c)?;
+            Ok(Outcome::DisplayRenamed {
                 refresh: refresh_after(&s).await,
             })
         }
@@ -737,6 +770,7 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 after,
                 refresh: refresh_after(&s).await,
                 label,
+                grant: None,
             })
         }
     }
@@ -1853,7 +1887,7 @@ mod tests {
         let (store, ctx, _) = started_without_a_store(dir.path(), true, 9);
         store.works.store(true, Ordering::Relaxed);
         execute(ctx.clone(), Op::Forget).await.unwrap();
-        let after = execute(ctx, Op::Refresh).await;
+        let after = execute(ctx, Op::Refresh { codes: Vec::new() }).await;
         assert!(matches!(after, Err(Failure::Client(_))));
     }
 

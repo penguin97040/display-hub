@@ -58,6 +58,7 @@ impl NewSubscription {
             stale_after_seconds: None,
             template: None,
             settings: None,
+            design: None,
         }
     }
 }
@@ -85,6 +86,7 @@ impl ManualFigures {
         Ok(PageContentInput {
             data: Some(meter_data(&metrics)),
             note: self.note.clone(),
+            expect_source: None,
         })
     }
 }

@@ -197,6 +197,9 @@ pub enum Screen {
     /// A page of this title whose kind this app doesn't know, for no display in particular: what draws it
     /// is the firmware of the displays that do.
     OwnDesign(SharedString),
+    /// The display is installing an update.
+    #[allow(dead_code)] // Not shown yet.
+    Updating,
     #[cfg_attr(not(feature = "dev-gallery"), allow(dead_code))]
     Planned(Planned),
 }
@@ -617,9 +620,9 @@ impl Pen<'_> {
 
     fn page(&self, s: &Showing) -> Drawing {
         let page = &s.page;
-        // A custom kind is well formed, but no firmware draws one yet.
+        // A custom kind is well formed, but no firmware draws one yet. Nor is a layout drawn here yet.
         let content = match page.content() {
-            Ok(Some(PageContent::Custom { .. })) => Err(CantShow::UnknownKind),
+            Ok(Some(PageContent::Custom { .. } | PageContent::Layout(_))) => Err(CantShow::UnknownKind),
             other => other,
         };
         let label = content.is_ok().then(|| quality_label(page.data_quality));
@@ -632,7 +635,7 @@ impl Pen<'_> {
             Ok(Some(PageContent::BigNumber(b))) => self.big_number(b, width, height),
             Ok(Some(PageContent::Text(t))) => self.text(t, width),
             Ok(Some(PageContent::List(l))) => self.list(l, width),
-            Ok(Some(PageContent::Custom { .. })) => Column::default(),
+            Ok(Some(PageContent::Custom { .. } | PageContent::Layout(_))) => Column::default(),
             Ok(None) => {
                 let why = page.note.as_deref().unwrap_or("No data available");
                 self.lines(&[(why, colour::TEXT)], width)
@@ -838,6 +841,8 @@ impl Pen<'_> {
             Screen::Page(s) => self.page(s),
             Screen::OwnDesign(title) => self.own_design(title),
             Screen::NoPages(status) => self.no_pages(status.as_ref()),
+            // Not drawn yet: a blank screen.
+            Screen::Updating => Drawing::default(),
             Screen::Planned(p) => self.planned(p),
         }
     }
@@ -891,7 +896,9 @@ pub fn preview(id: impl Into<SharedString>, screen: &Screen, scale: f32, window:
         Screen::NoPages(_) => "Preview of a display with no pages".to_string(),
         Screen::OwnDesign(title) => format!("No preview of {title}"),
         Screen::Planned(Planned::Weather { .. }) => "Preview of Weather".to_string(),
-        Screen::Planned(Planned::Updating { .. }) => "The display's screen while it updates".to_string(),
+        Screen::Updating | Screen::Planned(Planned::Updating { .. }) => {
+            "The display's screen while it updates".to_string()
+        }
     };
     let s = |v: f32| px(v * scale);
     let rim = |out: f32, colour: u32| {

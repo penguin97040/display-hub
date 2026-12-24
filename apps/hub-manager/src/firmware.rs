@@ -323,9 +323,12 @@ pub enum Phase {
     ///
     /// Later: a third step, "Sent. Waiting for the display to restart", once an offer says when the hub
     /// handed over the last byte, and a hub marks an offer `downloading` when the download request arrives.
-    /// It is a phase of its own after this one, for offers with that time only: `updating_band` in
+    /// It is a phase of its own after this one ([`Phase::Sent`]), for offers with that time only: `updating_band` in
     /// `app/displays.rs` then has three steps for a hub that reports it, and still two for one that doesn't.
     Downloading,
+    /// The hub has handed over the last byte, and the display hasn't said how it went. Only from a hub
+    /// that notes when that was.
+    Sent,
     Installed,
     Refused(ReportReason),
     Failed(ReportReason),
@@ -343,7 +346,10 @@ pub enum Phase {
 impl Phase {
     /// Whether the offer is still open, so it can be cancelled and the app keeps checking.
     pub fn is_open(&self) -> bool {
-        matches!(self, Phase::Waiting | Phase::Downloading | Phase::Going(_))
+        matches!(
+            self,
+            Phase::Waiting | Phase::Downloading | Phase::Sent | Phase::Going(_)
+        )
     }
 
     pub fn is_problem(&self) -> bool {
@@ -364,6 +370,7 @@ fn reason(r: &Option<String>) -> ReportReason {
 pub fn phase(offer: &FirmwareOfferView) -> Phase {
     match offer.state.as_str() {
         "offered" => Phase::Waiting,
+        "downloading" if offer.sent_at.is_some() => Phase::Sent,
         "downloading" => Phase::Downloading,
         "installed" => Phase::Installed,
         "refused" => Phase::Refused(reason(&offer.reason)),
@@ -374,6 +381,25 @@ pub fn phase(offer: &FirmwareOfferView) -> Phase {
         other if offer.ended_at.is_none() => Phase::Going(other.to_string()),
         other => Phase::Unknown(other.to_string()),
     }
+}
+
+/// Whether a display can show a Custom layout page, going by what it last reported.
+#[allow(dead_code)] // Not asked yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowsLayout {
+    Yes,
+    /// It is ours, with firmware older than 0.2.0.
+    NeedsUpdate,
+    /// Its firmware comes from another maker.
+    CantTell,
+    /// It has never checked in.
+    NotSeen,
+}
+
+#[allow(dead_code)] // Not asked yet.
+pub fn can_show_layout(_d: &DisplayView) -> ShowsLayout {
+    // Not written yet: nothing is said about a display that hasn't been seen.
+    ShowsLayout::NotSeen
 }
 
 /// How long after a display says it is starting an update someone may stop waiting for it. One that goes well
@@ -460,7 +486,7 @@ impl DisplayFirmware {
     /// The display itself has started on the update, and says so on its screen. An offer that only
     /// waits is something it hasn't heard of yet.
     pub fn started(&self) -> bool {
-        matches!(self.offer, Some((_, Phase::Downloading)))
+        matches!(self.offer, Some((_, Phase::Downloading | Phase::Sent)))
     }
 
     /// Whether it matters that updates are paused: one is waiting to start, or could be started.
@@ -538,7 +564,7 @@ fn refused_by_this_firmware(d: &DisplayView, offer: &FirmwareOfferView) -> bool 
 fn under_way(offer: &FirmwareOfferView, last_seen: Option<Timestamp>) -> UnderWay {
     match phase(offer) {
         Phase::Waiting => UnderWay::Maybe,
-        Phase::Downloading | Phase::Going(_) => UnderWay::Started,
+        Phase::Downloading | Phase::Sent | Phase::Going(_) => UnderWay::Started,
         Phase::Cancelled(_) => {
             let seen_since = offer.ended_at.zip(last_seen).is_some_and(|(end, at)| at > end);
             match (seen_since, &offer.reported_version) {
@@ -1558,6 +1584,7 @@ pub(crate) mod tests {
             expires_at: ts("2026-11-18T09:00:00Z"),
             updated_at: ts(updated),
             ended_at: None,
+            sent_at: None,
         }
     }
 

@@ -5,6 +5,7 @@ pub mod api;
 pub mod build;
 pub mod clock;
 pub mod freshness;
+pub mod layout;
 pub mod model;
 
 pub use build::build_snapshot;

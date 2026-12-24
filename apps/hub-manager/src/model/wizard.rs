@@ -1474,6 +1474,7 @@ mod tests {
                 spki_sha256: "ab".repeat(32),
                 server_name: hub_protocol::provisioning::HUB_SERVER_NAME.into(),
             },
+            id: None,
         }
     }
 
@@ -2008,6 +2009,7 @@ mod tests {
                 after: AfterFlash::Hub(ClientError::Timeout),
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             }),
             now,
         );
@@ -2441,6 +2443,7 @@ mod tests {
             after,
             refresh: None,
             label: crate::model::MakerName::Done,
+            grant: None,
         };
         m.finish(Ok(installed(after)), now);
         m.set_up_another();
@@ -2496,6 +2499,7 @@ mod tests {
             after,
             refresh,
             label: crate::model::MakerName::Done,
+            grant: None,
         })
     }
 

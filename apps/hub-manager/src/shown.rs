@@ -6,7 +6,9 @@
 
 use hub_core::freshness::short_duration;
 use hub_core::Source;
-use hub_protocol::shapes::{classify_kind, KindClass, KIND_BIG_NUMBER, KIND_LIST, KIND_METER, KIND_TEXT};
+use hub_protocol::shapes::{
+    classify_kind, KindClass, KIND_BIG_NUMBER, KIND_LAYOUT, KIND_LIST, KIND_METER, KIND_TEXT,
+};
 use hub_protocol::{BigNumber, List, Meter, PageContent, TextBlock, Timestamp};
 use serde_json::Value;
 
@@ -58,7 +60,8 @@ impl Shown {
             },
             PageContent::Text(t) => Shown::Text(t.text.clone()),
             PageContent::List(l) => Shown::list(l),
-            PageContent::Custom { .. } => Shown::Custom,
+            // Its words aren't read out yet.
+            PageContent::Layout(_) | PageContent::Custom { .. } => Shown::Custom,
         }
     }
 
@@ -80,6 +83,7 @@ impl Shown {
                         }
                         KIND_TEXT => PageContent::Text(serde_json::from_value::<TextBlock>(v).ok()?),
                         KIND_LIST => PageContent::List(serde_json::from_value::<List>(v).ok()?),
+                        KIND_LAYOUT => PageContent::Layout(hub_protocol::layout::read(data).ok()?),
                         _ => return None,
                     })
                 };
@@ -186,6 +190,7 @@ pub fn kind_label(kind: &str) -> String {
         KIND_BIG_NUMBER => "Big number".into(),
         KIND_TEXT => "Short text".into(),
         KIND_LIST => "List".into(),
+        KIND_LAYOUT => "Custom layout".into(),
         // Its code is for its maker: shown apart from this, where it is shown at all.
         _ => "Own design".into(),
     }

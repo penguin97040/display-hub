@@ -122,6 +122,7 @@ fn sample(clock: &dyn Clock, id: &str, title: &str, source: Source, shares: &[(f
         }),
         template: None,
         settings: None,
+        design: None,
     }
 }
 

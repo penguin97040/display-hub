@@ -27,6 +27,7 @@ fn meter(feed: &str, source: Source) -> NewPage {
         stale_after_seconds: None,
         template: None,
         settings: None,
+        design: None,
     }
 }
 
@@ -39,6 +40,7 @@ fn content(data: Value) -> PageContentInput {
     PageContentInput {
         data: Some(data),
         note: None,
+        expect_source: None,
     }
 }
 
@@ -137,7 +139,7 @@ fn info(rev: &str) -> DeviceInfo {
 }
 
 async fn enrolled(r: &Running, admin: &str, name: &str) -> (String, String) {
-    let grant = r.client().new_enrolment(admin, name).await.unwrap();
+    let grant = r.client().new_enrolment(admin, name, None).await.unwrap();
     let e = r.client().enrol(&grant.secret, info("simulated")).await.unwrap();
     (e.device_id, e.device_token)
 }
@@ -239,7 +241,7 @@ async fn enrolled_displays_see_pages_and_codes_work_once() {
     ] {
         add_meter(&c, &admin, feed, source).await;
     }
-    let grant = c.new_enrolment(&admin, "Desk").await.unwrap();
+    let grant = c.new_enrolment(&admin, "Desk", None).await.unwrap();
     let e = c.enrol(&grant.secret, info("simulated")).await.unwrap();
     assert!(e.device_token.starts_with("dhd_"));
 
@@ -258,7 +260,7 @@ async fn enrolled_displays_see_pages_and_codes_work_once() {
     assert_eq!(code(&again), Some(ErrorCode::EnrolmentUsed));
     assert_eq!(again.code().unwrap().action(), ErrorAction::Reprovision);
 
-    let late = c.new_enrolment(&admin, "Kitchen").await.unwrap();
+    let late = c.new_enrolment(&admin, "Kitchen", None).await.unwrap();
     clock.advance(601);
     let e2 = c.enrol(&late.secret, info("simulated")).await.unwrap_err();
     assert_eq!(code(&e2), Some(ErrorCode::EnrolmentExpired));
@@ -280,7 +282,7 @@ async fn a_display_that_missed_its_enrolment_answer_can_retry() {
     let r = Running::start(dir.path(), &clock).await;
     let admin = r.admin().await;
     let c = r.client();
-    let grant = c.new_enrolment(&admin, "Desk").await.unwrap();
+    let grant = c.new_enrolment(&admin, "Desk", None).await.unwrap();
     let lost = c.enrol(&grant.secret, info("simulated")).await.unwrap();
     clock.advance(15);
     let again = c.enrol(&grant.secret, info("simulated")).await.unwrap();
@@ -316,7 +318,7 @@ async fn an_enrolment_is_answered_again_at_most_five_times() {
     let r = Running::start(dir.path(), &clock).await;
     let admin = r.admin().await;
     let c = r.client();
-    let grant = c.new_enrolment(&admin, "Desk").await.unwrap();
+    let grant = c.new_enrolment(&admin, "Desk", None).await.unwrap();
     let first = c.enrol(&grant.secret, info("simulated")).await.unwrap();
     let mut last = first.device_token.clone();
     for _ in 0..5 {
@@ -344,7 +346,7 @@ async fn late_different_or_removed_displays_cant_retry_an_enrolment() {
     let c = r.client();
 
     // Too late.
-    let grant = c.new_enrolment(&admin, "Late").await.unwrap();
+    let grant = c.new_enrolment(&admin, "Late", None).await.unwrap();
     let late = c.enrol(&grant.secret, info("simulated")).await.unwrap();
     clock.advance(hubd::api::ENROL_RETRY_WINDOW_SECONDS);
     let e = c.enrol(&grant.secret, info("simulated")).await.unwrap_err();
@@ -360,7 +362,7 @@ async fn late_different_or_removed_displays_cant_retry_an_enrolment() {
         },
         info("waveshare-amoled-1.8-v2"),
     ] {
-        let grant = c.new_enrolment(&admin, "Kitchen").await.unwrap();
+        let grant = c.new_enrolment(&admin, "Kitchen", None).await.unwrap();
         let first = c.enrol(&grant.secret, info("simulated")).await.unwrap();
         let e = c.enrol(&grant.secret, other).await.unwrap_err();
         assert_eq!(code(&e), Some(ErrorCode::EnrolmentUsed));
@@ -369,7 +371,7 @@ async fn late_different_or_removed_displays_cant_retry_an_enrolment() {
     assert_eq!(alarms(&r), 3);
 
     // A display the owner has removed.
-    let grant = c.new_enrolment(&admin, "Removed").await.unwrap();
+    let grant = c.new_enrolment(&admin, "Removed", None).await.unwrap();
     let gone = c.enrol(&grant.secret, info("simulated")).await.unwrap();
     c.revoke_display(&admin, &gone.device_id).await.unwrap();
     let e = c.enrol(&grant.secret, info("simulated")).await.unwrap_err();
@@ -447,6 +449,7 @@ async fn admin_changes_reach_the_next_snapshot() {
     let typed = PageContentInput {
         data: Some(bar(33.3)),
         note: Some("Typed in".into()),
+        expect_source: None,
     };
     c.set_page_content(&admin, "garden", &typed).await.unwrap();
 
@@ -502,7 +505,7 @@ async fn roles_are_separate() {
     for e in [
         c.status(&device).await.unwrap_err(),
         c.pages(&device).await.unwrap_err(),
-        c.new_enrolment(&device, "Sneaky").await.unwrap_err(),
+        c.new_enrolment(&device, "Sneaky", None).await.unwrap_err(),
         c.displays(&device).await.unwrap_err(),
     ] {
         assert!(matches!(e, ClientError::Status { status: 403, .. }), "{e:?}");
@@ -761,6 +764,7 @@ async fn serde_jsons_private_names_are_refused_in_page_data_and_settings() {
         stale_after_seconds: None,
         template: None,
         settings: json!({"bed": "north"}).as_object().cloned(),
+        design: None,
     };
     c.add_page(&admin, &page("garden", Source::Helper, Some("garden")))
         .await
@@ -1351,6 +1355,7 @@ async fn a_feed_write_is_all_or_nothing_across_its_pages() {
         stale_after_seconds: None,
         template: None,
         settings: None,
+        design: None,
     };
     c.add_page(&admin, &text_page("s", "S")).await.unwrap();
     c.add_page(
@@ -1532,6 +1537,7 @@ async fn pages_of_any_kind_through_the_admin_api() {
         stale_after_seconds: None,
         template: None,
         settings: None,
+        design: None,
     };
     let fed = add_meter(&c, &admin, "garden", Source::Helper).await;
     let flights = c
@@ -1570,6 +1576,7 @@ async fn pages_of_any_kind_through_the_admin_api() {
     let set = |data: serde_json::Value| PageContentInput {
         data: Some(data),
         note: Some("  Seen from the deck ".into()),
+        expect_source: None,
     };
     let stored = c
         .set_page_content(&admin, &flights.id, &set(data.clone()))
@@ -1675,6 +1682,7 @@ async fn the_admin_api_keeps_its_page_rules() {
         stale_after_seconds: None,
         template: None,
         settings: None,
+        design: None,
     };
     let refused = |e: ClientError, words: &str| {
         assert_eq!(code(&e), Some(ErrorCode::BadRequest), "{e}");

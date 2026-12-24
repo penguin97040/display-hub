@@ -65,6 +65,9 @@ impl Manager {
         if self.model.fw.publisher_open && self.model.section == Section::Settings {
             return Some(self.publisher_dialog());
         }
+        if self.model.rename.is_some() {
+            return self.rename_dialog();
+        }
         match self.over.clone()? {
             Over::Versions(display) => self.versions_dialog(&display),
             Over::Details(display) => self.details_dialog(&display),

@@ -115,6 +115,8 @@ fn render_page(page: &Page, n: usize, total: usize, generated_at: Timestamp, hel
         PageContent::BigNumber(b) => draw_big_number(b, &mut out),
         PageContent::Text(t) => out.extend(wrap(&t.text, WIDTH - 2).into_iter().map(|l| format!("  {l}"))),
         PageContent::List(l) => draw_list(l, &mut out),
+        // Not drawn yet: `drawable` makes one a card.
+        PageContent::Layout(_) => {}
         PageContent::Custom { .. } => unreachable!("drawable turns custom kinds into cards"),
     }
     let age = match fresh {
@@ -129,11 +131,11 @@ fn render_page(page: &Page, n: usize, total: usize, generated_at: Timestamp, hel
     out
 }
 
-/// What this display can draw for a page. It knows the four ready-made shapes and no custom kinds,
-/// so a custom kind is a card, as it is on any display whose firmware doesn't know it.
+/// What this display can draw for a page. It knows four of the ready-made shapes, not `layout` yet,
+/// and no custom kinds, so a custom kind is a card, as it is on any display whose firmware doesn't know it.
 pub fn drawable(page: &Page) -> Result<Option<PageContent>, CantShow> {
     match page.content()? {
-        Some(PageContent::Custom { .. }) => Err(CantShow::UnknownKind),
+        Some(PageContent::Custom { .. } | PageContent::Layout(_)) => Err(CantShow::UnknownKind),
         other => Ok(other),
     }
 }

@@ -59,7 +59,7 @@ async fn a_bundle_enrols_the_display_which_then_follows_the_hub() {
             .await
             .unwrap();
     }
-    let grant = manager.new_enrolment(&admin, "Desk").await.unwrap();
+    let grant = manager.new_enrolment(&admin, "Desk", None).await.unwrap();
     // The first host is a dead address, as a stale DHCP lease would be; the display tries the next.
     let bundle =
         hub_client::provisioning::bundle(&grant, vec!["127.0.0.2".into(), "127.0.0.1".into()], port, None)

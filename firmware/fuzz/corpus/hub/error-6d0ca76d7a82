@@ -1,0 +1,6 @@
+‘{
+  "error": {
+    "code": "token_revoked",
+    "message": "This display was removed from the hub. Set it up again with the app."
+  }
+}

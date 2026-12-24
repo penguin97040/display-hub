@@ -83,7 +83,7 @@ impl Running {
         rev: &str,
         firmware: Option<FirmwareInfo>,
     ) -> (String, String) {
-        let grant = self.client().new_enrolment(admin, name).await.unwrap();
+        let grant = self.client().new_enrolment(admin, name, None).await.unwrap();
         let e = self
             .client()
             .enrol(
@@ -1853,7 +1853,7 @@ async fn attempts_left_is_shown_and_never_blocks_an_offer() {
     // The display refills within hours, and the offer lasts a day.
     c.offer_firmware(&admin, &desk, &pkg.package_id).await.unwrap();
     // Out of range, the firmware member is dropped and the rest kept, as for any bad report.
-    let grant = c.new_enrolment(&admin, "Odd").await.unwrap();
+    let grant = c.new_enrolment(&admin, "Odd", None).await.unwrap();
     c.enrol(
         &grant.secret,
         DeviceInfo {

@@ -49,7 +49,7 @@ pub struct Page {
     /// Stable across snapshots, so a display can keep its place when pages are reordered.
     pub id: String,
     pub title: String,
-    /// A ready-made shape (`meter`, `big_number`, `text` or `list`) or a custom kind such as
+    /// A ready-made shape (`meter`, `big_number`, `text`, `list` or `layout`) or a custom kind such as
     /// `nearby-flights/1`. Read it with [`Page::content`].
     pub kind: String,
     pub data_quality: DataQuality,
@@ -252,7 +252,7 @@ impl Snapshot {
                 out.push(v(
                     format!("{p}.kind"),
                     format!(
-                        "must be meter, big_number, text, list or a custom kind like \"name/1\" ({MAX_KIND_LEN} characters at most)"
+                        "must be meter, big_number, text, list, layout or a custom kind like \"name/1\" ({MAX_KIND_LEN} characters at most)"
                     ),
                 ));
             }

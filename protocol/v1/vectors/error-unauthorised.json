@@ -5,7 +5,7 @@
   "description": "No usable credential: a fault, not a reason to forget the hub.",
   "response": {
     "status": 401,
-    "body": "{\"error\":{\"code\":\"unauthorised\",\"message\":\"The hub doesn't recognise this credential.\"}}"
+    "body": "{\"error\":{\"code\":\"unauthorised\",\"message\":\"The hub couldn't tell who sent this request.\"}}"
   },
   "held_seconds": 0,
   "expect": {

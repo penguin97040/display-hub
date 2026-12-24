@@ -1,6 +1,6 @@
 {
   "error": {
     "code": "token_revoked",
-    "message": "This display's access was revoked. Set it up again from the desktop manager."
+    "message": "This display was removed from the hub. Set it up again with the app."
   }
 }

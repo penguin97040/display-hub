@@ -98,6 +98,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                                    DH_MAX_LIST_TEXT_CHARS);
                 }
                 break;
+            case DH_SHAPE_LAYOUT:
+                CHECK(c->u.layout.count >= 1 && c->u.layout.count <= DH_LAYOUT_MAX_PARTS);
+                break;
             case DH_SHAPE_CUSTOM:
                 CHECK(c->u.custom.data_offset < size);
                 CHECK(c->u.custom.data_length <= size - c->u.custom.data_offset);

@@ -219,6 +219,7 @@ impl Manager {
             }
             FieldId::SignerLabel => self.model.save_label(),
             FieldId::PublisherLabel => self.model.create_publisher(),
+            FieldId::DisplayName => self.model.save_rename(),
         };
         self.run(op, cx);
     }
@@ -688,6 +689,7 @@ impl View for Manager {
             FieldId::InstallMaker => &mut m.enrol.maker,
             FieldId::SignerLabel => &mut m.fw.label_edit.as_mut()?.field,
             FieldId::PublisherLabel => &mut m.fw.publisher_label,
+            FieldId::DisplayName => &mut m.rename.as_mut()?.name,
         })
     }
 

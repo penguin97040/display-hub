@@ -441,6 +441,9 @@ impl HubClient {
             source: change.source,
             stale_after_seconds: None,
             settings: None,
+            design: None,
+            template: None,
+            content: None,
         };
         let page = self.change_page(token, id, &change).await?;
         let view = as_usage(page)?;
@@ -500,14 +503,51 @@ impl HubClient {
             .await
     }
 
-    pub async fn new_enrolment(&self, token: &str, name: &str) -> Result<EnrolmentGrant, ClientError> {
+    /// `PUT /v1/admin/devices/{id}/name`.
+    pub async fn rename_display(&self, token: &str, id: &str, name: &str) -> Result<(), ClientError> {
+        let body = DisplayName {
+            name: name.to_string(),
+        };
+        self.send(
+            self.request(
+                Method::PUT,
+                &format!("v1/admin/devices/{}/name", seg(id)),
+                Some(token),
+            )
+            .json(&body),
+            8192,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// `POST /v1/admin/enrolments`. `replaces` is the id of a display that the new one takes the
+    /// place of, once it has used the secret.
+    pub async fn new_enrolment(
+        &self,
+        token: &str,
+        name: &str,
+        replaces: Option<&str>,
+    ) -> Result<EnrolmentGrant, ClientError> {
         self.call(
             Method::POST,
             "v1/admin/enrolments",
             token,
             Some(&NewEnrolment {
                 name: name.to_string(),
+                replaces: replaces.map(str::to_string),
             }),
+        )
+        .await
+    }
+
+    /// `GET /v1/admin/enrolments/{id}`: which display used a grant's secret, by the grant's id.
+    pub async fn enrolment(&self, token: &str, id: &str) -> Result<EnrolmentView, ClientError> {
+        self.call(
+            Method::GET,
+            &format!("v1/admin/enrolments/{}", seg(id)),
+            token,
+            None::<&()>,
         )
         .await
     }

@@ -3,8 +3,9 @@
 //! Every route except health, pairing and enrolment needs a bearer token, and each token works
 //! only for its own role. The token is checked before the request's body is read. A display's
 //! identity comes from its token, never from the request.
-//! The firmware routes are in [`firmware`].
+//! The firmware routes are in [`firmware`], and setting up and naming displays in [`displays`].
 
+mod displays;
 mod firmware;
 
 use std::collections::HashMap;
@@ -193,57 +194,6 @@ impl Hub {
         self.enrol_grace.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Enrols a display with the code whose hash is `code`, or answers a display that never
-    /// received its first answer again. The record of recent enrolments stays locked throughout,
-    /// so two retries at once can't both be answered.
-    #[allow(clippy::too_many_arguments)]
-    fn enrol(
-        &self,
-        s: &Store,
-        code: &[u8; 32],
-        id: &str,
-        token_hash: &[u8; 32],
-        info: &DeviceInfo,
-        ip: IpAddr,
-        now: Timestamp,
-    ) -> Result<Enrolment, StoreError> {
-        let mut grace = self.enrol_grace();
-        grace.retain(|_, g| within_window(g.first_used, now));
-        match s.enrol_device(code, id, token_hash, info, ip, now)?.0 {
-            CodeUse::Accepted => {
-                grace.insert(
-                    *code,
-                    EnrolGrace {
-                        device: id.to_string(),
-                        token_hash: *token_hash,
-                        ip,
-                        device_type: info.device_type.clone(),
-                        hardware_revision: info.hardware_revision.clone(),
-                        first_used: now,
-                        reissues: 0,
-                    },
-                );
-                Ok(Enrolment::New(id.to_string()))
-            }
-            CodeUse::Unknown => Ok(Enrolment::Unknown),
-            CodeUse::AlreadyUsed => {
-                let Some(first) = grace.get_mut(code) else {
-                    return Ok(Enrolment::Used);
-                };
-                if may_reissue(first, ip, info, now)
-                    && s.reissue_device(&first.device, &first.token_hash, token_hash, info, ip, now)?
-                {
-                    first.token_hash = *token_hash;
-                    first.reissues += 1;
-                    return Ok(Enrolment::Reissued(first.device.clone()));
-                }
-                // Refused, and the alarm is raised. The record stays: whoever was refused couldn't
-                // have been answered anyway, and the display may still retry from its own address.
-                Ok(Enrolment::Used)
-            }
-        }
-    }
-
     /// Writes buffered last-seen times to the database.
     pub fn flush_seen(&self) -> Result<(), StoreError> {
         let batch: Vec<_> = self
@@ -278,23 +228,6 @@ impl Hub {
         )?;
         self.store.audit(now, "admin_pairing_issued", label)?;
         Ok(raw)
-    }
-
-    /// Issues a one-time enrolment secret for a new display, for the manager or `hubd display-bundle`.
-    pub fn new_enrolment_grant(&self, name: &str, by: &str) -> Result<EnrolmentGrant, StoreError> {
-        let name = clean_title(name).unwrap_or_else(|| "Display".into());
-        let (_, code) = new_code();
-        let now = self.clock.now();
-        let expires = now.plus_seconds(CODE_LIFETIME_SECONDS);
-        self.store
-            .add_code(&hash(code.expose()), "device-enrol", &name, now, expires)?;
-        self.store
-            .audit(now, "enrolment_issued", &format!("{name} by {by}"))?;
-        Ok(EnrolmentGrant {
-            secret: code.expose().to_string(),
-            expires_at: expires,
-            identity: self.identity.info(),
-        })
     }
 
     /// Issues a one-time secret for a helper that may send to `feeds`, which the caller has checked
@@ -460,12 +393,12 @@ async fn authenticate(
     let Some(cred) = cred else {
         return Err(fail(
             ErrorCode::Unauthorised,
-            "The hub doesn't recognise this credential.",
+            "The hub couldn't tell who sent this request.",
         ));
     };
     if cred.revoked {
         let msg = match cred.role {
-            Role::Device => "This display's access was revoked. Set it up again from the desktop manager.",
+            Role::Device => "This display was removed from the hub. Set it up again with the app.",
             Role::Admin => "This admin access was revoked. Connect again with a new pairing code: run `hubd pair-admin` on the hub.",
             Role::Helper => "This helper's access was revoked. Set it up again from the desktop app.",
             Role::Publisher => {
@@ -595,7 +528,9 @@ pub fn router(hub: AppState) -> Router {
             "/v1/admin/devices/{id}/pages",
             get(display_pages).put(set_display_pages),
         )
-        .route("/v1/admin/enrolments", post(new_enrolment))
+        .route("/v1/admin/devices/{id}/name", put(displays::rename))
+        .route("/v1/admin/enrolments", post(displays::new_enrolment))
+        .route("/v1/admin/enrolments/{id}", get(displays::enrolment))
         .route("/v1/admin/preview-snapshot", get(preview_snapshot))
         .route("/v1/admin/helpers", get(list_helpers).post(new_helper))
         .route("/v1/admin/helpers/{id}", delete(revoke_helper))
@@ -1086,6 +1021,7 @@ async fn add_page(
         content: None,
         template: req.template,
         settings,
+        design: None,
     };
     let (p2, now) = (page.clone(), hub.clock.now());
     db(&hub, move |s| s.add_page(&p2, now)).await?;
@@ -1396,6 +1332,7 @@ async fn put_feed(
         content: None,
         template: None,
         settings: None,
+        design: None,
     };
     check_content(&stand_in, &req.data, &note, quality, now)?;
     let content = StoredContent {
@@ -1418,6 +1355,8 @@ async fn put_feed(
     Ok(Json(FeedAccepted {
         updated: written.updated,
         skipped: written.skipped,
+        missing: Vec::new(),
+        unused: Vec::new(),
     }))
 }
 
@@ -1569,17 +1508,6 @@ async fn revoke_device(
     }
 }
 
-async fn new_enrolment(
-    State(hub): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    body: SignedInJson<NewEnrolment>,
-) -> Result<(StatusCode, Json<EnrolmentGrant>), ApiError> {
-    let (admin, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
-    let h = hub.clone();
-    let grant = db(&hub, move |_| h.new_enrolment_grant(&req.name, &admin)).await?;
-    Ok((StatusCode::CREATED, Json(grant)))
-}
-
 /// `GET /v1/admin/preview-snapshot[?display=<id>]`.
 #[derive(serde::Deserialize)]
 struct PreviewQuery {
@@ -1678,7 +1606,7 @@ mod tests {
             Arc::new(clock.clone()),
             Config::default(),
         );
-        let grant = hub.new_enrolment_grant("Desk", "a-1").unwrap();
+        let grant = hub.new_enrolment_grant("Desk", None, "a-1").unwrap();
         let code = hash(&grant.secret);
         let (here, there): (IpAddr, IpAddr) =
             ("192.168.1.20".parse().unwrap(), "192.168.1.30".parse().unwrap());
@@ -1720,12 +1648,12 @@ mod tests {
         );
         let ip: IpAddr = "192.168.1.20".parse().unwrap();
         let display = info("llm-usage-display", "v2");
-        let first = hash(&hub.new_enrolment_grant("One", "a-1").unwrap().secret);
+        let first = hash(&hub.new_enrolment_grant("One", None, "a-1").unwrap().secret);
         hub.enrol(&hub.store, &first, "d-1", &[1; 32], &display, ip, clock.now())
             .unwrap();
         assert_eq!(hub.enrol_grace().len(), 1);
         clock.advance(ENROL_RETRY_WINDOW_SECONDS);
-        let second = hash(&hub.new_enrolment_grant("Two", "a-1").unwrap().secret);
+        let second = hash(&hub.new_enrolment_grant("Two", None, "a-1").unwrap().secret);
         hub.enrol(&hub.store, &second, "d-2", &[2; 32], &display, ip, clock.now())
             .unwrap();
         let left: Vec<String> = hub.enrol_grace().values().map(|g| g.device.clone()).collect();

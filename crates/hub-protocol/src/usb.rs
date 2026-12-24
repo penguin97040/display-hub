@@ -14,6 +14,8 @@ pub const BAUD_RATE: u32 = 115_200;
 pub const MAX_LINE_BYTES: usize = 16 * 1024;
 /// How long either side waits for each answer.
 pub const ANSWER_TIMEOUT_SECONDS: u64 = 10;
+/// Characters in a display's `chip_id`.
+pub const CHIP_ID_HEX_LEN: usize = 16;
 
 /// What the manager sends. A bundle is large next to a `hello`, but only a few messages are ever
 /// sent, so it isn't boxed.
@@ -47,6 +49,11 @@ pub enum FromDisplay {
         device: DeviceInfo,
         /// Whether it already holds a bundle. If so, it refuses another until factory-reset.
         provisioned: bool,
+        /// A short code worked out from the chip, to tell one display from another over USB:
+        /// [`CHIP_ID_HEX_LEN`] lower-case hexadecimal characters. Firmware before 0.2.0 doesn't send
+        /// it. It is never sent to a hub, so it isn't part of [`DeviceInfo`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chip_id: Option<String>,
     },
     Provisioned,
     Error {
@@ -169,12 +176,17 @@ mod tests {
                 "extra":"ignored"}"#,
         )
         .unwrap();
-        let FromDisplay::Hello { device, provisioned } = hello else {
+        let FromDisplay::Hello {
+            device,
+            provisioned,
+            chip_id,
+        } = hello
+        else {
             panic!("hello")
         };
         assert_eq!(
-            (device.device_type.as_str(), provisioned),
-            ("llm-usage-display", false)
+            (device.device_type.as_str(), provisioned, chip_id),
+            ("llm-usage-display", false, None)
         );
         let err: FromDisplay =
             serde_json::from_str(r#"{"type":"error","code":"from_the_future","message":"x"}"#).unwrap();

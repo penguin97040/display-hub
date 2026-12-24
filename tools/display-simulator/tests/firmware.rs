@@ -110,7 +110,11 @@ impl Rig {
             },
         )
         .unwrap();
-        let grant = self.client().new_enrolment(&self.admin, name).await.unwrap();
+        let grant = self
+            .client()
+            .new_enrolment(&self.admin, name, None)
+            .await
+            .unwrap();
         let mut bundle =
             hub_client::provisioning::bundle(&grant, vec!["127.0.0.1".into()], self.port, None).unwrap();
         bundle.firmware = Some(BundleFirmware {
@@ -924,7 +928,10 @@ mod over_usb {
             &fresh,
             &[hello.clone(), provision(bundle(Some((&[&maker, &recovery], 3))))],
         );
-        let FromDisplay::Hello { device, provisioned } = &answers[0] else {
+        let FromDisplay::Hello {
+            device, provisioned, ..
+        } = &answers[0]
+        else {
             panic!("{answers:?}")
         };
         assert!(!provisioned);
@@ -938,7 +945,10 @@ mod over_usb {
         assert_eq!((keys.trusted_keys.len(), keys.security_floor), (2, 3));
         // It reports them from now on.
         let answers = session(&fresh, std::slice::from_ref(&hello));
-        let FromDisplay::Hello { device, provisioned } = &answers[0] else {
+        let FromDisplay::Hello {
+            device, provisioned, ..
+        } = &answers[0]
+        else {
             panic!()
         };
         assert!(provisioned);

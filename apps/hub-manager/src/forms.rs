@@ -438,6 +438,7 @@ impl HelperPageForm {
             stale_after_seconds: None,
             template: None,
             settings: None,
+            design: None,
         })
     }
 }
@@ -1010,6 +1011,7 @@ impl ContentEdit {
         Ok(PageContentInput {
             data: Some(data),
             note,
+            expect_source: None,
         })
     }
 }
@@ -1207,6 +1209,7 @@ mod tests {
             }),
             template: None,
             settings: None,
+            design: None,
         }
     }
 

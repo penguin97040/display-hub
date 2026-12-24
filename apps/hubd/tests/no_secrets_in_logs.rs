@@ -75,6 +75,7 @@ async fn no_credential_reaches_the_logs() {
             stale_after_seconds: None,
             template: None,
             settings: None,
+            design: None,
         },
     )
     .await
@@ -100,7 +101,7 @@ async fn no_credential_reaches_the_logs() {
     };
     c.put_feed(&helper, "garden", &body).await.unwrap();
     let _ = c.helper_pair(&invite.secret).await; // a reuse, which raises an alarm
-    let grant = c.new_enrolment(&admin, "Desk").await.unwrap();
+    let grant = c.new_enrolment(&admin, "Desk", None).await.unwrap();
     secrets.push(grant.secret.clone());
     let info = DeviceInfo {
         device_type: "llm-usage-display".into(),

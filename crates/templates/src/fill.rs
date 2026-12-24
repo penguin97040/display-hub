@@ -254,6 +254,7 @@ impl Template {
                 stale_after_seconds: None,
                 template: Some(self.id.clone()),
                 settings: Some(settings.clone()),
+                design: p.design.clone(),
             });
         }
         if pages.is_empty() {

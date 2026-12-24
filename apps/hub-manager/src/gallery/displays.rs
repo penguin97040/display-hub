@@ -144,6 +144,7 @@ pub(super) fn model(change: impl FnOnce(&mut Hub, &mut Vec<Shown>)) -> Model {
             ..Shelf::default()
         }),
         firmware_error: None,
+        used: HashMap::new(),
     };
     let saved = SavedHub::new("raspberrypi.local", 8443, &[0xab; 32], "Study computer", now());
     let mut model = Model::new(Some(saved), "Study computer").with_guide_dismissed(!hub.checklist);
@@ -169,6 +170,7 @@ pub(super) fn stored(p: Page) -> PageView {
         }),
         template: None,
         settings: None,
+        design: None,
     }
 }
 
@@ -245,6 +247,7 @@ fn offer(version: &str, state: &str, ago: i64) -> FirmwareOfferView {
         expires_at: at.plus_seconds(DAY),
         updated_at: at,
         ended_at: (!open).then_some(at),
+        sent_at: None,
     }
 }
 
@@ -979,6 +982,7 @@ fn make_details(m: &mut Model) {
             spki_sha256: "ab".repeat(32),
             server_name: hub_protocol::provisioning::HUB_SERVER_NAME.into(),
         },
+        id: None,
     };
     let made = Outcome::Enrolment { grant, refresh: None };
     m.finish(Ok(made), Instant::now());
@@ -1163,6 +1167,7 @@ pub fn install_no_details(_: &mut Window, cx: &mut App) -> AnyView {
                 after: AfterFlash::Hub(ClientError::Timeout),
                 refresh: None,
                 label: MakerName::Done,
+                grant: None,
             };
             m.finish(Ok(installed), Instant::now());
         },

@@ -315,10 +315,10 @@ fn a_built_in_name_is_refused() {
 
 #[test]
 fn a_kind_the_app_doesnt_know_is_said_before_its_fields() {
-    let layout = json!({"title": "A", "kind": "layout", "source": "manual", "layout": {"parts": []}});
+    let chart = json!({"title": "A", "kind": "chart", "source": "manual", "chart": {"parts": []}});
     assert_eq!(
-        read(&with("/pages/3", layout)),
-        Err(Refusal::UnknownKind("layout".into()))
+        read(&with("/pages/3", chart)),
+        Err(Refusal::UnknownKind("chart".into()))
     );
     assert_eq!(
         read(&with("/pages/0/kind", json!("Meter"))),

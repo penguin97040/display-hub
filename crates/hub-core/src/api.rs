@@ -79,7 +79,7 @@ pub type PageView = StoredPage;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewPage {
     pub title: String,
-    /// A ready-made shape (`meter`, `big_number`, `text`, `list`) or a custom `name/version` kind.
+    /// A ready-made shape (`meter`, `big_number`, `text`, `list`, `layout`) or a custom `name/version` kind.
     /// It can't be changed later.
     pub kind: String,
     pub source: Source,
@@ -107,6 +107,14 @@ pub struct NewPage {
         deserialize_with = "json::optional_object"
     )]
     pub settings: Option<Settings>,
+    /// The design of a Custom layout page ([`crate::layout::check_design`]): needed for that kind,
+    /// and refused for any other.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::optional_value"
+    )]
+    pub design: Option<serde_json::Value>,
 }
 
 /// `PATCH /v1/admin/pages/{id}`. Changing the source drops what was stored and resets the stale
@@ -119,14 +127,29 @@ pub struct PageChange {
     pub source: Option<Source>,
     #[serde(default)]
     pub stale_after_seconds: Option<u32>,
-    /// Replaces the page's settings; an empty object removes them. The template it was made from
-    /// can't change.
+    /// Replaces the page's settings; an empty object removes them.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "json::optional_object"
     )]
     pub settings: Option<Settings>,
+    /// Replaces a Custom layout page's design. Its last figures are kept if they fit the new one, and
+    /// dropped if they don't.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::optional_value"
+    )]
+    pub design: Option<serde_json::Value>,
+    /// The template the new design came from, as `name/version`. Only with `design`: otherwise the
+    /// template a page was made from can't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// What the page shows, set in the same step as the rest of the change, and checked as
+    /// `PUT …/content` checks it against the page's source after the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<PageContentInput>,
 }
 
 /// `PUT /v1/admin/pages/{id}/content`: what a manual or demo page shows, checked against its kind's
@@ -139,6 +162,9 @@ pub struct PageContentInput {
     pub data: Option<serde_json::Value>,
     #[serde(default)]
     pub note: Option<String>,
+    /// The source this content is for. If the page's is another by now, nothing is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_source: Option<Source>,
 }
 
 /// `PUT /v1/admin/pages/order`: every page id, in the new order.
@@ -177,10 +203,37 @@ pub struct DisplayView {
 pub struct NewEnrolment {
     /// A name for the display, such as "Desk". Plain text.
     pub name: String,
+    /// The id of a display that this one takes the place of, such as the same board after its
+    /// firmware was installed again. Once the secret is used, the new display has the old one's
+    /// name and ticked pages, and the old one is removed. Until then nothing happens to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
+/// `GET /v1/admin/enrolments/{id}`: whether the secret of a grant has been used, and by which
+/// display.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrolmentView {
+    /// The grant's id ([`EnrolmentGrant::id`]).
+    pub id: String,
+    /// The id of the display that used it. `None` until one has.
+    #[serde(default)]
+    pub used_by: Option<String>,
+}
+
+/// `PUT /v1/admin/devices/{id}/name`: renames a display.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayName {
+    /// Plain text, cleaned like a page's title.
+    pub name: String,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnrolmentGrant {
+    /// Names the grant, for asking which display used it. Not secret. Left out by a hub that can't
+    /// say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub secret: String,
     pub expires_at: Timestamp,
     pub identity: HubIdentity,
@@ -189,6 +242,7 @@ pub struct EnrolmentGrant {
 impl std::fmt::Debug for EnrolmentGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EnrolmentGrant")
+            .field("id", &self.id)
             .field("secret", &"[redacted]")
             .field("expires_at", &self.expires_at)
             .finish()
@@ -279,6 +333,13 @@ pub struct FeedAccepted {
     pub updated: Vec<String>,
     /// Pages of the feed that take content from a helper, but of another kind, left as they were.
     pub skipped: Vec<String>,
+    /// For Custom layout pages, the figures that their designs want and that weren't sent, over
+    /// every page updated. They show a dash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    /// And the figures that were sent, but that no design uses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unused: Vec<String>,
 }
 
 /// `GET /v1/helper/feeds/{feed}/settings`: the settings of every page of the feed whose source is
@@ -397,6 +458,10 @@ pub struct FirmwareOfferView {
     pub reported_version: Option<String>,
     pub made_at: Timestamp,
     pub expires_at: Timestamp,
+    /// When the hub handed over the last byte of the download. Left out until then, and by a hub
+    /// that doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<Timestamp>,
     pub updated_at: Timestamp,
     #[serde(default)]
     pub ended_at: Option<Timestamp>,

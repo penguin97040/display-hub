@@ -331,6 +331,7 @@ mod tests {
             content: None,
             template: None,
             settings: None,
+            design: None,
         };
         hub.store.add_page(&page, clock.now()).unwrap();
         let dest = tmp.path().join("backup");

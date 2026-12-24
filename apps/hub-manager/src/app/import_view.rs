@@ -52,6 +52,7 @@ impl Manager {
             ImportStep::Refused { file, why } => refused_dialog(&file, &why),
             ImportStep::Replace(imported) => self.replace_dialog(&imported.template),
             ImportStep::Ready(imported) => self.ready_dialog(*imported),
+            ImportStep::HubTooOld { file: _, hub } => old_hub_dialog(hub),
         }
     }
 
@@ -328,6 +329,18 @@ fn refused_dialog(file: &str, why: &ReadRefusal) -> Dialog<Manager> {
         })
 }
 
+/// The file makes a page that the hub is too old for.
+fn old_hub_dialog(hub: String) -> Dialog<Manager> {
+    new_page("import-old-hub", "The hub needs an update first")
+        .start_on("cancel")
+        .body(move |_: &mut Manager, _, _| {
+            column().child(text::muted(format!(
+                "This page needs hub software 0.2.0 or newer. Yours is {hub}."
+            )))
+        })
+        .buttons(|this, window, cx| vec![this.close_button("Close", window, cx)])
+}
+
 /// A saved template that can't be used any more, on the list of templates. `why` is a whole sentence.
 pub(super) fn left_out_line(file: &str, why: &str) -> String {
     format!("{file} can't be used any more: {why}")
@@ -375,6 +388,7 @@ pub(super) fn imported_preview(
             stale_after_seconds: None,
             template: None,
             settings: None,
+            design: None,
         });
         page.into_iter()
             .map(|p| (p, first.and_then(|r| r.sample.clone())))
@@ -724,6 +738,7 @@ mod tests {
             stale_after_seconds: None,
             template: None,
             settings: None,
+            design: None,
         }
     }
 

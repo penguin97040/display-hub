@@ -41,6 +41,9 @@ pub enum FieldId {
     InstallMaker,
     SignerLabel,
     PublisherLabel,
+    /// A display's new name.
+    #[allow(dead_code)] // Not read yet.
+    DisplayName,
     /// Feed names typed in for a helper invite.
     HelperOther,
 }

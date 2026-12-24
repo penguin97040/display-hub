@@ -135,6 +135,7 @@ static void put_content(const dh_snapshot *s, const dh_page *p, int64_t held)
         }
         fputs("]}", stdout);
         break;
+    case DH_SHAPE_LAYOUT:
     case DH_SHAPE_CUSTOM:
     case DH_SHAPE_NONE:
         fputs("null", stdout);

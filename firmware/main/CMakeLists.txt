@@ -13,8 +13,10 @@ idf_component_register(
         "radio.c"
         "update.c"
         "reset_button.c"
+        "test_pages.c"
         "ui.c"
         "ui_font.c"
+        "ui_layout.c"
         "ui_page.c"
         "ui_text.c"
         "board/board.c"
@@ -38,4 +40,10 @@ if(DH_TEST_TRIAL STREQUAL "no-check-in")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE DH_TEST_TRIAL_NO_CHECK_IN=1)
 elseif(DH_TEST_TRIAL STREQUAL "crash")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE DH_TEST_TRIAL_CRASH=1)
+endif()
+
+# TEST ONLY. A build made with -DDH_TEST_PAGES=ON shows built-in pages in place of the hub's
+# (test_pages.h). The top-level CMakeLists.txt refuses it without a pre-release version too.
+if(DH_TEST_PAGES)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE DH_TEST_PAGES=1)
 endif()

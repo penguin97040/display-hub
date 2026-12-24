@@ -23,6 +23,27 @@ pub const MAX_CAPTION_LEN: usize = 48;
 pub const MAX_BIG_NUMBER_ABS: f64 = 1e15;
 /// The most decimal places a `big_number` shows.
 pub const MAX_DECIMALS: u8 = 3;
+/// Parts in a `layout` page, counting its rows, columns and boxes.
+pub const MAX_LAYOUT_PARTS: usize = 32;
+/// Rows, columns and boxes inside one another in a `layout` page.
+pub const MAX_LAYOUT_DEPTH: usize = 3;
+/// Parts side by side in one row.
+pub const MAX_ROW_PARTS: usize = 4;
+/// The most pixels between a `layout` page's parts.
+pub const MAX_LAYOUT_GAP: u8 = 32;
+/// The most shares of its row one part may ask for.
+pub const MAX_SHARE: u8 = 12;
+/// Characters drawn before a `layout` page's number.
+pub const MAX_PREFIX_LEN: usize = 4;
+/// The largest design a hub keeps for a `layout` page, as compact JSON.
+pub const MAX_DESIGN_BYTES: usize = 2048;
+/// The largest `layout` page's `data`, as compact JSON. With the longest id, title and note the page is
+/// still within [`MAX_PAGE_BYTES`], so renaming a page never makes it too big.
+pub const MAX_LAYOUT_BYTES: usize = 2200;
+/// Different figures one design may ask for, and the most a helper may send in one report.
+pub const MAX_FIGURES: usize = 32;
+/// Characters in a figure's name.
+pub const MAX_FIGURE_NAME_LEN: usize = 32;
 /// How deeply a custom page's `data` may nest (the `data` object itself counts as one level).
 pub const MAX_CUSTOM_DEPTH: usize = 8;
 /// A page `kind`, including its `/version`.

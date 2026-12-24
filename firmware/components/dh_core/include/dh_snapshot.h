@@ -18,6 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dh_layout.h"
 #include "dh_limits.h"
 #include "dh_text.h"
 
@@ -104,6 +105,7 @@ typedef enum {
     DH_SHAPE_BIG_NUMBER,
     DH_SHAPE_TEXT,
     DH_SHAPE_LIST,
+    DH_SHAPE_LAYOUT, /* a Custom layout page: dh_layout.h */
     DH_SHAPE_CUSTOM, /* a custom kind the caller said it supports */
 } dh_shape;
 
@@ -149,6 +151,7 @@ typedef struct {
             size_t count; /* may be 0: show "nothing listed" */
             dh_list_item items[DH_MAX_LIST_ITEMS];
         } list;
+        dh_layout layout;
         struct {
             /* Where the page's data object is in the body that was read. Only valid while that
              * body is kept unchanged. */

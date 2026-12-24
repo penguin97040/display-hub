@@ -70,7 +70,7 @@ async fn the_manager_provisions_a_display_over_usb_which_then_enrols() {
         .await
         .unwrap()
         .admin_token;
-    let grant = manager.new_enrolment(&admin, "Desk").await.unwrap();
+    let grant = manager.new_enrolment(&admin, "Desk", None).await.unwrap();
     let bundle = hub_client::provisioning::bundle(&grant, vec!["127.0.0.1".into()], port, None).unwrap();
 
     let (path, display) = display_on_pty(state.clone());

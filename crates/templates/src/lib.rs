@@ -162,7 +162,7 @@ pub struct PageRecipe {
     /// The page's title. May hold placeholders: `{key}` is a setting's answer, `{key.label}` the
     /// label of the option chosen, and `{a|b}` is `a`'s answer, or `b`'s when `a` is blank.
     pub title: String,
-    /// A ready-made shape (`meter`, `big_number`, `text`, `list`) or a custom `name/version` kind.
+    /// A ready-made shape (`meter`, `big_number`, `text`, `list`, `layout`) or a custom `name/version` kind.
     pub kind: String,
     /// `demo`, `manual`, `helper` or `none`, or `{key}` for a choice whose options are those.
     pub source: String,
@@ -175,6 +175,9 @@ pub struct PageRecipe {
     /// Made-up data of the page's kind, for a picture of it before it has any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<serde_json::Value>,
+    /// The design of a Custom layout page (kind `layout`), whose braces name the helper's figures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<serde_json::Value>,
 }
 
 impl Template {

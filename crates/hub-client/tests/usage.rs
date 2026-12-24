@@ -75,6 +75,7 @@ async fn usage_pages_are_meters_whose_figures_are_checked_before_sending() {
         stale_after_seconds: None,
         template: None,
         settings: None,
+        design: None,
     };
     c.add_page(&admin, &notes).await.unwrap();
     let typed = c

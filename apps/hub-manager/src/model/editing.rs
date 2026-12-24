@@ -700,6 +700,7 @@ impl EditPage {
             return Ok(unsettled.then(|| PageContentInput {
                 data: kept.data.clone(),
                 note: kept.note.clone(),
+                expect_source: None,
             }));
         }
         let built = editor.build(hub_now)?;
@@ -2772,6 +2773,7 @@ mod tests {
             stale_after_seconds: None,
             template: None,
             settings: None,
+            design: None,
         };
         let pick = |on: &str| {
             let mut p = page("p", Source::Manual);

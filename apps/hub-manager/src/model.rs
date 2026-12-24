@@ -40,6 +40,7 @@ mod editing;
 mod import;
 mod official;
 pub mod pi_install;
+mod rename;
 mod setup;
 mod updates;
 mod watch;
@@ -47,6 +48,7 @@ mod wizard;
 pub use editing::*;
 pub use import::*;
 pub use official::{OfficialRoom, OfficialState, SHELF_KEEPS};
+pub use rename::*;
 pub use setup::*;
 pub use updates::*;
 pub use watch::*;
@@ -128,6 +130,10 @@ pub struct Refresh {
     /// Why the firmware lists couldn't be read from a hub that has them. The model then keeps the
     /// lists it had, rather than taking the hub for one without signed updates.
     pub firmware_error: Option<std::sync::Arc<ClientError>>,
+    /// The displays that used setup codes, for the codes asked about ([`Op::Refresh`]): the grant's id,
+    /// then the display's.
+    #[allow(dead_code)] // Not read yet.
+    pub used: HashMap<String, String>,
 }
 
 /// A serial port a display might be on.
@@ -158,7 +164,11 @@ pub enum Op {
         pairing: PairingString,
         label: String,
     },
-    Refresh,
+    Refresh {
+        /// The ids of setup codes ([`EnrolmentGrant::id`]) to ask the hub about: which display used each.
+        #[allow(dead_code)] // Not read yet.
+        codes: Vec<String>,
+    },
     /// Adds these pages, one after another, in order.
     AddPages {
         pages: Vec<NewPage>,
@@ -189,6 +199,22 @@ pub enum Op {
         ids: Vec<String>,
     },
     NewEnrolment {
+        name: String,
+        /// The id of the display that this one takes the place of.
+        replaces: Option<String>,
+    },
+    /// Gives a Custom layout page a new design.
+    #[allow(dead_code)] // Not made yet.
+    ReplaceDesign {
+        /// The page's id.
+        page: String,
+        design: serde_json::Value,
+        /// The id of the template the design came from.
+        template: String,
+    },
+    #[allow(dead_code)] // Not made yet.
+    RenameDisplay {
+        id: String,
         name: String,
     },
     NewHelper(NewHelper),
@@ -321,6 +347,20 @@ pub enum Outcome {
         refresh: Option<Refresh>,
         /// What became of the owner's name for the maker's key. The install counts either way.
         label: MakerName,
+        /// The id of the setup code it was sent, if the hub gave one.
+        #[allow(dead_code)] // Not read yet.
+        grant: Option<String>,
+    },
+    /// A page has its new design.
+    DesignReplaced {
+        /// The page as the hub answered with it. Its content is gone if the last figures don't fit the new
+        /// design.
+        #[allow(dead_code)] // Not read yet.
+        page: Box<PageView>,
+        refresh: Option<Refresh>,
+    },
+    DisplayRenamed {
+        refresh: Option<Refresh>,
     },
     /// A template file was read. `file` is its name, already through [`hub_templates::quoted`].
     TemplateRead {
@@ -432,6 +472,10 @@ pub enum Busy {
     RemovingTemplate,
     /// Writing a page as a template file.
     Exporting,
+    #[allow(dead_code)] // Not made yet.
+    ReplacingDesign,
+    #[allow(dead_code)] // Not made yet.
+    RenamingDisplay,
 }
 
 impl Busy {
@@ -459,6 +503,8 @@ impl Busy {
             Busy::SavingTemplate => "Saving the template",
             Busy::RemovingTemplate => "Removing the template",
             Busy::Exporting => "Saving the file",
+            Busy::ReplacingDesign => "Replacing the design",
+            Busy::RenamingDisplay => "Renaming the display",
         }
     }
 }
@@ -1206,6 +1252,10 @@ pub struct Model {
     /// The owner has been shown that the hub's firmware lists couldn't be read, since they were
     /// last readable.
     lists_told: bool,
+    /// Replace the design is open.
+    pub replace: Option<Replacing>,
+    /// Rename a display is open.
+    pub rename: Option<Rename>,
 }
 
 /// The one command that sets the hub up, run on the Pi from the folder the files were copied into.
@@ -1268,6 +1318,9 @@ pub enum Picked {
     Template(PathBuf, u32),
     /// Save the page with this id here, as a template file.
     Export(PathBuf, String),
+    /// Take the design in this template file for the page with this id.
+    #[allow(dead_code)] // Not made yet.
+    Design(PathBuf, String),
 }
 
 /// Why a form can't be sent.
@@ -1359,6 +1412,8 @@ impl Model {
             fw: FirmwareUi::default(),
             pending_firmware: None,
             lists_told: false,
+            replace: None,
+            rename: None,
         }
     }
 
@@ -1507,6 +1562,17 @@ impl Model {
         }
     }
 
+    /// Whether the hub, when it last answered, was of this version or a newer one. False before it has.
+    #[allow(dead_code)] // Not asked yet.
+    pub fn hub_at_least(&self, wanted: &str) -> bool {
+        use std::cmp::Ordering;
+        let order = |r: &Refresh| crate::firmware::compare_versions(&r.status.version, wanted);
+        matches!(
+            self.last.as_ref().and_then(order),
+            Some(Ordering::Equal | Ordering::Greater)
+        )
+    }
+
     /// The hub's clock now, from its last answer plus the time since.
     pub fn hub_now(&self, now: Instant) -> Option<Timestamp> {
         let r = self.last.as_ref()?;
@@ -1591,7 +1657,7 @@ impl Model {
         if !self.connected() {
             return None;
         }
-        let op = self.start(Busy::Refreshing, Op::Refresh);
+        let op = self.start(Busy::Refreshing, Op::Refresh { codes: Vec::new() });
         if op.is_some() {
             self.background_refresh = false;
         }
@@ -1730,6 +1796,8 @@ impl Model {
         self.fw.publisher_label.clear();
         self.fw.label_edit = None;
         self.key_details = None;
+        self.replace = None;
+        self.rename = None;
         self.pick_lost = self.picked.take();
         self.note_outstanding();
         self.enrol = Enrol::default();
@@ -2499,7 +2567,11 @@ impl Model {
             Ok(typed) => typed,
             Err(e) => return self.refuse(Refusal::Field(e)),
         };
-        let op = self.start_asked(Busy::Enrolling, Op::NewEnrolment { name: name.clone() })?;
+        let asked = Op::NewEnrolment {
+            name: name.clone(),
+            replaces: None,
+        };
+        let op = self.start_asked(Busy::Enrolling, asked)?;
         self.enrol.checked_wifi = Some(wifi);
         self.enrol.called = Some(name);
         Some(op)
@@ -2740,6 +2812,10 @@ impl Model {
             Picked::Export(..) => (
                 "The template file wasn't saved",
                 "The page it was for has gone, or this computer isn't connected to the hub any more.",
+            ),
+            Picked::Design(..) => (
+                "The template file wasn't opened",
+                "The page it was chosen for has gone, or its dialog has closed. To use it, choose it again there.",
             ),
         };
         match &mut self.notice {
@@ -3520,7 +3596,16 @@ impl Model {
                 after,
                 refresh,
                 label,
+                grant: _,
             }) => unreadable = self.take_installed(after, refresh, label, now),
+            Ok(Outcome::DesignReplaced { page: _, refresh }) => {
+                self.replace = None;
+                unreadable = self.take_refresh_opt(refresh, now);
+            }
+            Ok(Outcome::DisplayRenamed { refresh }) => {
+                self.rename = None;
+                unreadable = self.take_refresh_opt(refresh, now);
+            }
             Err(f) if busy == Some(Busy::CopyingOfficial) => self.official_not_copied(&f, now),
             Err(f) if busy == Some(Busy::SavingOfficial) => self.official_not_saved(&f),
             Err(_) if busy == Some(Busy::SavingTemplate) => self.template_not_kept(),
@@ -3666,6 +3751,8 @@ impl Model {
                     | Busy::Offering { .. }
                     | Busy::Naming { .. }
                     | Busy::Adding { .. }
+                    | Busy::ReplacingDesign
+                    | Busy::RenamingDisplay
             )
         ) {
             self.refreshed_at = None;
@@ -3929,6 +4016,7 @@ pub(crate) mod tests {
             content: None,
             template: None,
             settings: None,
+            design: None,
         }
     }
 
@@ -3979,6 +4067,7 @@ pub(crate) mod tests {
             ticks: Default::default(),
             firmware: None,
             firmware_error: None,
+            used: HashMap::new(),
         }
     }
 
@@ -4382,6 +4471,7 @@ pub(crate) mod tests {
                 spki_sha256: "ab".repeat(32),
                 server_name: hub_protocol::provisioning::HUB_SERVER_NAME.into(),
             },
+            id: None,
         };
         m.finish(Ok(Outcome::Enrolment { grant, refresh: None }), now);
         assert!(m.enrol.bundle.is_some(), "the one-time setup details are shown");
@@ -4392,7 +4482,7 @@ pub(crate) mod tests {
     fn a_refresh_that_fails_for_any_reason_waits_before_the_next() {
         let (mut m, now) = connected(vec![]);
         m.refreshed_at = None;
-        let Some(Op::Refresh) = m.refresh_due(now) else {
+        let Some(Op::Refresh { .. }) = m.refresh_due(now) else {
             panic!("due")
         };
         m.finish(Err(Failure::File("odd".into())), now);
@@ -5078,7 +5168,7 @@ pub(crate) mod tests {
         assert!(m.create_setup().is_none());
         assert_eq!(m.form_error().unwrap().at, Some(FieldId::Password));
         m.enrol.password.set("long enough");
-        let Some(Op::NewEnrolment { name }) = m.create_setup() else {
+        let Some(Op::NewEnrolment { name, .. }) = m.create_setup() else {
             panic!("enrol")
         };
         assert_eq!(name, "Desk");
@@ -5090,6 +5180,7 @@ pub(crate) mod tests {
                 spki_sha256: "ab".repeat(32),
                 server_name: hub_protocol::provisioning::HUB_SERVER_NAME.into(),
             },
+            id: None,
         };
         m.finish(
             Ok(Outcome::Enrolment {
@@ -6106,6 +6197,7 @@ mod helper_string_tests {
             ticks: Default::default(),
             firmware: None,
             firmware_error: None,
+            used: HashMap::new(),
         };
         m.finish(
             Ok(Outcome::HelperInvite {
@@ -6152,6 +6244,7 @@ mod own_helper_tests {
             content: None,
             template: None,
             settings: None,
+            design: None,
         }
     }
 
@@ -6568,8 +6661,10 @@ mod own_helper_tests {
 
     #[test]
     fn the_examples_pass_the_hubs_own_checks() {
-        use hub_protocol::shapes::SHAPES;
-        for kind in SHAPES {
+        use hub_protocol::shapes::{KIND_LAYOUT, SHAPES};
+        // A layout page's figures depend on its design, so there is no one example.
+        assert_eq!(example_data(KIND_LAYOUT), None);
+        for kind in SHAPES.into_iter().filter(|k| *k != KIND_LAYOUT) {
             let data: serde_json::Value = serde_json::from_str(example_data(kind).unwrap()).unwrap();
             let page = hub_protocol::Page {
                 id: "p".into(),

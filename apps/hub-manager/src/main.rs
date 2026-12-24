@@ -144,7 +144,7 @@ fn main() {
     let mut start = None;
     if let Some(hub) = model.hub.clone() {
         match ctx.resume(&hub) {
-            Ok(true) => start = Some(Op::Refresh),
+            Ok(true) => start = Some(Op::Refresh { codes: Vec::new() }),
             Ok(false) => {
                 model.pair_again();
                 problem = Some(guidance::credential_missing());

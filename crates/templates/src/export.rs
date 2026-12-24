@@ -88,6 +88,7 @@ fn from_page(page: &ExportPage<'_>) -> Template {
             feed: page.feed.map(Into::into),
             when: None,
             sample: None,
+            design: None,
         }],
     }
 }

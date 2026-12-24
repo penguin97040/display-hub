@@ -151,6 +151,7 @@ impl Subscription {
             content: data.map(PageData::to_content),
             template: None,
             settings: None,
+            design: None,
         }
     }
 }
@@ -221,6 +222,7 @@ mod tests {
             content: None,
             template: None,
             settings: None,
+            design: None,
         };
         assert_eq!(
             usage_service(&page("meter", Some("claude-max"))),

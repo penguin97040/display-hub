@@ -33,6 +33,7 @@
 #include "report.h"
 #include "reset_button.h"
 #include "storage.h"
+#include "test_pages.h"
 #include "ui.h"
 #include "update.h"
 #include "usb_setup.h"
@@ -425,6 +426,9 @@ void app_main(void)
         board_set_brightness(SCREEN_BRIGHTNESS_PERCENT);
         lvgl_port_unlock();
     }
+#ifdef DH_TEST_PAGES
+    test_pages_run(&facts, &key, &s_hub, &fw, s_pages); // never returns: no setup, hub or Wi-Fi
+#endif
 
     // Each of these says in the log why it failed. The screen says what it means for the
     // owner, and goes on saying it (s_start_note).

@@ -469,7 +469,7 @@ async fn main() -> anyhow::Result<()> {
             let hosts = if hosts.is_empty() { config.hosts() } else { hosts };
             let port = config.listen.port();
             let hub = hubd::open_hub(config, clock)?;
-            let grant = hub.new_enrolment_grant(&name, "command line")?;
+            let grant = hub.new_enrolment_grant(&name, None, "command line")?;
             let bundle = hub_protocol::provisioning::Bundle {
                 format: hub_protocol::provisioning::FORMAT.into(),
                 version: hub_protocol::provisioning::VERSION,
