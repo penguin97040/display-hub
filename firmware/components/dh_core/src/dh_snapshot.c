@@ -141,8 +141,8 @@ static bool custom_kind_ok(const char *s, size_t n)
 
 static kind_class classify_kind(const char *s, size_t n)
 {
-    static const char *const shapes[] = {"meter", "big_number", "text", "list"};
-    for (size_t i = 0; i < 4; i++) {
+    static const char *const shapes[] = {"meter", "big_number", "text", "list", "layout"};
+    for (size_t i = 0; i < sizeof shapes / sizeof shapes[0]; i++) {
         if (strlen(shapes[i]) == n && memcmp(shapes[i], s, n) == 0) {
             return KIND_SHAPE;
         }
@@ -682,6 +682,7 @@ static void read_content(const dh_json_doc *doc, dh_page *p, const page_refs *r,
     }
     bool ok;
     dh_shape shape;
+    dh_cant_show why = DH_CANT_SHOW_BAD_DATA;
     if (strcmp(p->kind, "meter") == 0) {
         shape = DH_SHAPE_METER;
         ok = read_meter(doc, r->data, &p->content, scratch);
@@ -691,6 +692,13 @@ static void read_content(const dh_json_doc *doc, dh_page *p, const page_refs *r,
     } else if (strcmp(p->kind, "text") == 0) {
         shape = DH_SHAPE_TEXT;
         ok = read_text(doc, r->data, &p->content, scratch);
+    } else if (strcmp(p->kind, "layout") == 0) {
+        shape = DH_SHAPE_LAYOUT;
+        dh_layout_status st = dh_layout_read(doc, r->data, &p->content.u.layout, scratch);
+        ok = st == DH_LAYOUT_OK;
+        if (st == DH_LAYOUT_UNKNOWN_PART) {
+            why = DH_CANT_SHOW_UNKNOWN_KIND; /* a part a newer display draws */
+        }
     } else {
         shape = DH_SHAPE_LIST;
         ok = read_list(doc, r->data, &p->content, scratch);
@@ -698,7 +706,7 @@ static void read_content(const dh_json_doc *doc, dh_page *p, const page_refs *r,
     if (!ok) {
         memset(&p->content, 0, sizeof p->content);
         p->content.shape = DH_SHAPE_NONE;
-        p->cant_show = DH_CANT_SHOW_BAD_DATA;
+        p->cant_show = why;
         return;
     }
     p->content.shape = shape;

@@ -8,8 +8,11 @@ pub mod cache;
 pub mod conform;
 pub mod device;
 pub mod firmware;
+pub mod geist;
 pub mod paired;
 pub mod render;
+pub mod svg;
+pub mod template;
 pub mod usb;
 
 pub use device::{ClockJitter, Device, Jitter, Link, NoJitter, Problem};

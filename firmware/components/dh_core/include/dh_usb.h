@@ -40,6 +40,8 @@ extern "C" {
 
 /* Room for the longest reply, with its newline and a NUL. */
 #define DH_USB_REPLY_MAX 768u
+/* The characters of a display's `chip_id` in `hello`. */
+#define DH_USB_CHIP_ID_LEN 16u
 
 /* Whether the display already holds a setup or a device token. */
 typedef enum {
@@ -101,6 +103,10 @@ typedef struct {
      * what `prepare` has just found. It answers one fixed sentence of at most 200 bytes that is
      * safe to log, or NULL for the usual words (also used if the sentence is empty or longer). */
     const char *(*storage_why)(void);
+    /* For `hello`, over USB only: a short code worked out from the chip, to tell one display from
+     * another. DH_USB_CHIP_ID_LEN lower-case hex digits, never the chip's id itself, and never sent
+     * to a hub or logged. NULL, or anything that isn't of that form, leaves it out. */
+    const char *chip_id;
 } dh_usb_display;
 
 typedef enum {

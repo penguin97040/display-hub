@@ -14,6 +14,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dh_json.h"
+#include "dh_text.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,6 +28,7 @@ extern "C" {
 #define DH_LAYOUT_MAX_ROW_PARTS 4
 #define DH_LAYOUT_MAX_GAP 32
 #define DH_LAYOUT_MAX_SHARE 12
+#define DH_LAYOUT_MAX_PREFIX_CHARS 4
 /* Room for every word of a page, each run with a NUL after it. */
 #define DH_LAYOUT_WORDS_BYTES 3072
 
@@ -72,11 +76,12 @@ typedef struct {
     uint8_t share;        /* of its row, 1 to 12, or DH_SHARE_FIT; 1 when it isn't in a row */
     uint8_t gap;          /* box, row, column: pixels between its parts */
     uint8_t align;        /* a dh_layout_align: text and number across, row down */
-    uint8_t colour;       /* text, number, bar: a dh_layout_colour */
+    uint8_t colour;       /* text, number, bar: a dh_layout_colour. Already DH_COLOUR_QUIET for words
+                           * that aren't known, whatever the layout asks for */
     uint8_t size;         /* text, number: the size asked for, in pixels */
     bool strong;          /* text, number: semibold */
-    bool known;           /* text, number, bar: false for null. Draw a grey dash (it is what
-                           * `words` holds) or an empty bar. Never draw 0. */
+    bool known;           /* text, number, bar: false for null. `words` then holds a dash; a bar is
+                           * drawn empty. Never draw 0. */
     bool thin;            /* bar */
     uint16_t thousandths; /* bar: how full, 0 to 1000 */
     /* text, number: what to draw, at `words_at` in the layout's `words`, with a NUL after it. A
@@ -91,8 +96,20 @@ typedef struct {
     char words[DH_LAYOUT_WORDS_BYTES];
 } dh_layout;
 
+typedef enum {
+    DH_LAYOUT_OK,
+    DH_LAYOUT_UNKNOWN_PART, /* a type of part this display doesn't know: an update may help */
+    DH_LAYOUT_BAD,          /* anything else that breaks the rules */
+} dh_layout_status;
+
+/* Reads a layout page's `data`, a value of a document that has parsed, and checks every rule of it
+ * (protocol/v1/layout/README.md, "Reading a layout"). The first problem in reading order decides
+ * the answer. *out is only to be used with DH_LAYOUT_OK. */
+dh_layout_status dh_layout_read(const dh_json_doc *doc, dh_json_value data, dh_layout *out,
+                                dh_text_scratch *scratch);
+
 /* How wide `n` bytes of UTF-8 are on one line, in pixels; or, with `s` NULL, how high a line of
- * that font is. */
+ * that font is. dh_core holds no line heights of its own: the font's own is the only one used. */
 typedef int (*dh_measure)(void *ctx, const char *s, size_t n, uint8_t size, bool strong);
 
 /* Where one part goes, from the top left of the page's middle. `size` and `strong` are the font
@@ -111,7 +128,8 @@ int dh_layout_place(const dh_layout *l, int width, int height, dh_measure m, voi
                     dh_placed out[], bool *scrolls);
 
 /* The next line of `n` bytes of words in a space `width` wide, broken as dh_layout_place counted
- * it. Returns how many bytes to draw, and *next is where the line after it starts (`n` when this
+ * it: with a part's words and its placed `w`, `size` and `strong`, the lines come to exactly its
+ * `h`. Returns how many bytes to draw, and *next is where the line after it starts (`n` when this
  * is the last). For n > 0, *next is always more than 0. */
 size_t dh_layout_line(const char *s, size_t n, int width, uint8_t size, bool strong, dh_measure m,
                       void *ctx, size_t *next);

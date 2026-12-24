@@ -1,0 +1,574 @@
+{
+  "format": "display-hub.conformance",
+  "version": 1,
+  "name": "valid-layout",
+  "description": "A valid snapshot: examples/valid/layout.json.",
+  "response": {
+    "status": 200,
+    "body": "{\n  \"protocol_version\": 1,\n  \"message_type\": \"dashboard.snapshot\",\n  \"generated_at\": \"2026-11-10T20:00:00Z\",\n  \"refresh_after_seconds\": 300,\n  \"pages\": [\n    {\n      \"id\": \"weather\",\n      \"title\": \"Weather\",\n      \"kind\": \"layout\",\n      \"data_quality\": \"provider_reported\",\n      \"updated_at\": \"2026-11-10T19:55:00Z\",\n      \"stale_after_seconds\": 1800,\n      \"note\": null,\n      \"data\": {\n        \"parts\": [\n          {\n            \"type\": \"row\",\n            \"parts\": [\n              {\n                \"type\": \"number\",\n                \"value\": 14,\n                \"unit\": \"°\",\n                \"size\": 72,\n                \"width\": \"fit\"\n              },\n              {\n                \"type\": \"column\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Showers\",\n                    \"size\": \"title\"\n                  },\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Feels like 11°\",\n                    \"colour\": \"quiet\"\n                  }\n                ],\n                \"width\": 1\n              }\n            ],\n            \"gap\": 16\n          },\n          {\n            \"type\": \"row\",\n            \"parts\": [\n              {\n                \"type\": \"box\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Thu\",\n                    \"size\": \"small\",\n                    \"colour\": \"quiet\",\n                    \"align\": \"centre\"\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 16,\n                    \"unit\": \"°\",\n                    \"size\": 30,\n                    \"align\": \"centre\"\n                  },\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Cloud\",\n                    \"size\": \"small\",\n                    \"colour\": \"quiet\",\n                    \"align\": \"centre\"\n                  }\n                ]\n              },\n              {\n                \"type\": \"box\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Fri\",\n                    \"size\": \"small\",\n                    \"colour\": \"quiet\",\n                    \"align\": \"centre\"\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 18,\n                    \"unit\": \"°\",\n                    \"size\": 30,\n                    \"align\": \"centre\"\n                  },\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Sunny\",\n                    \"size\": \"small\",\n                    \"colour\": \"quiet\",\n                    \"align\": \"centre\"\n                  }\n                ]\n              },\n              {\n                \"type\": \"box\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Sat\",\n                    \"size\": \"small\",\n                    \"colour\": \"quiet\",\n                    \"align\": \"centre\"\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 12,\n                    \"unit\": \"°\",\n                    \"size\": 30,\n                    \"align\": \"centre\"\n                  },\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Rain\",\n                    \"size\": \"small\",\n                    \"colour\": \"quiet\",\n                    \"align\": \"centre\"\n                  }\n                ]\n              }\n            ],\n            \"gap\": 8,\n            \"align\": \"top\"\n          },\n          {\n            \"type\": \"row\",\n            \"parts\": [\n              {\n                \"type\": \"text\",\n                \"text\": \"Rain today\",\n                \"width\": 1\n              },\n              {\n                \"type\": \"number\",\n                \"value\": 70,\n                \"unit\": \"%\",\n                \"size\": \"body-bold\",\n                \"width\": \"fit\"\n              }\n            ]\n          },\n          {\n            \"type\": \"bar\",\n            \"percent\": 70\n          }\n        ]\n      }\n    },\n    {\n      \"id\": \"home-power\",\n      \"title\": \"Home power\",\n      \"kind\": \"layout\",\n      \"data_quality\": \"provider_reported\",\n      \"updated_at\": \"2026-11-10T19:55:00Z\",\n      \"stale_after_seconds\": 1800,\n      \"note\": \"Figures from the meter\",\n      \"data\": {\n        \"parts\": [\n          {\n            \"type\": \"row\",\n            \"parts\": [\n              {\n                \"type\": \"column\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Solar now\",\n                    \"colour\": \"quiet\"\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 3.2,\n                    \"decimals\": 1,\n                    \"unit\": \"kW\",\n                    \"size\": 48,\n                    \"colour\": \"good\"\n                  }\n                ]\n              },\n              {\n                \"type\": \"column\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"House now\",\n                    \"colour\": \"quiet\"\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 1.4,\n                    \"decimals\": 1,\n                    \"unit\": \"kW\",\n                    \"size\": 48\n                  }\n                ]\n              }\n            ],\n            \"align\": \"top\"\n          },\n          {\n            \"type\": \"box\",\n            \"parts\": [\n              {\n                \"type\": \"row\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Battery\",\n                    \"width\": 1\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 82,\n                    \"unit\": \"%\",\n                    \"size\": \"title\",\n                    \"width\": \"fit\"\n                  }\n                ]\n              },\n              {\n                \"type\": \"bar\",\n                \"percent\": 82,\n                \"colour\": \"good\"\n              },\n              {\n                \"type\": \"text\",\n                \"text\": \"Full in about 50 minutes\",\n                \"size\": \"small\",\n                \"colour\": \"quiet\"\n              }\n            ],\n            \"gap\": 10\n          },\n          {\n            \"type\": \"row\",\n            \"parts\": [\n              {\n                \"type\": \"text\",\n                \"text\": \"Power bill so far\",\n                \"colour\": \"quiet\",\n                \"width\": 1\n              },\n              {\n                \"type\": \"number\",\n                \"value\": 64.1,\n                \"prefix\": \"$\",\n                \"decimals\": 2,\n                \"size\": \"title\",\n                \"width\": \"fit\"\n              }\n            ]\n          }\n        ],\n        \"gap\": 16\n      }\n    },\n    {\n      \"id\": \"home-server\",\n      \"title\": \"Home server\",\n      \"kind\": \"layout\",\n      \"data_quality\": \"provider_reported\",\n      \"updated_at\": \"2026-11-10T19:55:00Z\",\n      \"stale_after_seconds\": 1800,\n      \"note\": null,\n      \"data\": {\n        \"parts\": [\n          {\n            \"type\": \"text\",\n            \"text\": \"Backup drive is nearly full\",\n            \"size\": \"body-bold\",\n            \"colour\": \"warning\"\n          },\n          {\n            \"type\": \"column\",\n            \"parts\": [\n              {\n                \"type\": \"row\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Photo storage\",\n                    \"width\": 1\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 61,\n                    \"unit\": \"%\",\n                    \"size\": \"body-bold\",\n                    \"width\": \"fit\"\n                  }\n                ]\n              },\n              {\n                \"type\": \"bar\",\n                \"percent\": 61,\n                \"thin\": true\n              }\n            ],\n            \"gap\": 6\n          },\n          {\n            \"type\": \"column\",\n            \"parts\": [\n              {\n                \"type\": \"row\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Backup drive\",\n                    \"width\": 1\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 93,\n                    \"unit\": \"%\",\n                    \"size\": \"body-bold\",\n                    \"width\": \"fit\"\n                  }\n                ]\n              },\n              {\n                \"type\": \"bar\",\n                \"percent\": 93,\n                \"colour\": \"warning\",\n                \"thin\": true\n              }\n            ],\n            \"gap\": 6\n          },\n          {\n            \"type\": \"column\",\n            \"parts\": [\n              {\n                \"type\": \"row\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Memory\",\n                    \"width\": 1\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 48,\n                    \"unit\": \"%\",\n                    \"size\": \"body-bold\",\n                    \"width\": \"fit\"\n                  }\n                ]\n              },\n              {\n                \"type\": \"bar\",\n                \"percent\": 48,\n                \"thin\": true\n              }\n            ],\n            \"gap\": 6\n          },\n          {\n            \"type\": \"column\",\n            \"parts\": [\n              {\n                \"type\": \"row\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Processor\",\n                    \"width\": 1\n                  },\n                  {\n                    \"type\": \"number\",\n                    \"value\": 12,\n                    \"unit\": \"%\",\n                    \"size\": \"body-bold\",\n                    \"width\": \"fit\"\n                  }\n                ]\n              },\n              {\n                \"type\": \"bar\",\n                \"percent\": 12,\n                \"thin\": true\n              }\n            ],\n            \"gap\": 6\n          }\n        ],\n        \"gap\": 16\n      }\n    }\n  ]\n}\n"
+  },
+  "held_seconds": 0,
+  "expect": {
+    "outcome": "show",
+    "next_poll": "refresh",
+    "refresh_after_seconds": 300,
+    "error_code": null,
+    "pages": [
+      {
+        "id": "weather",
+        "title": "Weather",
+        "show": "show",
+        "cant_show_reason": null,
+        "card_lines": [],
+        "quality_label": "REPORTED",
+        "note": null,
+        "age_seconds": 300,
+        "stale": false,
+        "content": {
+          "shape": "layout",
+          "gap": 12,
+          "parts": [
+            {
+              "level": 0,
+              "width": null,
+              "type": "row",
+              "gap": 16,
+              "align": "middle"
+            },
+            {
+              "level": 1,
+              "width": "fit",
+              "type": "number",
+              "words": "14°",
+              "size": 72,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "column",
+              "gap": 4
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Showers",
+              "size": 26,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Feels like 11°",
+              "size": 20,
+              "strong": false,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "row",
+              "gap": 8,
+              "align": "top"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "box",
+              "gap": 4
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Thu",
+              "size": 16,
+              "strong": false,
+              "colour": "quiet",
+              "align": "centre"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "number",
+              "words": "16°",
+              "size": 30,
+              "strong": true,
+              "colour": "text",
+              "align": "centre"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Cloud",
+              "size": 16,
+              "strong": false,
+              "colour": "quiet",
+              "align": "centre"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "box",
+              "gap": 4
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Fri",
+              "size": 16,
+              "strong": false,
+              "colour": "quiet",
+              "align": "centre"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "number",
+              "words": "18°",
+              "size": 30,
+              "strong": true,
+              "colour": "text",
+              "align": "centre"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Sunny",
+              "size": 16,
+              "strong": false,
+              "colour": "quiet",
+              "align": "centre"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "box",
+              "gap": 4
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Sat",
+              "size": 16,
+              "strong": false,
+              "colour": "quiet",
+              "align": "centre"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "number",
+              "words": "12°",
+              "size": 30,
+              "strong": true,
+              "colour": "text",
+              "align": "centre"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Rain",
+              "size": 16,
+              "strong": false,
+              "colour": "quiet",
+              "align": "centre"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "text",
+              "words": "Rain today",
+              "size": 20,
+              "strong": false,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": "fit",
+              "type": "number",
+              "words": "70%",
+              "size": 20,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "bar",
+              "tenths": 700,
+              "colour": "text",
+              "height": 12
+            }
+          ]
+        }
+      },
+      {
+        "id": "home-power",
+        "title": "Home power",
+        "show": "show",
+        "cant_show_reason": null,
+        "card_lines": [],
+        "quality_label": "REPORTED",
+        "note": "Figures from the meter",
+        "age_seconds": 300,
+        "stale": false,
+        "content": {
+          "shape": "layout",
+          "gap": 16,
+          "parts": [
+            {
+              "level": 0,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "top"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "column",
+              "gap": 4
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Solar now",
+              "size": 20,
+              "strong": false,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "number",
+              "words": "3.2 kW",
+              "size": 48,
+              "strong": true,
+              "colour": "good",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "column",
+              "gap": 4
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "House now",
+              "size": 20,
+              "strong": false,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "number",
+              "words": "1.4 kW",
+              "size": 48,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "box",
+              "gap": 10
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 2,
+              "width": 1,
+              "type": "text",
+              "words": "Battery",
+              "size": 20,
+              "strong": false,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": "fit",
+              "type": "number",
+              "words": "82%",
+              "size": 26,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "bar",
+              "tenths": 820,
+              "colour": "good",
+              "height": 12
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "text",
+              "words": "Full in about 50 minutes",
+              "size": 16,
+              "strong": false,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "text",
+              "words": "Power bill so far",
+              "size": 20,
+              "strong": false,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": "fit",
+              "type": "number",
+              "words": "$64.10",
+              "size": 26,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            }
+          ]
+        }
+      },
+      {
+        "id": "home-server",
+        "title": "Home server",
+        "show": "show",
+        "cant_show_reason": null,
+        "card_lines": [],
+        "quality_label": "REPORTED",
+        "note": null,
+        "age_seconds": 300,
+        "stale": false,
+        "content": {
+          "shape": "layout",
+          "gap": 16,
+          "parts": [
+            {
+              "level": 0,
+              "width": null,
+              "type": "text",
+              "words": "Backup drive is nearly full",
+              "size": 20,
+              "strong": true,
+              "colour": "warning",
+              "align": "left"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "column",
+              "gap": 6
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 2,
+              "width": 1,
+              "type": "text",
+              "words": "Photo storage",
+              "size": 20,
+              "strong": false,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": "fit",
+              "type": "number",
+              "words": "61%",
+              "size": 20,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "bar",
+              "tenths": 610,
+              "colour": "text",
+              "height": 8
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "column",
+              "gap": 6
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 2,
+              "width": 1,
+              "type": "text",
+              "words": "Backup drive",
+              "size": 20,
+              "strong": false,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": "fit",
+              "type": "number",
+              "words": "93%",
+              "size": 20,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "bar",
+              "tenths": 930,
+              "colour": "warning",
+              "height": 8
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "column",
+              "gap": 6
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 2,
+              "width": 1,
+              "type": "text",
+              "words": "Memory",
+              "size": 20,
+              "strong": false,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": "fit",
+              "type": "number",
+              "words": "48%",
+              "size": 20,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "bar",
+              "tenths": 480,
+              "colour": "text",
+              "height": 8
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "column",
+              "gap": 6
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 2,
+              "width": 1,
+              "type": "text",
+              "words": "Processor",
+              "size": 20,
+              "strong": false,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": "fit",
+              "type": "number",
+              "words": "12%",
+              "size": 20,
+              "strong": true,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": null,
+              "type": "bar",
+              "tenths": 120,
+              "colour": "text",
+              "height": 8
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

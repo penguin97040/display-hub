@@ -8,7 +8,9 @@
  *  - a firmware version's numbers are plain decimal, with no leading zero, and fit in 32 bits;
  *  - a number anywhere in the manifest, an ignored member included, must fit in 64 bits;
  *  - an optional member that is present must have its proper type (null isn't "absent"), except
- *    usb_install, whose contents a display doesn't read at all.
+ *    usb_install, whose contents a display doesn't read at all;
+ *  - a member name at any level that starts as serde_json's private ones do is refused, although it
+ *    means nothing here: the reference has to refuse it, and the two must accept the same files.
  *
  * One thing is stricter than the reference: a header whose manifest and at least one byte of
  * image can't fit in the Content-Length is refused (bad_format) as soon as the header's key is
@@ -257,6 +259,65 @@ static bool read_keys(const dh_json_doc *doc, dh_json_value v, dh_fw_key keys[DH
     return count >= 1;
 }
 
+static bool still_private(uint32_t cp, void *ctx)
+{
+    const char **rest = ctx;
+    if (**rest == '\0' || cp != (uint32_t)(unsigned char)**rest) {
+        return false;
+    }
+    (*rest)++;
+    return true;
+}
+
+/* Whether a member name, decoded, starts with serde_json's private prefix. */
+static bool private_name(const dh_json_doc *doc, dh_json_value name)
+{
+    const char *rest = "$serde_json::private::";
+    dh_json_string_each(doc, name, still_private, &rest);
+    return *rest == '\0';
+}
+
+/* Whether any object in the document, at any level, has a member with a private name. It has
+ * parsed, so it nests at most DH_FW_MAX_JSON_DEPTH levels; anything deeper counts as private. */
+static bool has_private_names(const dh_json_doc *doc, dh_json_value root)
+{
+    struct {
+        dh_json_iter it;
+        bool object;
+    } open[DH_FW_MAX_JSON_DEPTH];
+    size_t depth = 0;
+    dh_json_value v = root;
+    for (;;) {
+        dh_json_type type = dh_json_type_of(doc, v);
+        if (type == DH_JSON_OBJECT || type == DH_JSON_ARRAY) {
+            if (depth == DH_FW_MAX_JSON_DEPTH) {
+                return true;
+            }
+            open[depth].object = type == DH_JSON_OBJECT;
+            (void)(type == DH_JSON_OBJECT ? dh_json_object_begin(doc, v, &open[depth].it)
+                                          : dh_json_array_begin(doc, v, &open[depth].it));
+            depth++;
+        }
+        for (;;) {
+            if (depth == 0) {
+                return false;
+            }
+            dh_json_value name;
+            if (!open[depth - 1].object) {
+                if (dh_json_array_next(doc, &open[depth - 1].it, &v)) {
+                    break;
+                }
+            } else if (dh_json_object_next(doc, &open[depth - 1].it, &name, &v)) {
+                if (private_name(doc, name)) {
+                    return true;
+                }
+                break;
+            }
+            depth--;
+        }
+    }
+}
+
 bool dh_fw_manifest_parse(const uint8_t *json, size_t len, dh_fw_manifest *out,
                           dh_text_scratch *scratch)
 {
@@ -264,14 +325,16 @@ bool dh_fw_manifest_parse(const uint8_t *json, size_t len, dh_fw_manifest *out,
     if (len > DH_FW_MAX_MANIFEST_LEN) {
         return false;
     }
-    /* One object, UTF-8 with no byte-order mark (a mark isn't JSON, so the reader refuses it),
-     * no member name twice at any level, whole numbers only, at most four levels. */
+    /* One object, UTF-8 with no byte-order mark (a mark isn't JSON, so the reader refuses it), no
+     * member name twice at any level and none of serde_json's private ones, whole numbers only, at
+     * most four levels. */
     dh_json_doc doc;
     dh_json_value root, v;
     dh_json_options opts = {DH_FW_MAX_MANIFEST_LEN, DH_FW_MAX_JSON_DEPTH,
                             DH_JSON_NO_DUPLICATES | DH_JSON_PLAIN_INTEGERS};
     if (dh_json_parse(&doc, json, len, &opts, &root) != DH_JSON_OK ||
-        dh_json_type_of(&doc, root) != DH_JSON_OBJECT || !numbers_fit(json, len)) {
+        dh_json_type_of(&doc, root) != DH_JSON_OBJECT || !numbers_fit(json, len) ||
+        has_private_names(&doc, root)) {
         return false;
     }
 

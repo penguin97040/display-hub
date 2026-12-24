@@ -1,10 +1,11 @@
 //! Checks a template itself: its words, its form and its page recipes. Every message names the
 //! setting or page it is about, for the template's maker.
 
+use hub_core::layout::{self, Design};
 use hub_core::model::{valid_feed, valid_template_id};
 use hub_core::Source;
 use hub_protocol::limits::{MAX_PAGE_BYTES, MAX_TITLE_LEN, STALE_AFTER_RANGE};
-use hub_protocol::shapes::{classify_kind, KindClass};
+use hub_protocol::shapes::{classify_kind, KindClass, KIND_LAYOUT};
 use hub_protocol::text::sanitise_text;
 use hub_protocol::{CantShow, DataQuality, Page};
 use serde_json::Value;
@@ -80,7 +81,8 @@ impl Template {
             self.check_page(p).map_err(|e| format!("Page {}: {e}", i + 1))?;
         }
         for (i, p) in self.pages.iter().enumerate() {
-            check_sample(p).map_err(|e| format!("pages[{i}].sample: {e}"))?;
+            let design = check_design(p).map_err(|e| format!("pages[{i}].{e}"))?;
+            check_sample(p, design.as_ref()).map_err(|e| format!("pages[{i}].sample: {e}"))?;
         }
         Ok(())
     }
@@ -243,7 +245,7 @@ impl Template {
         }
         if !known_kind(&p.kind) {
             return Err(format!(
-                "its kind {:?} isn't meter, big_number, text, list or a custom kind such as nearby-flights/1.",
+                "its kind {:?} isn't meter, big_number, text, list, layout or a custom kind such as nearby-flights/1.",
                 p.kind
             ));
         }
@@ -274,6 +276,11 @@ impl Template {
                     "its source could be {s:?}, which isn't demo, manual, helper or none."
                 ));
             }
+            if p.kind == KIND_LAYOUT && s != "helper" && s != "demo" {
+                return Err(format!(
+                    "its source could be {s:?}, but a layout page takes its figures from a helper or sample data: helper or demo."
+                ));
+            }
         }
         match &p.feed {
             Some(feed) => {
@@ -301,10 +308,34 @@ pub(crate) fn known_kind(kind: &str) -> bool {
     classify_kind(kind) != KindClass::Invalid
 }
 
-/// Checks a page's sample by the rules a hub keeps to for the figures it sends.
-fn check_sample(p: &PageRecipe) -> Result<(), String> {
+/// Checks a layout page's design, and that no other page has one. The error starts with the place in the page.
+fn check_design(p: &PageRecipe) -> Result<Option<Design>, String> {
+    match (&p.design, p.kind == KIND_LAYOUT) {
+        (None, false) => Ok(None),
+        (None, true) => Err("design: missing; a layout page needs one, such as {\"parts\": [...]}".into()),
+        (Some(_), false) => Err("design: only a page of kind layout has one".into()),
+        (Some(design), true) => layout::check_design(design).map(Some).map_err(|e| {
+            // Its own places start from the design.
+            if e.starts_with("parts") || e.starts_with("gap") {
+                format!("design.{e}")
+            } else if e.starts_with("design:") {
+                e
+            } else {
+                format!("design: {e}")
+            }
+        }),
+    }
+}
+
+/// Checks a page's sample by the rules a hub keeps to for the figures it sends. For a layout page, those are
+/// the figures a helper sends, filled into its design.
+fn check_sample(p: &PageRecipe, design: Option<&Design>) -> Result<(), String> {
     let Some(sample) = &p.sample else {
         return Ok(());
+    };
+    let data = match design {
+        Some(d) => layout::fill(d, sample)?.data,
+        None => sample.clone(),
     };
     let page = Page {
         id: "sample".into(),
@@ -314,7 +345,7 @@ fn check_sample(p: &PageRecipe) -> Result<(), String> {
         updated_at: None,
         stale_after_seconds: *STALE_AFTER_RANGE.start(),
         note: None,
-        data: Some(sample.clone()),
+        data: Some(data),
     };
     page.check().map_err(|e| match e {
         CantShow::BadData(why) => why,

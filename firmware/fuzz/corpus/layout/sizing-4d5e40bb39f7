@@ -1,0 +1,1 @@
+¨’{"parts":[{"type":"row","parts":[{"type":"text","text":"CPU","width":"fit"},{"type":"bar","percent":12.5}]},{"type":"row","parts":[{"type":"bar","percent":100,"width":"fit"},{"type":"bar","percent":0,"thin":true}]}]}

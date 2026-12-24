@@ -45,7 +45,6 @@ target_compile_options(dh_unit_tests PRIVATE ${DH_WARNINGS})
 add_executable(dh_layout_tests layout_tests.c)
 target_link_libraries(dh_layout_tests PRIVATE dh_core)
 target_compile_options(dh_layout_tests PRIVATE ${DH_WARNINGS})
-target_compile_definitions(dh_layout_tests PRIVATE DH_PROTOCOL_DIR="${DH_PROTOCOL_DIR}")
 
 add_executable(dh_conform conform_cli.c)
 target_link_libraries(dh_conform PRIVATE dh_core)
@@ -109,7 +108,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # The fuzz targets, built with a small main that replays a folder of inputs.
-set(DH_FUZZ_TARGETS json snapshot fw_manifest fw_download usb hub)
+set(DH_FUZZ_TARGETS json snapshot layout fw_manifest fw_download usb hub)
 foreach(target ${DH_FUZZ_TARGETS})
     add_executable(dh_fuzz_${target}_replay
         "${DH_FIRMWARE_DIR}/fuzz/fuzz_${target}.c"
@@ -122,7 +121,10 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 enable_testing()
 add_test(NAME unit COMMAND dh_unit_tests)
-add_test(NAME layout COMMAND dh_layout_tests)
+# The shared answers for where a layout's parts go and which layouts are refused.
+file(GLOB DH_LAYOUT_FILES CONFIGURE_DEPENDS
+    "${DH_PROTOCOL_DIR}/layout/*.json" "${DH_PROTOCOL_DIR}/layout/limits/*.json")
+add_test(NAME layout COMMAND dh_layout_tests ${DH_LAYOUT_FILES})
 add_test(NAME vectors
     COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_LIST_DIR}/run_conformance.py"
             vectors $<TARGET_FILE:dh_conform> "${DH_PROTOCOL_DIR}/vectors")

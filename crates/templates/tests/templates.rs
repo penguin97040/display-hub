@@ -446,6 +446,24 @@ fn the_example_in_the_docs_works_as_it_says() {
 }
 
 #[test]
+fn the_layout_example_in_the_docs_can_be_imported() {
+    let doc = include_str!("../../../docs/templates.md");
+    let doc = doc
+        .split_once("<!-- example: layout-template -->")
+        .expect("docs/templates.md has a layout example")
+        .1;
+    let start = doc.find("```json").unwrap() + "```json".len();
+    let end = start + doc[start..].find("```").unwrap();
+    assert!(
+        doc[..start].trim_start().starts_with("```json"),
+        "straight after the comment"
+    );
+    let t = import(&doc.as_bytes()[start..end]).unwrap().template;
+    let page = t.pages.iter().find(|p| p.kind == "layout").unwrap();
+    assert!(page.design.is_some() && page.sample.is_some());
+}
+
+#[test]
 fn a_required_multi_choice_refuses_an_empty_list() {
     let t = Template::parse(
         r#"{

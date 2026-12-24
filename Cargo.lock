@@ -1587,6 +1587,7 @@ dependencies = [
  "hub-client",
  "hub-core",
  "hub-protocol",
+ "hub-templates",
  "hubd",
  "hyper",
  "ring",
@@ -1596,6 +1597,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "ttf-parser",
  "usage",
 ]
 

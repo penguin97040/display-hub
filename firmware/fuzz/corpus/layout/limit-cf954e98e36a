@@ -1,0 +1,1 @@
+¨’{"parts":[{"type":"row","parts":[{"type":"number","value":1,"width":1},{"type":"bar","percent":1,"width":"fit"},{"type":"box","parts":[{"type":"text","text":"a"}],"width":2},{"type":"column","parts":[{"type":"text","text":"a"}],"width":3}]}]}

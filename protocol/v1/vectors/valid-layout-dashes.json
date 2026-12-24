@@ -1,0 +1,151 @@
+{
+  "format": "display-hub.conformance",
+  "version": 1,
+  "name": "valid-layout-dashes",
+  "description": "A valid snapshot: examples/valid/layout-dashes.json.",
+  "response": {
+    "status": 200,
+    "body": "{\n  \"protocol_version\": 1,\n  \"message_type\": \"dashboard.snapshot\",\n  \"generated_at\": \"2026-11-10T20:00:00Z\",\n  \"refresh_after_seconds\": 300,\n  \"pages\": [\n    {\n      \"id\": \"weather\",\n      \"title\": \"Weather\",\n      \"kind\": \"layout\",\n      \"data_quality\": \"provider_reported\",\n      \"updated_at\": \"2026-11-10T19:55:00Z\",\n      \"stale_after_seconds\": 1800,\n      \"note\": null,\n      \"data\": {\n        \"parts\": [\n          {\n            \"type\": \"row\",\n            \"parts\": [\n              {\n                \"type\": \"number\",\n                \"value\": null,\n                \"unit\": \"°\",\n                \"size\": 72,\n                \"width\": \"fit\"\n              },\n              {\n                \"type\": \"column\",\n                \"parts\": [\n                  {\n                    \"type\": \"text\",\n                    \"text\": null,\n                    \"size\": \"title\"\n                  },\n                  {\n                    \"type\": \"text\",\n                    \"text\": \"Feels like –°\",\n                    \"colour\": \"quiet\"\n                  }\n                ],\n                \"width\": 1\n              }\n            ],\n            \"gap\": 16\n          },\n          {\n            \"type\": \"row\",\n            \"parts\": [\n              {\n                \"type\": \"text\",\n                \"text\": \"Rain today\",\n                \"width\": 1\n              },\n              {\n                \"type\": \"number\",\n                \"value\": null,\n                \"unit\": \"%\",\n                \"size\": \"body-bold\",\n                \"width\": \"fit\"\n              }\n            ]\n          },\n          {\n            \"type\": \"bar\",\n            \"percent\": null\n          },\n          {\n            \"type\": \"row\",\n            \"parts\": [\n              {\n                \"type\": \"text\",\n                \"text\": \"Power bill so far\",\n                \"colour\": \"quiet\",\n                \"width\": 1\n              },\n              {\n                \"type\": \"number\",\n                \"value\": null,\n                \"prefix\": \"$\",\n                \"decimals\": 2,\n                \"size\": \"title\",\n                \"colour\": \"warning\",\n                \"width\": \"fit\"\n              }\n            ]\n          },\n          {\n            \"type\": \"text\",\n            \"text\": null,\n            \"colour\": \"bad\",\n            \"align\": \"right\"\n          }\n        ]\n      }\n    }\n  ]\n}\n"
+  },
+  "held_seconds": 0,
+  "expect": {
+    "outcome": "show",
+    "next_poll": "refresh",
+    "refresh_after_seconds": 300,
+    "error_code": null,
+    "pages": [
+      {
+        "id": "weather",
+        "title": "Weather",
+        "show": "show",
+        "cant_show_reason": null,
+        "card_lines": [],
+        "quality_label": "REPORTED",
+        "note": null,
+        "age_seconds": 300,
+        "stale": false,
+        "content": {
+          "shape": "layout",
+          "gap": 12,
+          "parts": [
+            {
+              "level": 0,
+              "width": null,
+              "type": "row",
+              "gap": 16,
+              "align": "middle"
+            },
+            {
+              "level": 1,
+              "width": "fit",
+              "type": "number",
+              "words": "–",
+              "size": 72,
+              "strong": true,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "column",
+              "gap": 4
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "–",
+              "size": 26,
+              "strong": true,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 2,
+              "width": null,
+              "type": "text",
+              "words": "Feels like –°",
+              "size": 20,
+              "strong": false,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "text",
+              "words": "Rain today",
+              "size": 20,
+              "strong": false,
+              "colour": "text",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": "fit",
+              "type": "number",
+              "words": "–",
+              "size": 20,
+              "strong": true,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "bar",
+              "tenths": null,
+              "colour": "text",
+              "height": 12
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "row",
+              "gap": 12,
+              "align": "middle"
+            },
+            {
+              "level": 1,
+              "width": 1,
+              "type": "text",
+              "words": "Power bill so far",
+              "size": 20,
+              "strong": false,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 1,
+              "width": "fit",
+              "type": "number",
+              "words": "–",
+              "size": 26,
+              "strong": true,
+              "colour": "quiet",
+              "align": "left"
+            },
+            {
+              "level": 0,
+              "width": null,
+              "type": "text",
+              "words": "–",
+              "size": 20,
+              "strong": false,
+              "colour": "quiet",
+              "align": "right"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

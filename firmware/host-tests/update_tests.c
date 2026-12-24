@@ -573,6 +573,27 @@ static void test_manifest(void)
     CHECK(!parses(BASE ",\"usb_install\":{\"parts\":[{\"name\":\"a\",\"name\":\"b\"}]}}"));
     CHECK(!parses(BASE ",\"x\":1,\"\\u0078\":2}"));
     CHECK(!parses(BASE ",\"image_si\\u007ae\":2}"));
+    /* serde_json's private member names, at any level, however they are written; the reference
+     * refuses them too (crates/firmware-package/src/json.rs has the same cases). */
+    static const char *private_names[] = {
+        "$serde_json::private::RawValue", "\\u0024serde_json::private::RawValue",
+        "$serde_json\\u003a:private::RawValue", "$serde_json::private::Number",
+        "$serde_json::private::"};
+    static const char *const around[] = {"\"%s\":\"1\"", "\"a\":{\"%s\":\"1\"}",
+                                         "\"a\":[1,{\"c\":1,\"%s\":\"1\"}]",
+                                         "\"a\":{\"b\":[{\"c\":1,\"%s\":\"1\"}]},\"z\":1"};
+    for (size_t i = 0; i < LEN(private_names); i++) {
+        for (size_t k = 0; k < LEN(around); k++) {
+            const char *hole = strstr(around[k], "%s");
+            snprintf(text, sizeof text, BASE ",%.*s%s%s}", (int)(hole - around[k]), around[k],
+                     private_names[i], hole + 2);
+            CHECK(!parses(text));
+        }
+    }
+    /* Only as the start of a name, never in a value. */
+    CHECK(parses(BASE ",\"a\":\"$serde_json::private::RawValue\",\"serde_json::private::\":1}"));
+    CHECK(parses(BASE ",\"$serde_json\":1,\"$serde_json::private\":{\"x$serde_json::private::\":2}}"));
+
     /* Four levels at most; the manifest object is the first. */
     CHECK(parses(BASE ",\"x\":{\"b\":[{\"c\":1}]}}"));
     CHECK(!parses(BASE ",\"x\":{\"b\":[{\"c\":[]}]}}"));

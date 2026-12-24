@@ -48,6 +48,72 @@ fn a_page_that_cant_be_shown_is_a_card_and_the_others_still_show() {
     );
 }
 
+#[test]
+fn a_layout_is_drawn_with_every_part() {
+    let s = drawn("valid/layout.json");
+    assert_eq!(count_pages(&s), 3);
+    assert!(!s.contains("can't show"), "{s}");
+    for words in [
+        "14°",
+        "Showers",
+        "Feels like 11°",
+        "Thu",
+        "Cloud",
+        "Rain today",
+        "70%",
+        "3.2 kW",
+        "Full in about 50 minutes",
+        "$64.10",
+        "Backup drive is nearly full",
+        "93%",
+    ] {
+        assert!(s.contains(words), "{words}: {s}");
+    }
+    // Side by side, in boxes that line up.
+    assert!(
+        s.lines()
+            .any(|l| l.contains("Thu") && l.contains("Fri") && l.contains("Sat")),
+        "{s}"
+    );
+    for l in s.lines() {
+        assert!(l.chars().count() <= 48 || l.starts_with("--"), "too wide: {l}");
+    }
+
+    let s = drawn("valid/layout-dashes.json");
+    assert!(s.contains("Feels like –°"));
+    assert!(
+        s.contains("[....................."),
+        "an unknown bar is empty: {s}"
+    );
+    assert!(!s.contains("0%"), "unknown is never 0: {s}");
+}
+
+/// One layout that breaks a rule is one card, and the pages beside it still show.
+#[test]
+fn a_bad_layout_is_one_card() {
+    for (example, may_update) in [
+        ("layout-unknown-part", true),
+        ("layout-too-deep", false),
+        ("layout-row-in-row", false),
+        ("layout-too-many-parts", false),
+        ("layout-bad-size", false),
+    ] {
+        let s = drawn(&format!("invalid/{example}.json"));
+        assert_eq!(count_pages(&s), 2, "{example}");
+        assert_eq!(
+            s.matches("This display can't show this page.").count(),
+            1,
+            "{example}: {s}"
+        );
+        assert_eq!(
+            s.contains("It may need a firmware update."),
+            may_update,
+            "{example}"
+        );
+        assert!(s.contains("The other pages still show."), "{example}: {s}");
+    }
+}
+
 /// What a display saved is what it gets back after a restart, whatever it tolerated.
 #[test]
 fn the_cache_round_trips_what_a_display_accepted() {
@@ -63,6 +129,9 @@ fn the_cache_round_trips_what_a_display_accepted() {
         "invalid/unavailable-with-data.json",
         "valid/custom-kind.json",
         "valid/all-shapes.json",
+        "valid/layout.json",
+        "valid/layout-dashes.json",
+        "invalid/layout-unknown-part.json",
     ] {
         let snap = receive(&std::fs::read(path.join(example)).unwrap()).unwrap();
         let now = snap.generated_at;

@@ -967,6 +967,7 @@ mod tests {
             kind,
             source: Source::Helper,
             feed,
+            design: None,
         };
         let own = [
             "The file holds the page's title, its feed name (weather), its design and sample figures. It doesn't hold \

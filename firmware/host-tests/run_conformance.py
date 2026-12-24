@@ -42,13 +42,19 @@ CARDS = {
     "percent-negative": "bad_data",
     "percent-over-100": "bad_data",
     "too-many-metrics": "bad_data",
+    "layout-unknown-part": "unknown_kind",
+    "layout-too-deep": "bad_data",
+    "layout-row-in-row": "bad_data",
+    "layout-too-many-parts": "bad_data",
+    "layout-bad-size": "bad_data",
 }
 # Refused as from another protocol version, rather than as unreadable.
 INCOMPATIBLE = {"wrong-version"}
 
 
 def run(cli, args):
-    out = subprocess.run([cli, *args], check=True, capture_output=True, text=True).stdout
+    done = subprocess.run([cli, *args], check=True, capture_output=True, encoding="utf-8")
+    out = done.stdout
     return [json.loads(line) for line in out.split("\n") if line]
 
 

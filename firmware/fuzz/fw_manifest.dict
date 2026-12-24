@@ -32,3 +32,5 @@
 "[{\"a\":[{}]}]"
 "DHFW\x01\x01"
 "04"
+"\"$serde_json::private::RawValue\":"
+"\"\\u0024serde_json::private::\":"

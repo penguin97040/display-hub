@@ -42,6 +42,7 @@ def main():
         folder.mkdir(parents=True, exist_ok=True)
         seen[folder] = {hashlib.sha256(f.read_bytes()).hexdigest() for f in folder.iterdir()}
     signed = set()
+    private = None
     no_length_body = no_length_signed = False
     for path in sorted(vectors.glob("*.json")):
         vector = json.loads(path.read_text(encoding="utf-8"))
@@ -71,6 +72,10 @@ def main():
             continue
         signed.add(manifest)
         write(manifests, "manifest", manifest, seen[manifests])
+        if not private:
+            # The same manifest with one of serde_json's private member names, which is refused.
+            private = manifest.rstrip()[:-1] + b',"x":[{"$serde_json::private::RawValue":"1"}]}'
+            write(manifests, "manifest", private, seen[manifests])
         image = body[HEADER + length :]
         write(
             downloads,

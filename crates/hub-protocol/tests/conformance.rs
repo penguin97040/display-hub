@@ -69,8 +69,16 @@ fn invalid_examples_fail_both_the_schema_and_validation() {
     }
 }
 
-/// Rules a hub checks that JSON Schema can't say: nesting depth, the page size cap and unique ids.
-const SCHEMA_CANT_EXPRESS: [&str; 3] = ["custom-data-too-deep", "page-too-large", "meter-duplicate-ids"];
+/// Rules a hub checks that JSON Schema can't say: nesting depth, the page size cap, unique ids, and what a
+/// layout's parts come to altogether.
+const SCHEMA_CANT_EXPRESS: [&str; 6] = [
+    "custom-data-too-deep",
+    "page-too-large",
+    "meter-duplicate-ids",
+    "layout-too-deep",
+    "layout-row-in-row",
+    "layout-too-many-parts",
+];
 
 /// Unknown fields are ignored, so only the schema (which describes exactly what a hub sends)
 /// catches a stray top-level field.
@@ -121,7 +129,7 @@ fn displays_refuse_tolerate_or_card_invalid_examples_as_documented() {
                 assert!(!snap.pages[0].data_quality.shows_figures());
                 assert_eq!(snap.pages[0].content(), Ok(None));
             }
-            "unknown-kind" | "custom-kind-bad-version" => card(CantShow::UnknownKind),
+            "unknown-kind" | "custom-kind-bad-version" | "layout-unknown-part" => card(CantShow::UnknownKind),
             "page-too-large" => card(CantShow::TooLarge),
             "custom-kind-not-object"
             | "custom-data-too-deep"
@@ -135,7 +143,11 @@ fn displays_refuse_tolerate_or_card_invalid_examples_as_documented() {
             | "percent-as-string"
             | "percent-negative"
             | "percent-over-100"
-            | "too-many-metrics" => card(CantShow::BadData(String::new())),
+            | "too-many-metrics"
+            | "layout-too-deep"
+            | "layout-row-in-row"
+            | "layout-too-many-parts"
+            | "layout-bad-size" => card(CantShow::BadData(String::new())),
             "wrong-version" => assert!(matches!(got, Err(ReceiveError::IncompatibleVersion(2))), "{name}"),
             "wrong-message-type" => assert!(matches!(got, Err(ReceiveError::WrongMessageType)), "{name}"),
             "bad-timestamp-offset" | "bad-timestamp-fraction" => {
@@ -194,7 +206,14 @@ fn every_shape_and_a_custom_kind_are_covered_by_valid_examples() {
             kinds.insert(p.kind);
         }
     }
-    for k in ["meter", "big_number", "text", "list", "nearby-flights/1"] {
+    for k in [
+        "meter",
+        "big_number",
+        "text",
+        "list",
+        "layout",
+        "nearby-flights/1",
+    ] {
         assert!(kinds.contains(k), "no valid example of {k}");
     }
 }

@@ -80,6 +80,11 @@ fn key_behaviours_hold() {
         ("invalid-custom-data-too-deep", "bad_data", 1),
         ("invalid-big-number-too-big", "bad_data", 1),
         ("invalid-page-too-large", "too_large", 1),
+        ("invalid-layout-unknown-part", "unknown_kind", 2),
+        ("invalid-layout-too-deep", "bad_data", 1),
+        ("invalid-layout-row-in-row", "bad_data", 1),
+        ("invalid-layout-too-many-parts", "bad_data", 1),
+        ("invalid-layout-bad-size", "bad_data", 1),
     ] {
         let e = get(name);
         assert_eq!(e.outcome, "show", "{name}");
@@ -105,6 +110,7 @@ fn key_behaviours_hold() {
             conform::ContentExpect::BigNumber { .. } => "big_number",
             conform::ContentExpect::Text { .. } => "text",
             conform::ContentExpect::List { .. } => "list",
+            conform::ContentExpect::Layout { .. } => "layout",
         })
         .collect();
     for t in ["meter", "big_number", "text", "list"] {
@@ -140,4 +146,59 @@ fn key_behaviours_hold() {
     assert_eq!(get("error-unknown-code").outcome, "retry");
     assert_eq!(get("error-bad-gateway-html").outcome, "retry");
     assert_eq!(get("oversize").outcome, "unreadable");
+}
+
+/// What a layout's vector says about its parts: every default filled in, and the words as drawn.
+#[test]
+fn a_layouts_vector_says_what_each_part_draws() {
+    let all = conform::vectors(&protocol()).unwrap();
+    let get = |n: &str| all.iter().find(|v| v.name == n).unwrap().expect.clone();
+    let parts = |p: &conform::PageExpect| match &p.content {
+        Some(conform::ContentExpect::Layout { gap: 12 | 16, parts }) => serde_json::to_value(parts).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let valid = get("valid-layout");
+    assert!(valid.pages.iter().all(|p| p.show == "show"));
+    let weather = parts(&valid.pages[0]);
+    assert_eq!(weather.as_array().unwrap().len(), 22);
+    assert_eq!(
+        weather[0],
+        serde_json::json!({"level": 0, "width": null, "type": "row", "gap": 16, "align": "middle"})
+    );
+    assert_eq!(
+        weather[1],
+        serde_json::json!({"level": 1, "width": "fit", "type": "number", "words": "14°", "size": 72,
+                           "strong": true, "colour": "text", "align": "left"})
+    );
+    let power = parts(&valid.pages[1]);
+    let words: Vec<_> = power
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p.get("words")?.as_str())
+        .collect();
+    assert!(
+        words.contains(&"3.2 kW") && words.contains(&"$64.10"),
+        "{words:?}"
+    );
+    assert!(power
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["tenths"] == 820 && p["colour"] == "good" && p["height"] == 12));
+
+    let dashes = parts(&get("valid-layout-dashes").pages[0]);
+    for p in dashes.as_array().unwrap() {
+        assert_ne!(
+            p["colour"], "bad",
+            "a dash is grey, whatever colour was asked for: {p}"
+        );
+        assert_ne!(p["colour"], "warning", "{p}");
+        if p["type"] == "number" {
+            assert_eq!(p["words"], "–", "no prefix or unit: {p}");
+        }
+        if p["type"] == "bar" {
+            assert!(p["tenths"].is_null(), "{p}");
+        }
+    }
 }

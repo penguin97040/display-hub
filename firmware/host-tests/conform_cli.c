@@ -72,6 +72,77 @@ static void put_double(double d)
     printf("%.17g", d);
 }
 
+static const char *colour_name(uint8_t colour)
+{
+    switch ((dh_layout_colour)colour) {
+    case DH_COLOUR_TEXT: return "text";
+    case DH_COLOUR_QUIET: return "quiet";
+    case DH_COLOUR_GOOD: return "good";
+    case DH_COLOUR_WARNING: return "warning";
+    case DH_COLOUR_BAD: return "bad";
+    }
+    return "?";
+}
+
+/* Every part in the order it is written, with how many containers it is inside. Where each goes is
+ * layout_tests.c's business. */
+static void put_layout(const dh_layout *l)
+{
+    size_t open[DH_LAYOUT_MAX_DEPTH], depth = 0; /* the containers round the part */
+    printf("{\"shape\":\"layout\",\"gap\":%u,\"parts\":[", (unsigned)l->gap);
+    for (size_t i = 0; i < l->count; i++) {
+        const dh_layout_part *p = &l->parts[i];
+        while (depth > 0 && i >= l->parts[open[depth - 1]].end) {
+            depth--;
+        }
+        printf("%s{\"level\":%zu,\"width\":", i ? "," : "", depth);
+        if (depth == 0 || l->parts[open[depth - 1]].type != DH_PART_ROW) {
+            fputs("null", stdout);
+        } else if (p->share == DH_SHARE_FIT) {
+            fputs("\"fit\"", stdout);
+        } else {
+            printf("%u", (unsigned)p->share);
+        }
+        switch ((dh_part_type)p->type) {
+        case DH_PART_TEXT:
+        case DH_PART_NUMBER: {
+            static const char *const aligns[] = {"left", "centre", "right"};
+            printf(",\"type\":\"%s\",\"words\":", p->type == DH_PART_TEXT ? "text" : "number");
+            put_string(l->words + p->words_at);
+            printf(",\"size\":%u,\"strong\":%s,\"colour\":\"%s\",\"align\":\"%s\"}",
+                   (unsigned)p->size, p->strong ? "true" : "false", colour_name(p->colour),
+                   aligns[p->align]);
+            break;
+        }
+        case DH_PART_BAR:
+            fputs(",\"type\":\"bar\",\"tenths\":", stdout);
+            if (p->known) {
+                printf("%u", (unsigned)p->thousandths);
+            } else {
+                fputs("null", stdout);
+            }
+            printf(",\"colour\":\"%s\",\"height\":%d}", colour_name(p->colour),
+                   p->thin ? DH_LAYOUT_THIN_BAR_HEIGHT : DH_LAYOUT_BAR_HEIGHT);
+            break;
+        case DH_PART_BOX:
+        case DH_PART_COLUMN:
+            printf(",\"type\":\"%s\",\"gap\":%u}", p->type == DH_PART_BOX ? "box" : "column",
+                   (unsigned)p->gap);
+            break;
+        case DH_PART_ROW: {
+            static const char *const aligns[] = {"top", "middle", "bottom"};
+            printf(",\"type\":\"row\",\"gap\":%u,\"align\":\"%s\"}", (unsigned)p->gap,
+                   aligns[p->align]);
+            break;
+        }
+        }
+        if (p->type >= DH_PART_BOX && depth < DH_LAYOUT_MAX_DEPTH) {
+            open[depth++] = i;
+        }
+    }
+    fputs("]}", stdout);
+}
+
 static void put_content(const dh_snapshot *s, const dh_page *p, int64_t held)
 {
     const dh_content *c = &p->content;
@@ -136,6 +207,8 @@ static void put_content(const dh_snapshot *s, const dh_page *p, int64_t held)
         fputs("]}", stdout);
         break;
     case DH_SHAPE_LAYOUT:
+        put_layout(&c->u.layout);
+        break;
     case DH_SHAPE_CUSTOM:
     case DH_SHAPE_NONE:
         fputs("null", stdout);

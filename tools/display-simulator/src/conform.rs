@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use hub_core::freshness::Freshness;
+use hub_protocol::layout::{self, Layout, Part, Placed};
 use hub_protocol::limits::MAX_SNAPSHOT_BYTES;
 use hub_protocol::{receive, ErrorAction, ErrorBody, PageContent, ReceiveError, Snapshot};
 
@@ -96,6 +97,70 @@ pub enum ContentExpect {
     List {
         items: Vec<ListExpect>,
     },
+    Layout {
+        /// Pixels between the parts at the root.
+        gap: u8,
+        /// Every part in the order they are written: a part, then the parts inside it.
+        parts: Vec<LayoutPartExpect>,
+    },
+}
+
+/// One part of a layout, with everything it leaves out filled in. Where it goes on the screen is in
+/// `protocol/v1/layout/` instead.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayoutPartExpect {
+    /// How many rows, columns and boxes it is inside.
+    pub level: u8,
+    /// Its share of its row (1 to 12) or `"fit"`. `null` for a part that isn't directly in a row.
+    pub width: Option<Width>,
+    #[serde(flatten)]
+    pub part: PartExpect,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PartExpect {
+    Text(WordsExpect),
+    Number(WordsExpect),
+    Bar {
+        /// How much is filled, in tenths of a percent. `null` is unknown: draw an empty bar.
+        tenths: Option<u16>,
+        colour: String,
+        /// Pixels: 12, or 8 for a thin one.
+        height: i32,
+    },
+    Box {
+        gap: u8,
+    },
+    Row {
+        gap: u8,
+        /// `top`, `middle` or `bottom`.
+        align: String,
+    },
+    Column {
+        gap: u8,
+    },
+}
+
+/// A text or number.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WordsExpect {
+    /// The words to draw: a number with its decimals, prefix and unit, or a dash when unknown.
+    pub words: String,
+    /// The font asked for, before any step down: pixels, and whether it is semibold.
+    pub size: u8,
+    pub strong: bool,
+    /// The colour drawn. A dash is always `quiet`.
+    pub colour: String,
+    pub align: String,
+}
+
+/// As in the page's own data: a number, or `"fit"`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Width {
+    Share(u8),
+    Fit(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -151,9 +216,108 @@ fn content_expect(c: PageContent, now: hub_protocol::Timestamp) -> ContentExpect
                 })
                 .collect(),
         },
-        // Not drawn yet: `drawable` makes one a card.
-        PageContent::Layout(_) => ContentExpect::Text { text: String::new() },
+        PageContent::Layout(l) => layout_expect(&l),
         PageContent::Custom { .. } => unreachable!("this display draws no custom kinds"),
+    }
+}
+
+/// With a font in which nothing takes any room, every text and number is one line in the font asked for.
+struct NoRoom;
+
+impl layout::Measure for NoRoom {
+    fn width(&self, _: &str, _: layout::Font) -> i32 {
+        0
+    }
+    fn line(&self, _: layout::Font) -> i32 {
+        0
+    }
+}
+
+/// The name a colour or alignment has in a page's data.
+fn name_of(v: impl Serialize) -> String {
+    let name = serde_json::to_value(v).expect("serialises");
+    name.as_str().expect("a name").into()
+}
+
+fn layout_expect(l: &Layout) -> ContentExpect {
+    fn walk(
+        parts: &[Part],
+        level: u8,
+        in_row: bool,
+        drawn: &mut std::vec::IntoIter<Placed>,
+        out: &mut Vec<LayoutPartExpect>,
+    ) {
+        for p in parts {
+            let part = match p {
+                Part::Row(r) => PartExpect::Row {
+                    gap: r.gap.unwrap_or(layout::DEFAULT_GAP),
+                    align: name_of(r.align.unwrap_or_default()),
+                },
+                Part::Column(c) => PartExpect::Column {
+                    gap: c.gap.unwrap_or(layout::DEFAULT_INNER_GAP),
+                },
+                // One thing is drawn for each of the others.
+                Part::Box(b) => {
+                    drawn.next();
+                    PartExpect::Box {
+                        gap: b.gap.unwrap_or(layout::DEFAULT_INNER_GAP),
+                    }
+                }
+                Part::Bar(_) => match drawn.next() {
+                    Some(Placed::Bar {
+                        h,
+                        thousandths,
+                        colour,
+                        ..
+                    }) => PartExpect::Bar {
+                        tenths: thousandths,
+                        colour: name_of(colour),
+                        height: h,
+                    },
+                    other => unreachable!("{other:?} drawn for a bar"),
+                },
+                Part::Text(_) | Part::Number(_) => match drawn.next() {
+                    Some(Placed::Words {
+                        font,
+                        colour,
+                        align,
+                        line,
+                        ..
+                    }) => {
+                        let words = WordsExpect {
+                            words: line,
+                            size: font.size,
+                            strong: font.strong,
+                            colour: name_of(colour),
+                            align: name_of(align),
+                        };
+                        if matches!(p, Part::Text(_)) {
+                            PartExpect::Text(words)
+                        } else {
+                            PartExpect::Number(words)
+                        }
+                    }
+                    other => unreachable!("{other:?} drawn for words"),
+                },
+            };
+            out.push(LayoutPartExpect {
+                level,
+                width: in_row.then(|| match p.width() {
+                    None => Width::Share(1),
+                    Some(layout::Width::Share(n)) => Width::Share(n),
+                    Some(layout::Width::Fit) => Width::Fit("fit".into()),
+                }),
+                part,
+            });
+            walk(p.parts(), level + 1, matches!(p, Part::Row(_)), drawn, out);
+        }
+    }
+    let laid = layout::place(l, i32::from(u16::MAX), i32::MAX, &NoRoom);
+    let mut parts = Vec::new();
+    walk(&l.parts, 0, false, &mut laid.placed.into_iter(), &mut parts);
+    ContentExpect::Layout {
+        gap: l.gap.unwrap_or(layout::DEFAULT_GAP),
+        parts,
     }
 }
 

@@ -1,0 +1,1 @@
+©’{"parts":[{"type":"row","parts":[{"type":"box","parts":[{"type":"column","parts":[{"type":"text","text":"Hi"},{"type":"number","value":5,"size":30}]}],"width":"fit"},{"type":"box","parts":[{"type":"column","parts":[{"type":"bar","percent":40,"thin":true}]}]}]},{"type":"column","parts":[{"type":"row","parts":[{"type":"box","parts":[{"type":"text","text":"a"}]}]}]}]}

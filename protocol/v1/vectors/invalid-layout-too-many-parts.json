@@ -1,0 +1,48 @@
+{
+  "format": "display-hub.conformance",
+  "version": 1,
+  "name": "invalid-layout-too-many-parts",
+  "description": "A snapshot a hub must never send. A display refuses it, tolerates it or shows a card for the page, as expected here: examples/invalid/layout-too-many-parts.json.",
+  "response": {
+    "status": 200,
+    "body": "{\n  \"protocol_version\": 1,\n  \"message_type\": \"dashboard.snapshot\",\n  \"generated_at\": \"2026-11-10T20:00:00Z\",\n  \"refresh_after_seconds\": 300,\n  \"pages\": [\n    {\n      \"id\": \"weather\",\n      \"title\": \"Weather\",\n      \"kind\": \"layout\",\n      \"data_quality\": \"provider_reported\",\n      \"updated_at\": \"2026-11-10T19:55:00Z\",\n      \"stale_after_seconds\": 1800,\n      \"note\": null,\n      \"data\": {\n        \"parts\": [\n          {\n            \"type\": \"text\",\n            \"text\": \"1\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"2\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"3\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"4\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"5\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"6\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"7\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"8\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"9\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"10\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"11\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"12\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"13\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"14\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"15\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"16\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"17\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"18\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"19\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"20\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"21\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"22\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"23\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"24\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"25\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"26\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"27\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"28\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"29\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"30\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"31\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"32\"\n          },\n          {\n            \"type\": \"text\",\n            \"text\": \"33\"\n          }\n        ]\n      }\n    },\n    {\n      \"id\": \"reminder\",\n      \"title\": \"Reminder\",\n      \"kind\": \"text\",\n      \"data_quality\": \"manual\",\n      \"updated_at\": \"2026-11-10T19:55:00Z\",\n      \"stale_after_seconds\": 1800,\n      \"note\": null,\n      \"data\": {\n        \"text\": \"The other pages still show.\"\n      }\n    }\n  ]\n}\n"
+  },
+  "held_seconds": 0,
+  "expect": {
+    "outcome": "show",
+    "next_poll": "refresh",
+    "refresh_after_seconds": 300,
+    "error_code": null,
+    "pages": [
+      {
+        "id": "weather",
+        "title": "Weather",
+        "show": "cant_show",
+        "cant_show_reason": "bad_data",
+        "card_lines": [
+          "This display can't show this page."
+        ],
+        "quality_label": "REPORTED",
+        "note": null,
+        "age_seconds": 300,
+        "stale": false,
+        "content": null
+      },
+      {
+        "id": "reminder",
+        "title": "Reminder",
+        "show": "show",
+        "cant_show_reason": null,
+        "card_lines": [],
+        "quality_label": "MANUAL",
+        "note": null,
+        "age_seconds": 300,
+        "stale": false,
+        "content": {
+          "shape": "text",
+          "text": "The other pages still show."
+        }
+      }
+    ]
+  }
+}

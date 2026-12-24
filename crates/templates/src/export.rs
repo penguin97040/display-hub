@@ -1,7 +1,9 @@
 //! Writes a page as a template file, without its figures or anyone's answers.
 
+use hub_core::layout;
 use hub_core::model::clean_title;
 use hub_core::Source;
+use hub_protocol::shapes::KIND_LAYOUT;
 use serde_json::Value;
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
@@ -20,6 +22,8 @@ pub struct ExportPage<'a> {
     pub kind: &'a str,
     pub source: Source,
     pub feed: Option<&'a str>,
+    /// The design the hub holds, for a Custom layout page.
+    pub design: Option<&'a Value>,
 }
 
 /// The page as a template file's JSON. `template` is the one it was made from, if this computer has it, and
@@ -34,7 +38,9 @@ pub fn export(
         None => from_page(&page),
     };
     for p in &mut out.pages {
-        if p.sample.is_none() {
+        if p.kind == KIND_LAYOUT {
+            put_design(&page, p, sample.as_ref())?;
+        } else if p.sample.is_none() {
             p.sample = sample.clone();
         }
     }
@@ -52,8 +58,30 @@ pub fn export(
     }
 }
 
+/// Gives a layout page the design the hub holds, which may be newer than the template's, and figures that
+/// suit it: the template's own if they still fit, or else `sample`, or else none.
+fn put_design(page: &ExportPage<'_>, p: &mut PageRecipe, sample: Option<&Value>) -> Result<(), String> {
+    if let Some(design) = page.design {
+        p.design = Some(design.clone());
+    }
+    let design = p
+        .design
+        .as_ref()
+        .ok_or("This page can't be written as a template file: the hub didn't send its design.")?;
+    let design = layout::check_design(design)
+        .map_err(|why| format!("This page can't be written as a template file: {why}"))?;
+    let fits = |s: &Value| layout::fill(&design, s).is_ok();
+    p.sample = p
+        .sample
+        .take()
+        .filter(fits)
+        .or_else(|| sample.cloned().filter(fits));
+    Ok(())
+}
+
 /// What [`export`] writes this page from: its template and the page in it that made this one. With `None` it
-/// writes the page's own title and feed instead, and either may be made from an answer.
+/// writes the page's own title and feed instead, and either may be made from an answer. Either way, a
+/// layout page's design is the one the hub holds, which never has an answer in it.
 pub fn exported_from<'t>(
     page: &ExportPage<'_>,
     template: Option<&'t Template>,
@@ -88,7 +116,7 @@ fn from_page(page: &ExportPage<'_>) -> Template {
             feed: page.feed.map(Into::into),
             when: None,
             sample: None,
-            design: None,
+            design: page.design.cloned(),
         }],
     }
 }
@@ -110,8 +138,8 @@ fn from_template(t: &Template, recipe: &PageRecipe) -> Template {
     }
 }
 
-/// The page of the template that made this page: of its kind, and nearest in its feed, then its title, then
-/// its source. The owner may have changed any of those since, so none has to match.
+/// The page of the template that made this page: of its kind, with its design if one has it, and nearest in
+/// its feed, then its title, then its source. The owner may have changed any of those since, so none has to match.
 fn recipe_of<'t>(page: &ExportPage<'_>, t: &'t Template) -> Option<&'t PageRecipe> {
     let nearness = |p: &PageRecipe| {
         let feed = match (&p.feed, page.feed) {
@@ -120,6 +148,7 @@ fn recipe_of<'t>(page: &ExportPage<'_>, t: &'t Template) -> Option<&'t PageRecip
             _ => None,
         };
         (
+            p.design.as_ref() == page.design,
             feed,
             fit(&p.title, page.title),
             fit(&p.source, page.source.slug()),

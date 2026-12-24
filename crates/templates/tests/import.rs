@@ -36,7 +36,14 @@ fn full() -> Value {
             {"title": "Jobs", "kind": "list", "source": "manual",
              "sample": {"items": [{"text": "Weed", "detail": "Soon"}]}},
             {"title": "Birds", "kind": "birds/1", "source": "helper", "feed": "birds",
-             "sample": {"seen": ["Tui", {"name": "Kea"}]}}
+             "sample": {"seen": ["Tui", {"name": "Kea"}]}},
+            {"title": "Weather", "kind": "layout", "source": "helper", "feed": "weather",
+             "design": {"gap": 8, "parts": [
+                 {"type": "row", "parts": [
+                     {"type": "number", "value": "{now}", "unit": "°", "size": 72, "width": "fit"},
+                     {"type": "text", "text": "Feels like {feels}°", "colour": "{warmth}", "align": "right"}]},
+                 {"type": "box", "parts": [{"type": "bar", "percent": "{rain}"}]}]},
+             "sample": {"now": 14, "feels": 11, "rain": 70, "warmth": "good"}}
         ]
     })
 }
@@ -418,6 +425,143 @@ fn a_sample_follows_the_rules_a_helper_does() {
     assert!(mistake(&with("/pages/0", wrong)).starts_with("pages[0].sample: "));
 }
 
+fn layout_page(design: Value) -> Value {
+    json!({"title": "A", "kind": "layout", "source": "demo", "design": design})
+}
+
+#[test]
+fn a_layout_page_has_a_design_and_no_other_page_does() {
+    let text = json!({"parts": [{"type": "text", "text": "Hello"}]});
+    assert!(read(&with("/pages/0", layout_page(text.clone()))).is_ok());
+    for (at, v, said) in [
+        (
+            "/pages/0/design",
+            text,
+            "pages[0].design: only a page of kind layout has one",
+        ),
+        ("/pages/4/design", json!(null), "pages[4].design: missing"),
+        ("/pages/4/design", json!("SECRET"), "pages[4].design"),
+        ("/pages/4/design", json!({"parts": []}), "pages[4].design.parts: "),
+        ("/pages/4/design/gap", json!(33), "pages[4].design.gap: "),
+        (
+            "/pages/4/design/colour",
+            json!("bad"),
+            "pages[4].design: unknown field",
+        ),
+        (
+            "/pages/4/design/parts/0/parts/1/text",
+            json!("{Feels}"),
+            "pages[4].design.parts[0].parts[1].text: ",
+        ),
+        (
+            "/pages/4/design/parts/1/parts/0",
+            json!({"type": "gauge", "value": 3}),
+            "pages[4].design.parts[1].parts[0]: there is no part called",
+        ),
+        (
+            "/pages/4/sample/rain",
+            json!(101),
+            "pages[4].sample: rain: a bar needs",
+        ),
+        (
+            "/pages/4/sample/warmth",
+            json!("pink"),
+            "pages[4].sample: warmth: use text, quiet",
+        ),
+        ("/pages/4/sample/now", json!([1]), "pages[4].sample: now: a list"),
+        (
+            "/pages/4/sample",
+            json!({"items": [1]}),
+            "pages[4].sample: items: a list",
+        ),
+        (
+            "/pages/4/source",
+            json!("manual"),
+            "Page 5: its source could be \"manual\", but a layout page",
+        ),
+        (
+            "/pages/4/source",
+            json!("none"),
+            "Page 5: its source could be \"none\", but a layout page",
+        ),
+    ] {
+        let why = mistake(&with(at, v));
+        assert!(why.starts_with(said), "{at}: {said:?} doesn't start {why:?}");
+    }
+}
+
+#[test]
+fn a_design_over_a_limit_is_refused() {
+    let text = |s: &str| json!({"type": "text", "text": s});
+    let many = |n: usize| json!({"parts": (0..n).map(|_| text("A")).collect::<Vec<_>>()});
+    let inside = |n: usize| {
+        let part = (0..n).fold(text("A"), |p, _| json!({"type": "column", "parts": [p]}));
+        json!({ "parts": [part] })
+    };
+    let row = |n: usize| json!({"parts": [{"type": "row", "parts": vec![text("A"); n]}]});
+    let words = |n: usize| json!({"parts": [text(&"a".repeat(n))]});
+    let gap = |n: usize| json!({"gap": n, "parts": [text("A")]});
+    let figures = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("{{k{i}}}")).collect();
+        json!({ "parts": [text(&names.join(" "))] })
+    };
+    // Words that make the design exactly this long as compact JSON.
+    let bytes = |n: usize| {
+        let mut parts: Vec<Value> = (0..7).map(|_| text(&"a".repeat(250))).collect();
+        parts.push(text("a"));
+        let short = json!({ "parts": parts }).to_string().len();
+        parts[7] = text(&"a".repeat(n - short + 1));
+        let design = json!({ "parts": parts });
+        assert_eq!(design.to_string().len(), n);
+        design
+    };
+    for (what, fits, over) in [
+        ("parts", many(32), many(33)),
+        ("nesting", inside(3), inside(4)),
+        ("a row", row(4), row(5)),
+        ("words", words(280), words(281)),
+        ("gap", gap(32), gap(33)),
+        ("figures", figures(32), figures(33)),
+        ("bytes", bytes(2048), bytes(2049)),
+    ] {
+        let got = read(&with("/pages/0", layout_page(fits)));
+        assert!(got.is_ok(), "{what}: {got:?}");
+        let why = mistake(&with("/pages/0", layout_page(over)));
+        assert!(why.starts_with("pages[0].design"), "{what}: {why}");
+    }
+    // A sample that fits its own rules can still make the page too big.
+    let mut big =
+        layout_page(json!({"parts": (0..10).map(|i| text(&format!("{{k{i}}}"))).collect::<Vec<_>>()}));
+    big["sample"] = (0..10)
+        .map(|i| (format!("k{i}"), json!("a".repeat(280))))
+        .collect();
+    let why = mistake(&with("/pages/0", big));
+    assert!(
+        why.starts_with("pages[0].sample: With these figures the page is "),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_file_with_two_setups_is_refused() {
+    let whole = full().to_string();
+    let body = whole.strip_prefix('{').unwrap();
+    for first in [
+        r#""setup":null"#,
+        r#""setup":{"help":"SECRET","command":"SECRET"}"#,
+        r#""\u0073etup":"SECRET""#,
+    ] {
+        let twice = format!("{{{first},{body}");
+        let said = Err(Refusal::Mistake("setup: this file has it more than once".into()));
+        assert_eq!(import(twice.as_bytes()), said, "{first}");
+        let marked = [b"\xEF\xBB\xBF", twice.as_bytes()].concat();
+        assert_eq!(import(&marked), said, "{first}");
+    }
+    // A setting may be called that, as often as there are settings.
+    let named = with("/settings/1/key", json!("setup"));
+    assert!(!matches!(read(&named), Err(Refusal::Mistake(why)) if why.starts_with("setup")));
+}
+
 #[test]
 fn an_imported_file_never_keeps_its_setup() {
     for (setup, had) in [
@@ -785,6 +929,7 @@ fn page<'a>(title: &'a str, kind: &'a str, source: Source, feed: Option<&'a str>
         kind,
         source,
         feed,
+        design: None,
     }
 }
 
@@ -944,4 +1089,77 @@ fn a_page_from_a_built_in_can_be_exported_and_imported() {
             assert_eq!(got.settings, t.settings);
         }
     }
+}
+
+fn weather_design(words: &str) -> Value {
+    json!({"parts": [{"type": "text", "text": words}, {"type": "bar", "percent": "{rain}"}]})
+}
+
+#[test]
+fn an_exported_layout_has_the_hubs_design() {
+    let design = weather_design("{sky}");
+    let sample = json!({"sky": "Sample", "rain": 60});
+    // A computer without the template.
+    let from = ExportPage {
+        design: Some(&design),
+        ..page("Weather", "layout", Source::Helper, Some("weather"))
+    };
+    let file = export(from, None, Some(sample.clone())).unwrap();
+    let t = import(file.as_bytes()).unwrap().template;
+    assert_eq!(t.pages[0].design.as_ref(), Some(&design));
+    assert_eq!(t.pages[0].sample.as_ref(), Some(&sample));
+    let again = &t.make_pages(&Settings::new()).unwrap()[0];
+    assert_eq!(
+        (&again.design, &again.kind[..]),
+        (&Some(design.clone()), "layout")
+    );
+
+    // Figures that don't suit the design are left out rather than refused.
+    let file = export(from, None, Some(json!({"rain": "Wet"}))).unwrap();
+    assert_eq!(import(file.as_bytes()).unwrap().template.pages[0].sample, None);
+
+    let without = page("Weather", "layout", Source::Helper, Some("weather"));
+    let why = export(without, None, None).unwrap_err();
+    assert!(why.contains("the hub didn't send its design"), "{why}");
+}
+
+#[test]
+fn an_exported_layout_keeps_its_form_but_not_an_older_design() {
+    let file = json!({
+        "format": 1, "id": "weather/1", "name": "Weather", "description": "The weather.",
+        "settings": [{"key": "town", "label": "Town", "type": "text", "required": true}],
+        "pages": [
+            {"title": "{town}", "kind": "layout", "source": "helper", "feed": "weather",
+             "design": weather_design("{sky}"), "sample": {"sky": "Showers", "rain": 70}},
+            {"title": "{town}", "kind": "layout", "source": "helper", "feed": "weather",
+             "design": weather_design("Later: {later}"), "sample": {"later": "Fine", "rain": 5}}
+        ]
+    });
+    let t = read(&file).unwrap().template;
+    let exported = |design: &Value| {
+        let from = ExportPage {
+            design: Some(design),
+            ..page("Oamaru", "layout", Source::Helper, Some("weather"))
+        };
+        assert!(exported_from(&from, Some(&t)).is_some());
+        let file = export(from, Some(&t), Some(json!({"rain": 60}))).unwrap();
+        assert!(!file.contains("Oamaru"), "no answer gets in: {file}");
+        import(file.as_bytes()).unwrap().template
+    };
+    // The page with the same design is the one it came from.
+    for n in 0..2 {
+        let recipe = &t.pages[n];
+        let got = exported(recipe.design.as_ref().unwrap());
+        assert_eq!(got.settings, t.settings);
+        assert_eq!(
+            (&got.pages[0].design, &got.pages[0].sample),
+            (&recipe.design, &recipe.sample)
+        );
+    }
+    // Replaced since, by one in which the template's own figures don't fit.
+    let newer =
+        json!({"parts": [{"type": "number", "value": "{sky}"}, {"type": "bar", "percent": "{rain}"}]});
+    let got = exported(&newer);
+    assert_eq!(got.pages[0].design.as_ref(), Some(&newer));
+    assert_eq!(got.pages[0].sample, Some(json!({"rain": 60})));
 }

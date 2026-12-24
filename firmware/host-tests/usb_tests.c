@@ -200,7 +200,7 @@ static display *new_display(void)
                                NULL};
     d.usb = (dh_usb_display){"display-hub-waveshare-amoled-1.8", "0.1.0",
                              "waveshare-amoled-1.8-v2", 6291456, &d.store, &d.keys, &d.record,
-                             &d.work, false, NULL};
+                             &d.work, false, NULL, NULL};
     return &d;
 }
 
@@ -907,8 +907,8 @@ static void test_the_refusal_order(void)
         CHECK(refused(d, line_of(locked[i]), DH_USB_ERROR_FIRMWARE_KEYS_LOCKED));
         CHECK(strcmp(d->reply,
                      "{\"type\":\"error\",\"code\":\"firmware_keys_locked\",\"message\":\"This "
-                     "display trusts other firmware keys. Use Install firmware to change "
-                     "them.\"}\n") == 0);
+                     "display trusts other firmware keys. Use Reinstall firmware over "
+                     "USB to change them.\"}\n") == 0);
     }
     CHECK(memcmp(&before, &d->flash, sizeof before) == 0 && memory_matches_flash(d));
 
@@ -1452,6 +1452,27 @@ static void test_hello_and_other_lines(void)
           DH_JSON_OK);
 }
 
+/* The chip's short code is in `hello` when there is one of the right form, and left out otherwise. */
+static void test_chip_id(void)
+{
+    display *d = new_display();
+    static const char HELLO[] = "{\"type\":\"hello\",\"protocol_version\":1}";
+    CHECK(send(d, HELLO).outcome == DH_USB_HELLO && strstr(d->reply, "chip_id") == NULL);
+    d->usb.chip_id = "0123456789abcdef";
+    CHECK(send(d, HELLO).outcome == DH_USB_HELLO);
+    CHECK(strstr(d->reply, "\"provisioned\":false,\"chip_id\":\"0123456789abcdef\",") != NULL);
+    /* With no storage, which leaves the firmware member out, it is still there. */
+    d->usb.store = NULL;
+    CHECK(send(d, HELLO).outcome == DH_USB_HELLO);
+    CHECK(strstr(d->reply, "\"provisioned\":false,\"chip_id\":\"0123456789abcdef\"}\n") != NULL);
+    static const char *const wrong[] = {"", "0123456789abcde", "0123456789abcdef0",
+                                        "0123456789ABCDEF", "0123456789abcde\"", "0123456789abcdeg"};
+    for (size_t i = 0; i < LEN(wrong); i++) {
+        d->usb.chip_id = wrong[i];
+        CHECK(send(d, HELLO).outcome == DH_USB_HELLO && strstr(d->reply, "chip_id") == NULL);
+    }
+}
+
 /* A whole session as the port delivers it: boot logs, a hello cut into pieces, a bundle, and a
  * second bundle, fed a few bytes at a time. */
 static void test_a_session_in_pieces(void)
@@ -1652,6 +1673,7 @@ int main(void)
     test_factory_reset();
     test_the_examples();
     test_hello_and_other_lines();
+    test_chip_id();
     test_a_session_in_pieces();
     test_the_stored_form();
     printf("usb tests: %d checks, %d failures\n", checks, failures);

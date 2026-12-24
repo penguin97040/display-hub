@@ -1,0 +1,57 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "weather",
+      "title": "Weather",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "parts": [
+          {
+            "type": "column",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "column",
+                    "parts": [
+                      {
+                        "type": "column",
+                        "parts": [
+                          {
+                            "type": "text",
+                            "text": "Too deep"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "reminder",
+      "title": "Reminder",
+      "kind": "text",
+      "data_quality": "manual",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "text": "The other pages still show."
+      }
+    }
+  ]
+}

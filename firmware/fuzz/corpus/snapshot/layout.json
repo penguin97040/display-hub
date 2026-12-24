@@ -1,0 +1,397 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "weather",
+      "title": "Weather",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "number",
+                "value": 14,
+                "unit": "°",
+                "size": 72,
+                "width": "fit"
+              },
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Showers",
+                    "size": "title"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Feels like 11°",
+                    "colour": "quiet"
+                  }
+                ],
+                "width": 1
+              }
+            ],
+            "gap": 16
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "box",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Thu",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  },
+                  {
+                    "type": "number",
+                    "value": 16,
+                    "unit": "°",
+                    "size": 30,
+                    "align": "centre"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Cloud",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  }
+                ]
+              },
+              {
+                "type": "box",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Fri",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  },
+                  {
+                    "type": "number",
+                    "value": 18,
+                    "unit": "°",
+                    "size": 30,
+                    "align": "centre"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Sunny",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  }
+                ]
+              },
+              {
+                "type": "box",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Sat",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  },
+                  {
+                    "type": "number",
+                    "value": 12,
+                    "unit": "°",
+                    "size": 30,
+                    "align": "centre"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Rain",
+                    "size": "small",
+                    "colour": "quiet",
+                    "align": "centre"
+                  }
+                ]
+              }
+            ],
+            "gap": 8,
+            "align": "top"
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Rain today",
+                "width": 1
+              },
+              {
+                "type": "number",
+                "value": 70,
+                "unit": "%",
+                "size": "body-bold",
+                "width": "fit"
+              }
+            ]
+          },
+          {
+            "type": "bar",
+            "percent": 70
+          }
+        ]
+      }
+    },
+    {
+      "id": "home-power",
+      "title": "Home power",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": "Figures from the meter",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Solar now",
+                    "colour": "quiet"
+                  },
+                  {
+                    "type": "number",
+                    "value": 3.2,
+                    "decimals": 1,
+                    "unit": "kW",
+                    "size": 48,
+                    "colour": "good"
+                  }
+                ]
+              },
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "House now",
+                    "colour": "quiet"
+                  },
+                  {
+                    "type": "number",
+                    "value": 1.4,
+                    "decimals": 1,
+                    "unit": "kW",
+                    "size": 48
+                  }
+                ]
+              }
+            ],
+            "align": "top"
+          },
+          {
+            "type": "box",
+            "parts": [
+              {
+                "type": "row",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Battery",
+                    "width": 1
+                  },
+                  {
+                    "type": "number",
+                    "value": 82,
+                    "unit": "%",
+                    "size": "title",
+                    "width": "fit"
+                  }
+                ]
+              },
+              {
+                "type": "bar",
+                "percent": 82,
+                "colour": "good"
+              },
+              {
+                "type": "text",
+                "text": "Full in about 50 minutes",
+                "size": "small",
+                "colour": "quiet"
+              }
+            ],
+            "gap": 10
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Power bill so far",
+                "colour": "quiet",
+                "width": 1
+              },
+              {
+                "type": "number",
+                "value": 64.1,
+                "prefix": "$",
+                "decimals": 2,
+                "size": "title",
+                "width": "fit"
+              }
+            ]
+          }
+        ],
+        "gap": 16
+      }
+    },
+    {
+      "id": "home-server",
+      "title": "Home server",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "Backup drive is nearly full",
+            "size": "body-bold",
+            "colour": "warning"
+          },
+          {
+            "type": "column",
+            "parts": [
+              {
+                "type": "row",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Photo storage",
+                    "width": 1
+                  },
+                  {
+                    "type": "number",
+                    "value": 61,
+                    "unit": "%",
+                    "size": "body-bold",
+                    "width": "fit"
+                  }
+                ]
+              },
+              {
+                "type": "bar",
+                "percent": 61,
+                "thin": true
+              }
+            ],
+            "gap": 6
+          },
+          {
+            "type": "column",
+            "parts": [
+              {
+                "type": "row",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Backup drive",
+                    "width": 1
+                  },
+                  {
+                    "type": "number",
+                    "value": 93,
+                    "unit": "%",
+                    "size": "body-bold",
+                    "width": "fit"
+                  }
+                ]
+              },
+              {
+                "type": "bar",
+                "percent": 93,
+                "colour": "warning",
+                "thin": true
+              }
+            ],
+            "gap": 6
+          },
+          {
+            "type": "column",
+            "parts": [
+              {
+                "type": "row",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Memory",
+                    "width": 1
+                  },
+                  {
+                    "type": "number",
+                    "value": 48,
+                    "unit": "%",
+                    "size": "body-bold",
+                    "width": "fit"
+                  }
+                ]
+              },
+              {
+                "type": "bar",
+                "percent": 48,
+                "thin": true
+              }
+            ],
+            "gap": 6
+          },
+          {
+            "type": "column",
+            "parts": [
+              {
+                "type": "row",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": "Processor",
+                    "width": 1
+                  },
+                  {
+                    "type": "number",
+                    "value": 12,
+                    "unit": "%",
+                    "size": "body-bold",
+                    "width": "fit"
+                  }
+                ]
+              },
+              {
+                "type": "bar",
+                "percent": 12,
+                "thin": true
+              }
+            ],
+            "gap": 6
+          }
+        ],
+        "gap": 16
+      }
+    }
+  ]
+}

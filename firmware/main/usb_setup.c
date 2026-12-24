@@ -48,6 +48,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "dh_crypto.h"
 #include "dh_setup.h"
 #include "dh_usb.h"
 #include "dh_usb_line.h"
@@ -55,6 +56,7 @@
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "storage.h"
@@ -92,6 +94,11 @@ static atomic_uint s_resets;
 static dh_usb_line_reader *s_reader;
 static dh_setup *s_work;
 // A newline, then the reply line.
+// A short code worked out from the chip, so the app can tell one display from another on USB, and
+// know one it has met before. It goes in `hello` and nowhere else: never to the hub, never in the
+// log. Empty if it couldn't be worked out, and then `hello` leaves it out.
+#define CHIP_ID_BYTES 8
+static char s_chip_id[2 * CHIP_ID_BYTES + 1];
 static char s_reply[1 + DH_USB_REPLY_MAX];
 
 esp_err_t usb_setup_install(void)
@@ -156,6 +163,7 @@ static bool handle_line(const uint8_t *line, size_t len, unsigned began)
         .record = store != NULL ? storage_fw_record() : NULL,
         .work = s_work,
         .withhold_firmware = !reportable,
+        .chip_id = s_chip_id[0] != '\0' ? s_chip_id : NULL,
         // Asked, with the lock still held, only when a bundle is refused for want of storage.
         .storage_why = storage_usb_words,
     };
@@ -279,12 +287,31 @@ static void usb_task(void *arg)
     }
 }
 
+// The first bytes of a SHA-256 over a fixed label and the chip's factory MAC address, so the
+// address itself is never sent.
+static void work_out_chip_id(void)
+{
+    static const char LABEL[] = "display-hub chip id";
+    uint8_t in[sizeof(LABEL) + 6];
+    uint8_t digest[DH_SHA256_LEN];
+    memcpy(in, LABEL, sizeof(LABEL));
+    if (esp_efuse_mac_get_default(in + sizeof(LABEL)) != ESP_OK ||
+        !dh_sha256_of(in, sizeof(in), digest)) {
+        ESP_LOGW(TAG, "no code could be worked out for this chip; hello leaves it out");
+        return;
+    }
+    for (size_t i = 0; i < CHIP_ID_BYTES; i++) {
+        snprintf(s_chip_id + 2 * i, 3, "%02x", digest[i]);
+    }
+}
+
 esp_err_t usb_setup_start(const char *firmware_version, const char *hardware_revision,
                           usb_setup_stored_t on_stored)
 {
     s_firmware_version = firmware_version;
     s_hardware_revision = hardware_revision;
     s_on_stored = on_stored;
+    work_out_chip_id();
     // From PSRAM if there is any: the internal memory is wanted for Wi-Fi and TLS.
     s_reader = heap_caps_calloc(1, sizeof(*s_reader), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_work = heap_caps_calloc(1, sizeof(*s_work), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

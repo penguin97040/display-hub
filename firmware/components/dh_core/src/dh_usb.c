@@ -63,6 +63,11 @@ static dh_held held(const dh_usb_display *d)
     return d->store == NULL ? DH_HELD_UNKNOWN : d->store->held(d->store->ctx);
 }
 
+static bool chip_id_ok(const char *s)
+{
+    return strlen(s) == DH_USB_CHIP_ID_LEN && strspn(s, "0123456789abcdef") == DH_USB_CHIP_ID_LEN;
+}
+
 size_t dh_usb_hello(const dh_usb_display *d, char *out, size_t cap)
 {
     dh_writer w = {out, cap, 0, false};
@@ -70,6 +75,11 @@ size_t dh_usb_hello(const dh_usb_display *d, char *out, size_t cap)
     dh_put_device_fields(&w, d->device_type, d->firmware_version, d->hardware_revision);
     dh_put(&w, ",\"provisioned\":");
     dh_put(&w, held(d) == DH_HELD_SETUP ? "true" : "false");
+    /* A code of the right form, or none at all. */
+    if (d->chip_id != NULL && chip_id_ok(d->chip_id)) {
+        dh_put(&w, ",\"chip_id\":");
+        dh_put_string(&w, d->chip_id);
+    }
 
     /* The firmware member, unless the keys and the record aren't known (storage isn't working),
      * or a key's id can't be worked out: better to leave it out than to report a guess. */
@@ -152,8 +162,8 @@ static dh_usb_answer provision(const dh_usb_display *d, const dh_json_doc *doc,
         dh_setup_wipe(d->work);
         return fw == DH_FW_BUNDLE_KEYS_LOCKED
                    ? refuse(DH_USB_ERROR_FIRMWARE_KEYS_LOCKED,
-                            "This display trusts other firmware keys. Use Install firmware to "
-                            "change them.",
+                            "This display trusts other firmware keys. Use Reinstall firmware "
+                            "over USB to change them.",
                             reply, cap)
                    : refuse(DH_USB_ERROR_INVALID_BUNDLE,
                             "a key in firmware.trusted_keys isn't a valid P-256 public key", reply,
@@ -175,8 +185,8 @@ static dh_usb_answer provision(const dh_usb_display *d, const dh_json_doc *doc,
      * THE ORDER IS DELIBERATE, and so is what it costs. If the keys are saved and a later write
      * fails, the display isn't set up but already trusts this bundle's keys, as if it had been
      * set up and factory-reset: the same bundle sent again is taken (its keys match), and a
-     * bundle naming other keys is refused with firmware_keys_locked until Install firmware has
-     * erased the display. The other order would leave a display that is set up and polling
+     * bundle naming other keys is refused with firmware_keys_locked until Reinstall firmware
+     * over USB has erased the display. The other order would leave a display that is set up and polling
      * with no trusted keys, or with a record that doesn't go with them. */
     bool saved = true;
     if (saved && (save & DH_FW_SAVE_KEYS) != 0) {

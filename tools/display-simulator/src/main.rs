@@ -1,13 +1,16 @@
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use display_simulator::firmware::store::NextStart;
 use display_simulator::firmware::{self, Acted, Firmware, Started, SystemUptime, TrialOutcome};
 use display_simulator::render::screen;
+use display_simulator::template::MAX_FILE_NAME;
 use display_simulator::{paired, ClockJitter, Device, Link};
 use hub_client::HubClient;
 use hub_core::{Clock, SystemClock};
+use hub_templates::{quoted, MAX_TEMPLATE_BYTES};
 use std::sync::Arc;
 
 /// Emulates a Display Hub display.
@@ -173,6 +176,15 @@ enum Command {
     Firmware {
         #[command(subcommand)]
         action: FirmwareAction,
+    },
+    /// Check a template file as the app does when it imports one, and say how much of the screen its Custom
+    /// layout pages fill with the file's sample figures. Exit status: 0 if it can be used, 1 if not.
+    Template {
+        /// The template (`.json`).
+        file: PathBuf,
+        /// Also draw its Custom layout pages with those figures, into this `.svg` file.
+        #[arg(long)]
+        svg: Option<PathBuf>,
     },
     /// Check snapshot files against protocol v1 as a hub must follow it.
     Validate {
@@ -387,6 +399,7 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Command::Template { file, svg } => check_template(&file, svg.as_deref()),
         Command::Validate { files } => {
             let mut failed = false;
             for f in files {
@@ -414,6 +427,53 @@ async fn main() -> ExitCode {
             }
         }
     }
+}
+
+fn check_template(file: &Path, svg: Option<&Path>) -> ExitCode {
+    let fail = |e: String| {
+        eprintln!("{e}");
+        ExitCode::FAILURE
+    };
+    // So that a slip can't write over the template, or another file that isn't a picture.
+    if svg.is_some_and(|p| p.extension().is_none_or(|x| !x.eq_ignore_ascii_case("svg"))) {
+        return fail("The picture's file name has to end in .svg.".into());
+    }
+    let same = |p: &Path| matches!((p.canonicalize(), file.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    if svg.is_some_and(same) {
+        return fail(
+            "The picture can't have the template's own file name, as it would write over it.".into(),
+        );
+    }
+    let name = file
+        .file_name()
+        .map(|n| quoted(&n.to_string_lossy(), MAX_FILE_NAME))
+        .unwrap_or_default();
+    // One byte over the most is enough to refuse it, however big it is.
+    let mut bytes = Vec::new();
+    let read =
+        std::fs::File::open(file).and_then(|f| f.take(MAX_TEMPLATE_BYTES as u64 + 1).read_to_end(&mut bytes));
+    let bytes = match read.map(|_| bytes) {
+        Ok(b) => b,
+        Err(e) => return fail(format!("{name} can't be used: it couldn't be opened ({e}).")),
+    };
+    let checked = match display_simulator::template::check(&name, &bytes) {
+        Ok(c) => c,
+        Err(why) => return fail(why),
+    };
+    for line in &checked.said {
+        println!("{line}");
+    }
+    match (svg, checked.svg) {
+        (Some(_), None) => println!("It has no Custom layout page, so there is no picture to draw."),
+        (Some(path), Some(picture)) => {
+            if let Err(e) = std::fs::write(path, picture) {
+                return fail(format!("The picture couldn't be saved: {e}."));
+            }
+            println!("Drew a picture of it in {}.", path.display());
+        }
+        (None, _) => {}
+    }
+    ExitCode::SUCCESS
 }
 
 /// How often new firmware on trial polls, so it reaches the hub well within its five minutes.
@@ -469,7 +529,7 @@ fn started_text(s: &Started) -> String {
             )
         }
         Started::RolledBack { version } => {
-            format!("The update didn't start properly, so this display went back to {version}.")
+            format!("Update didn't work. This display went back to {version}. Nothing was lost.")
         }
         Started::Interrupted { version } => {
             format!("An update was cut short. Still running {version}; it will be reported as failed.")

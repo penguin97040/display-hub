@@ -1,6 +1,7 @@
 //! Draws what the display would show, as text. One block per page, in the hub's order.
 
 use hub_core::{short_duration, Freshness};
+use hub_protocol::layout::{self, Align, Layout, Part, Row, RowAlign, Width};
 use hub_protocol::{BigNumber, CantShow, DataQuality, List, Meter, Page, PageContent, Timestamp};
 
 use crate::device::{Device, Link};
@@ -115,8 +116,9 @@ fn render_page(page: &Page, n: usize, total: usize, generated_at: Timestamp, hel
         PageContent::BigNumber(b) => draw_big_number(b, &mut out),
         PageContent::Text(t) => out.extend(wrap(&t.text, WIDTH - 2).into_iter().map(|l| format!("  {l}"))),
         PageContent::List(l) => draw_list(l, &mut out),
-        // Not drawn yet: `drawable` makes one a card.
-        PageContent::Layout(_) => {}
+        PageContent::Layout(l) => {
+            out.extend(layout_lines(l, WIDTH - 2).into_iter().map(|l| format!("  {l}")))
+        }
         PageContent::Custom { .. } => unreachable!("drawable turns custom kinds into cards"),
     }
     let age = match fresh {
@@ -131,11 +133,11 @@ fn render_page(page: &Page, n: usize, total: usize, generated_at: Timestamp, hel
     out
 }
 
-/// What this display can draw for a page. It knows four of the ready-made shapes, not `layout` yet,
-/// and no custom kinds, so a custom kind is a card, as it is on any display whose firmware doesn't know it.
+/// What this display can draw for a page. It knows the five ready-made shapes and no custom kinds,
+/// so a custom kind is a card, as it is on any display whose firmware doesn't know it.
 pub fn drawable(page: &Page) -> Result<Option<PageContent>, CantShow> {
     match page.content()? {
-        Some(PageContent::Custom { .. } | PageContent::Layout(_)) => Err(CantShow::UnknownKind),
+        Some(PageContent::Custom { .. }) => Err(CantShow::UnknownKind),
         other => Ok(other),
     }
 }
@@ -184,6 +186,139 @@ fn draw_list(l: &List, out: &mut Vec<String>) {
             None => out.push(format!("  - {}", it.text)),
         }
     }
+}
+
+/// A layout as text: every part, in its place beside or under the others. Sizes and colours can't be
+/// shown, and how many pixels things take is worked out by `hub_protocol::layout::place`, not here.
+fn layout_lines(l: &Layout, width: usize) -> Vec<String> {
+    stacked(&l.parts, width)
+}
+
+fn stacked(parts: &[Part], width: usize) -> Vec<String> {
+    parts.iter().flat_map(|p| part_lines(p, width)).collect()
+}
+
+fn part_lines(part: &Part, width: usize) -> Vec<String> {
+    match part {
+        Part::Text(t) => aligned(t.text.as_deref().unwrap_or(layout::DASH), t.align, width),
+        Part::Number(n) => aligned(&layout::number_words(n), n.align, width),
+        Part::Bar(b) => {
+            let cells = width.saturating_sub(2).max(1);
+            let filled = b.percent.map_or(0.0, |p| p / 100.0 * cells as f64).round() as usize;
+            vec![format!(
+                "[{}{}]",
+                "#".repeat(filled.min(cells)),
+                ".".repeat(cells.saturating_sub(filled))
+            )]
+        }
+        Part::Box(b) => {
+            let inner = width.saturating_sub(4).max(1);
+            let edge = format!("+{}+", "-".repeat(inner + 2));
+            let mut out = vec![edge.clone()];
+            out.extend(
+                stacked(&b.parts, inner)
+                    .iter()
+                    .map(|l| format!("| {} |", padded(l, inner))),
+            );
+            out.push(edge);
+            out
+        }
+        Part::Column(c) => stacked(&c.parts, width),
+        Part::Row(r) => row_lines(r, width),
+    }
+}
+
+/// Parts side by side, two spaces apart.
+fn row_lines(row: &Row, width: usize) -> Vec<String> {
+    const BETWEEN: usize = 2;
+    const LEAST: usize = 6;
+    let mut left = width.saturating_sub(BETWEEN * row.parts.len().saturating_sub(1));
+    let share = |p: &Part| match p.width() {
+        Some(Width::Fit) => None,
+        Some(Width::Share(n)) => Some(usize::from(n)),
+        None => Some(1),
+    };
+    // As on a display: first the parts that fit their words, leaving some room for the others, then shares.
+    let mut widths = vec![0; row.parts.len()];
+    let mut waiting = row.parts.len();
+    for (p, w) in row.parts.iter().zip(&mut widths) {
+        if share(p).is_none() {
+            waiting -= 1;
+            *w = natural(p).min(left.saturating_sub(LEAST * waiting)).max(1);
+            left = left.saturating_sub(*w);
+        }
+    }
+    let mut shares: usize = row.parts.iter().filter_map(share).sum();
+    for (p, w) in row.parts.iter().zip(&mut widths) {
+        if let Some(n) = share(p) {
+            *w = (left * n / shares).max(1);
+            left = left.saturating_sub(*w);
+            shares -= n;
+        }
+    }
+    let blocks: Vec<Vec<String>> = row
+        .parts
+        .iter()
+        .zip(&widths)
+        .map(|(p, w)| part_lines(p, *w))
+        .collect();
+    let high = blocks.iter().map(Vec::len).max().unwrap_or(0);
+    (0..high)
+        .map(|y| {
+            let cells: Vec<String> = blocks
+                .iter()
+                .zip(&widths)
+                .map(|(block, w)| {
+                    let spare = high - block.len();
+                    let above = match row.align.unwrap_or_default() {
+                        RowAlign::Top => 0,
+                        RowAlign::Middle => spare / 2,
+                        RowAlign::Bottom => spare,
+                    };
+                    let line = y.checked_sub(above).and_then(|i| block.get(i));
+                    padded(line.map_or("", String::as_str), *w)
+                })
+                .collect();
+            cells.join(&" ".repeat(BETWEEN)).trim_end().to_string()
+        })
+        .collect()
+}
+
+/// How many characters wide a part is with its words on one line.
+fn natural(part: &Part) -> usize {
+    let widest = |parts: &[Part]| parts.iter().map(natural).max().unwrap_or(0);
+    match part {
+        Part::Text(t) => t.text.as_deref().unwrap_or(layout::DASH).chars().count(),
+        Part::Number(n) => layout::number_words(n).chars().count(),
+        Part::Bar(_) => 8,
+        Part::Box(b) => widest(&b.parts) + 4,
+        Part::Column(c) => widest(&c.parts),
+        Part::Row(r) => r
+            .parts
+            .iter()
+            .map(|p| natural(p) + 2)
+            .sum::<usize>()
+            .saturating_sub(2),
+    }
+}
+
+fn aligned(words: &str, align: Option<Align>, width: usize) -> Vec<String> {
+    wrap(words, width)
+        .into_iter()
+        .map(|l| {
+            let spare = width.saturating_sub(l.chars().count());
+            let before = match align.unwrap_or_default() {
+                Align::Left => 0,
+                Align::Centre => spare / 2,
+                Align::Right => spare,
+            };
+            format!("{}{l}", " ".repeat(before))
+        })
+        .collect()
+}
+
+fn padded(line: &str, width: usize) -> String {
+    format!("{line}{}", " ".repeat(width.saturating_sub(line.chars().count())))
 }
 
 /// Breaks text into lines of at most `width` characters, at spaces where it can.

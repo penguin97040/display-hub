@@ -11,6 +11,7 @@ rust-version.workspace = true
 hub-protocol.workspace = true
 hub-core.workspace = true
 hub-client.workspace = true
+hub-templates.workspace = true
 firmware-package.workspace = true
 ring.workspace = true
 anyhow.workspace = true
@@ -19,6 +20,8 @@ serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 tokio.workspace = true
+# Reads the bundled Geist files to measure and draw a template's words. The version the app's own libraries use.
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "opentype-layout"] }
 
 [target.'cfg(unix)'.dependencies]
 serialport.workspace = true

@@ -1,0 +1,97 @@
+{
+  "protocol_version": 1,
+  "message_type": "dashboard.snapshot",
+  "generated_at": "2026-11-10T20:00:00Z",
+  "refresh_after_seconds": 300,
+  "pages": [
+    {
+      "id": "weather",
+      "title": "Weather",
+      "kind": "layout",
+      "data_quality": "provider_reported",
+      "updated_at": "2026-11-10T19:55:00Z",
+      "stale_after_seconds": 1800,
+      "note": null,
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "number",
+                "value": null,
+                "unit": "°",
+                "size": 72,
+                "width": "fit"
+              },
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "text",
+                    "text": null,
+                    "size": "title"
+                  },
+                  {
+                    "type": "text",
+                    "text": "Feels like –°",
+                    "colour": "quiet"
+                  }
+                ],
+                "width": 1
+              }
+            ],
+            "gap": 16
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Rain today",
+                "width": 1
+              },
+              {
+                "type": "number",
+                "value": null,
+                "unit": "%",
+                "size": "body-bold",
+                "width": "fit"
+              }
+            ]
+          },
+          {
+            "type": "bar",
+            "percent": null
+          },
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Power bill so far",
+                "colour": "quiet",
+                "width": 1
+              },
+              {
+                "type": "number",
+                "value": null,
+                "prefix": "$",
+                "decimals": 2,
+                "size": "title",
+                "colour": "warning",
+                "width": "fit"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": null,
+            "colour": "bad",
+            "align": "right"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -172,10 +172,12 @@ pub struct PageRecipe {
     /// Made only when the answers match this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<Condition>,
-    /// Made-up data of the page's kind, for a picture of it before it has any.
+    /// Made-up data of the page's kind, for a picture of it before it has any. For a layout page, made-up
+    /// figures as its helper would send them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<serde_json::Value>,
-    /// The design of a Custom layout page (kind `layout`), whose braces name the helper's figures.
+    /// The design of a Custom layout page (kind `layout`), which has to have one. Its braces name the helper's
+    /// figures, never the form's answers, and [`hub_core::layout::check_design`] checks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design: Option<serde_json::Value>,
 }

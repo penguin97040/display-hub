@@ -4,7 +4,7 @@
 //! first problem in the order of [`import`] is the one reported.
 
 use hub_protocol::json;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value};
 use unicode_normalization::char::is_combining_mark;
 
@@ -61,6 +61,9 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Refusal> {
     check_format(file.get("format"))?;
     if let Some(found) = first_in_object(&file, &hidden_in) {
         return Err(Refusal::Hidden(quoted(&found.to_string(), MAX_DETAIL_LEN)));
+    }
+    if setups_in(bytes) > 1 {
+        return Err(mistake("setup: this file has it more than once"));
     }
     // From here on nothing can quote the setup, as it is gone.
     let had_setup = file.remove("setup").is_some_and(|s| !s.is_null());
@@ -123,11 +126,42 @@ fn mistake(detail: &str) -> Refusal {
     Refusal::Mistake(quoted(detail, MAX_DETAIL_LEN))
 }
 
+/// Without the byte-order mark Notepad can put first.
+fn without_mark(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// How many times the file itself has a `setup`. A JSON object keeps only the last of a repeated name, so
+/// a real one followed by `null` would look like none.
+fn setups_in(bytes: &[u8]) -> usize {
+    struct Setups;
+
+    impl<'de> Visitor<'de> for Setups {
+        type Value = usize;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<usize, A::Error> {
+            let mut n = 0;
+            while let Some(name) = map.next_key::<String>()? {
+                map.next_value::<IgnoredAny>()?;
+                n += usize::from(name == "setup");
+            }
+            Ok(n)
+        }
+    }
+
+    // It has been read as an object already, so this can't fail.
+    serde_json::Deserializer::from_slice(without_mark(bytes))
+        .deserialize_map(Setups)
+        .unwrap_or(0)
+}
+
 /// The file as a JSON object with an `id` and `pages`.
 fn read_object(bytes: &[u8]) -> Option<Map<String, Value>> {
-    // Notepad can put a byte-order mark first.
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let mut de = serde_json::Deserializer::from_str(std::str::from_utf8(bytes).ok()?);
+    let mut de = serde_json::Deserializer::from_str(std::str::from_utf8(without_mark(bytes)).ok()?);
     let value = json::value(&mut de).ok()?;
     de.end().ok()?;
     match value {

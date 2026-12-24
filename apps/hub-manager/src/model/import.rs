@@ -392,6 +392,7 @@ impl Model {
             kind: &p.kind,
             source: p.source,
             feed: p.feed.as_deref(),
+            design: p.design.as_ref(),
         };
         Some((page, template))
     }
