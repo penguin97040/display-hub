@@ -3,8 +3,9 @@
 //! control that is out of view.
 
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, size, App, Bounds, Context, DispatchPhase, Div, ElementId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, SharedString, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size, App, Bounds, Context,
+    DispatchPhase, Div, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle,
+    SharedString, Window,
 };
 
 use super::tokens::*;
@@ -95,8 +96,12 @@ fn beyond(hidden: f32, scrolled: f32) -> (bool, bool) {
     (scrolled >= 0.5, hidden - scrolled >= 0.5)
 }
 
-/// As [`scroll_area`], with a hairline across each edge that content goes on past, for one that sits
-/// between things that stay put.
+/// How much of the content fades out at an edge that it goes on past: about a line, so that none looks cut
+/// through.
+const FADE: f32 = 24.0;
+
+/// As [`scroll_area`], with a hairline across each edge that content goes on past, and the content fading
+/// towards it, for one that sits between things that stay put on a card.
 pub(super) fn ruled_scroll_area<V: View>(
     view: &mut V,
     id: impl Into<SharedString>,
@@ -112,8 +117,21 @@ pub(super) fn ruled_scroll_area<V: View>(
             let (_, hidden) = measure(&area);
             let (above, below) = beyond(hidden, -f32::from(area.offset().y));
             let line = |y| Bounds::new(point(at.left(), y), size(at.size.width, px(1.0)));
-            let edges = [(above, at.top()), (below, at.bottom() - px(1.0))];
-            for (_, y) in edges.into_iter().filter(|(on, _)| *on) {
+            let edges = [
+                (above, at.top(), at.top(), 0.0),
+                (below, at.bottom() - px(1.0), at.bottom() - px(FADE), 180.0),
+            ];
+            for (_, y, top, angle) in edges.into_iter().filter(|(on, ..)| *on) {
+                // Not over the bar, which is on the right.
+                let width = at.size.width - px(SIZE_SCROLL_BAR);
+                let faded = Bounds::new(point(at.left(), top), size(width, px(FADE)));
+                let card = c(SURFACE_CARD);
+                let fade = linear_gradient(
+                    angle,
+                    linear_color_stop(card.opacity(0.0), 0.0),
+                    linear_color_stop(card, 1.0),
+                );
+                window.paint_quad(fill(faded, fade));
                 window.paint_quad(fill(line(y), c(LINE_RULE)));
             }
         },

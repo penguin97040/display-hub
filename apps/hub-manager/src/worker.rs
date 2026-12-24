@@ -13,7 +13,7 @@ use hub_protocol::pairing::hex;
 use hub_protocol::provisioning::Bundle;
 use zeroize::Zeroizing;
 
-use crate::firmware::{self, Board, Loaded};
+use crate::firmware::{self, Board, InstallError, Loaded};
 use crate::model::{
     checked_in_since, AddFailure, AfterFlash, Failure, InstallJob, MakerName, Op, Outcome, PackageSource,
     PortInfo, PortNews, PortOp, Refresh, Shelf,
@@ -573,11 +573,11 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
         Op::Install(job) => {
             // Paired first: nothing is erased for a PC that can't then make setup details.
             let s = ctx.session()?;
-            let board = (ctx.boards)(&job.port);
+            let (boards, ports) = (ctx.boards.clone(), ctx.ports.clone());
             let rt = tokio::runtime::Handle::current();
             let session = s.clone();
             let (after, job) = blocking(move || {
-                let after = firmware::install(board, &job.loaded, &job.plan, &job.progress, || {
+                let after = install_on(&boards, &*ports, &job, || {
                     provision_installed(&rt, &session, &job)
                 });
                 (after, job)
@@ -605,12 +605,34 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
     }
 }
 
+/// Installs firmware on the port of `job`, then runs `after`. Nothing is opened if what is on that port isn't
+/// what was there when it was chosen.
+fn install_on<T>(
+    boards: &Boards,
+    ports: &dyn Ports,
+    job: &InstallJob,
+    after: impl FnOnce() -> T,
+) -> Result<T, InstallError> {
+    let now = ports.list().into_iter().find(|p| p.name == job.port);
+    if now != job.listed {
+        return Err(InstallError::PortChanged);
+    }
+    firmware::install(boards(&job.port), &job.loaded, &job.plan, &job.progress, after)
+}
+
 fn list_ports() -> Vec<PortInfo> {
     let mut ports: Vec<PortInfo> = serialport::available_ports()
         .unwrap_or_default()
         .into_iter()
         .map(|p| {
             let usb = matches!(p.port_type, serialport::SerialPortType::UsbPort(_));
+            let device = match &p.port_type {
+                serialport::SerialPortType::UsbPort(u) => {
+                    let serial = u.serial_number.as_deref().unwrap_or_default();
+                    Some(format!("{:04x}:{:04x}:{serial}", u.vid, u.pid))
+                }
+                _ => None,
+            };
             let description = match p.port_type {
                 serialport::SerialPortType::UsbPort(u) => {
                     let what = [u.manufacturer, u.product]
@@ -632,6 +654,7 @@ fn list_ports() -> Vec<PortInfo> {
                 name: p.port_name,
                 description,
                 usb,
+                device,
             }
         })
         .collect();
@@ -752,6 +775,7 @@ mod tests {
             name: name.into(),
             description: "USB".into(),
             usb: true,
+            device: None,
         };
         let mut ports = vec![
             port("/dev/cu.usbmodem1101"),
@@ -805,6 +829,7 @@ mod tests {
                     name: name.into(),
                     description: String::new(),
                     usb: true,
+                    device: None,
                 })
                 .into()
         }
@@ -827,6 +852,89 @@ mod tests {
                 from: from_display,
                 to: to_display,
             })
+        }
+    }
+
+    /// COM5, with this device on it.
+    struct Swapped(Option<&'static str>);
+
+    impl Ports for Swapped {
+        fn list(&self) -> Vec<PortInfo> {
+            let on = |device: &str| PortInfo {
+                name: "COM5".into(),
+                description: String::new(),
+                usb: true,
+                device: Some(device.into()),
+            };
+            self.0.map(on).into_iter().collect()
+        }
+
+        fn hello(&self, _: &str) -> Result<UsbDisplay, UsbError> {
+            Err(UsbError::NoAnswer)
+        }
+    }
+
+    #[test]
+    fn nothing_is_erased_on_a_port_that_has_changed_since_it_was_confirmed() {
+        let (mut m, now) = crate::model::tests::connected(vec![]);
+        m.open_enrol();
+        m.port_news(PortNews::List(Swapped(Some("board")).list()), now);
+        m.choose_port("COM5");
+        let said = Err(UsbError::NoAnswer);
+        assert!(matches!(m.port_work(now), Some(PortOp::Probe(_))));
+        m.port_news(
+            PortNews::Probe {
+                port: "COM5".into(),
+                said,
+            },
+            now,
+        );
+        m.find_install();
+        let loaded = crate::firmware::tests::usb_package("esp32s3", false).0;
+        m.finish(Ok(Outcome::PackageLoaded(Box::new(loaded))), now);
+        m.enrol.ssid.set("Home");
+        m.submit_details();
+        let Some(Op::Install(job)) = m.confirm_yes() else {
+            panic!("an install")
+        };
+        // The last moment before it is erased.
+        for on in [None, Some("printer")] {
+            let boards: Boards = Arc::new(|_: &str| panic!("the port is opened"));
+            let after = install_on(&boards, &Swapped(on), &job, || ());
+            assert_eq!(after, Err(InstallError::PortChanged));
+        }
+        m.finish(Err(Failure::Install(InstallError::PortChanged)), now);
+        assert_eq!(m.enrol.stage, crate::model::EnrolStage::Find);
+        let n = m.notice.as_ref().unwrap();
+        assert!(
+            n.title.contains("COM5") && n.detail.contains("type your Wi-Fi details again"),
+            "{n:?}"
+        );
+        // The same as it was: it goes on to the board.
+        let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = opened.clone();
+        let boards: Boards = Arc::new(move |_: &str| {
+            seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            Box::new(NoBoard)
+        });
+        assert!(install_on(&boards, &Swapped(Some("board")), &job, || ()).is_err());
+        assert!(opened.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    struct NoBoard;
+
+    impl Board for NoBoard {
+        fn connect(&mut self) -> Result<firmware::BoardInfo, firmware::BoardError> {
+            Err(firmware::BoardError::NoBoard("made up".into()))
+        }
+        fn erase_all(&mut self) -> Result<(), firmware::BoardError> {
+            unreachable!()
+        }
+        fn write(&mut self, _: u32, _: &[u8], _: &mut dyn FnMut(u64)) -> Result<(), firmware::BoardError> {
+            unreachable!()
+        }
+        fn restart(self: Box<Self>) -> Result<(), firmware::BoardError> {
+            unreachable!()
         }
     }
 

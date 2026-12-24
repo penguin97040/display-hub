@@ -41,6 +41,11 @@ impl Width {
     }
 }
 
+/// A window lower than this has little room between a dialog's title and its buttons.
+const SHORT_WINDOW: f32 = 640.0;
+/// Added to a step that has a notice at its top. No wizard has as many steps.
+const WITH_NOTICE: usize = 100;
+
 type Draw<V, T> = Box<dyn FnOnce(&mut V, &mut Window, &mut Context<V>) -> T>;
 
 /// A dialog to hand to [`super::screen`].
@@ -56,6 +61,7 @@ pub struct Dialog<V: View> {
     start_on: Option<SharedString>,
     working: Option<SharedString>,
     above_buttons: Option<Draw<V, Option<AnyElement>>>,
+    tall_notice: bool,
     on_close: Option<Action<V>>,
     body: Option<Draw<V, AnyElement>>,
     buttons: Option<Draw<V, Vec<AnyElement>>>,
@@ -75,6 +81,7 @@ impl<V: View> Dialog<V> {
             start_on: None,
             working: None,
             above_buttons: None,
+            tall_notice: false,
             on_close: None,
             body: None,
             buttons: None,
@@ -131,6 +138,27 @@ impl<V: View> Dialog<V> {
         self
     }
 
+    /// What is above the buttons takes several lines. In a short window it would leave no room for the body,
+    /// so it goes at the top of that instead, and scrolls with it.
+    pub fn tall_notice(mut self, tall: bool) -> Self {
+        self.tall_notice = tall;
+        self
+    }
+
+    fn notice_scrolls(&self, window: &Window) -> bool {
+        self.tall_notice && f32::from(window.viewport_size().height) < SHORT_WINDOW
+    }
+
+    /// The step, for how far it is scrolled. It opens at its top again when a notice comes to be there.
+    fn place(&self, window: &Window) -> usize {
+        self.step
+            + if self.notice_scrolls(window) {
+                WITH_NOTICE
+            } else {
+                0
+            }
+    }
+
     /// What Escape does: the same as the Cancel button. Without it, Escape does nothing, for a step
     /// that mustn't be interrupted.
     pub fn on_close(mut self, on: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static) -> Self {
@@ -160,10 +188,12 @@ impl<V: View> Dialog<V> {
     }
 
     pub(super) fn draw(self, view: &mut V, window: &mut Window, cx: &mut Context<V>) -> Stateful<Div> {
+        let (notice_scrolls, place) = (self.notice_scrolls(window), self.place(window));
         let content = self.body.map(|f| f(view, window, cx));
-        let above_buttons = self.above_buttons.and_then(|f| f(view, window, cx));
+        let mut above_buttons = self.above_buttons.and_then(|f| f(view, window, cx));
+        let above_body = above_buttons.take_if(|_| notice_scrolls);
         let buttons = self.buttons.map_or(Vec::new(), |f| f(view, window, cx));
-        let scroll_id = scroll_id(&self.id, self.step);
+        let scroll_id = scroll_id(&self.id, place);
         let inside = div()
             .flex()
             .flex_col()
@@ -171,6 +201,7 @@ impl<V: View> Dialog<V> {
             .px(px(SPACE_DIALOG))
             .pt(px(12.0))
             .pb(px(4.0))
+            .children(above_body)
             .children(content);
         let scrolling = ruled_scroll_area(view, scroll_id, inside, cx);
         let panel = view.kit().dialog.as_ref().map(|d| d.panel.clone());
@@ -345,6 +376,7 @@ pub(super) fn sync<V: View>(
     let same = |open: &Open<V>, new: &Dialog<V>| {
         still_open((&open.id, &open.title), (&new.id, &new.title), new.over)
     };
+    let place = dialog.map_or(0, |d| d.place(window));
     if let Some(new) = dialog {
         let open = kit
             .dialog
@@ -354,8 +386,8 @@ pub(super) fn sync<V: View>(
             let under = open.under.as_ref().map(|u| u.dialog.as_ref());
             (open.id.as_ref(), open.step, under)
         });
-        if from_top(open, &new.id, new.step) {
-            kit.scrolls.remove(&scroll_id(&new.id, new.step));
+        if from_top(open, &new.id, place) {
+            kit.scrolls.remove(&scroll_id(&new.id, place));
         }
     }
     match (dialog, &mut kit.dialog) {
@@ -364,7 +396,7 @@ pub(super) fn sync<V: View>(
         (Some(new), Some(open)) if same(open, new) => {
             open.title.clone_from(&new.title);
             open.on_close.clone_from(&new.on_close);
-            open.step = new.step;
+            open.step = place;
             Moved::No
         }
         (Some(new), _) => {
@@ -387,7 +419,7 @@ pub(super) fn sync<V: View>(
             kit.dialog = Some(Open {
                 id: new.id.clone(),
                 title: new.title.clone(),
-                step: new.step,
+                step: place,
                 over: new.over,
                 under,
                 panel: cx.focus_handle(),

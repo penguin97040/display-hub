@@ -1623,7 +1623,8 @@ mod tests {
         ];
         let nothing_open = |m: &Model| {
             assert!(!m.add.open && m.add.form.is_none() && m.add.helper_page.is_none());
-            assert!(!m.helper.open && !m.enrol.open && !m.enrol.open && !m.fw.publisher_open);
+            assert!(!m.helper.open && !m.enrol.open && !m.fw.publisher_open);
+            assert!(m.fw.label_edit.is_none() && m.key_details.is_none());
             assert!(m.confirm.is_none());
             // Nor is anything left that was made with the old pairing.
             assert!(m.enrol.bundle.is_none() && m.pending_firmware.is_none());

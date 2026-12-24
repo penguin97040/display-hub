@@ -7,8 +7,8 @@ use gpui::{prelude::*, AnyView, App, Window};
 use hub_client::usb::{UsbDisplay, UsbError};
 use hub_client::ClientError;
 use hub_core::api::{
-    DisplayFirmware, DisplayView, FirmwareOfferView, FirmwarePackageView, HubIdentity, HubStatus, PageView,
-    SignerView,
+    DisplayFirmware, DisplayView, EnrolmentGrant, FirmwareOfferView, FirmwarePackageView, HubIdentity,
+    HubStatus, PageView, SignerView,
 };
 use hub_core::{Source, StoredContent};
 use hub_protocol::device::DeviceInfo;
@@ -23,8 +23,8 @@ use crate::firmware::{
 };
 use crate::kit;
 use crate::model::{
-    Busy, EnrolStage, Failure, Model, Outcome, PendingKeys, PortInfo, PortNews, PortOp, Refresh, Replaced,
-    Route, Shelf,
+    AfterFlash, Busy, EnrolStage, Failure, MakerName, Model, Outcome, PendingKeys, PortInfo, PortNews,
+    PortOp, Refresh, Replaced, Route, Shelf,
 };
 use crate::settings::SavedHub;
 
@@ -588,11 +588,21 @@ type Answered = Result<UsbDisplay, UsbError>;
 
 /// Plugs these in: a port's name, whether it is USB, and what answers there, if it has yet.
 fn plug(m: &mut Model, ports: Vec<(&str, bool, Option<Answered>)>) {
-    let now = Instant::now();
+    plug_at(m, ports, Instant::now());
+}
+
+fn plug_at(m: &mut Model, ports: Vec<(&str, bool, Option<Answered>)>, now: Instant) {
     let list = ports.iter().map(|(name, usb, _)| PortInfo {
         name: (*name).into(),
-        description: if *usb { "USB Serial Device" } else { "Serial port" }.into(),
+        // As long as some systems make it.
+        description: if *usb {
+            "USB, Espressif USB JTAG/serial debug unit"
+        } else {
+            "Serial port"
+        }
+        .into(),
         usb: *usb,
+        device: None,
     });
     let list: Vec<PortInfo> = list.collect();
     let mut said: HashMap<&str, Option<Answered>> = ports.into_iter().map(|(p, _, a)| (p, a)).collect();
@@ -653,6 +663,43 @@ pub fn add_port_busy(_: &mut Window, cx: &mut App) -> AnyView {
     finding(Some(Err(UsbError::Port("Access is denied.".into()))), cx)
 }
 
+/// A board that goes away each time it is asked.
+pub fn add_unsteady(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.open_enrol();
+            let start = Instant::now();
+            for i in 0..4u64 {
+                // Away for longer than it takes to restart, until the last time.
+                let at = |seconds: u64| start + Duration::from_secs(30 * i + seconds);
+                plug_at(m, vec![("COM5", true, Some(Err(UsbError::NoAnswer)))], at(0));
+                if i < 3 {
+                    plug_at(m, Vec::new(), at(15));
+                }
+            }
+        },
+        cx,
+    )
+}
+
+/// What was on the port chosen has changed, so nothing is erased.
+pub fn add_changed(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            choose_package(m);
+            fill_in(m);
+            let mut ports = m.enrol.ports.clone();
+            ports[0].device = Some("another".into());
+            m.port_news(PortNews::List(ports), Instant::now());
+            m.submit_details();
+            plug(m, vec![("COM5", true, Some(Err(UsbError::NoAnswer)))]);
+        },
+        cx,
+    )
+}
+
 /// Several things, none of which the app can say is a display.
 pub fn add_several(_: &mut Window, cx: &mut App) -> AnyView {
     after(
@@ -699,9 +746,25 @@ pub fn add_problem(_: &mut Window, cx: &mut App) -> AnyView {
 /// The setup details for one that was found, on their way to it.
 fn sending(m: &mut Model) {
     found(m);
-    m.enrol.stage = EnrolStage::Ready;
-    m.enrol.bundle = Some(bundle());
-    m.send_usb("COM5");
+    fill_in(m);
+    make_details(m);
+    m.first_send();
+}
+
+/// The hub makes the setup details that were asked for.
+fn make_details(m: &mut Model) {
+    m.submit_details();
+    let grant = EnrolmentGrant {
+        secret: "s".repeat(22),
+        expires_at: now().plus_seconds(10 * MINUTE),
+        identity: HubIdentity {
+            certificate_pem: "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n".into(),
+            spki_sha256: "ab".repeat(32),
+            server_name: hub_protocol::provisioning::HUB_SERVER_NAME.into(),
+        },
+    };
+    let made = Outcome::Enrolment { grant, refresh: None };
+    m.finish(Ok(made), Instant::now());
 }
 
 pub fn add_sending(window: &mut Window, cx: &mut App) -> AnyView {
@@ -775,7 +838,37 @@ pub fn add_waiting(_: &mut Window, cx: &mut App) -> AnyView {
 
 /// It hasn't checked in after a few minutes.
 pub fn add_late(_: &mut Window, cx: &mut App) -> AnyView {
-    after(|_, _| {}, |m| waiting_for(m, 240), cx)
+    after(
+        |_, _| {},
+        |m| {
+            waiting_for(m, 240);
+            joined(m, &[]);
+        },
+        cx,
+    )
+}
+
+/// The same while the hub answers something else, so the app can't tell either.
+pub fn add_late_unknown(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            waiting_for(m, 240);
+            // It last answered as the wait began.
+            let hub = m.last.clone();
+            m.refresh();
+            let then = Instant::now().checked_sub(Duration::from_secs(240));
+            m.finish(Ok(Outcome::Refreshed(hub)), then.unwrap_or_else(Instant::now));
+            m.refresh();
+            let error = ClientError::Status {
+                status: 500,
+                body: None,
+            };
+            m.finish(Err(Failure::Client(error)), Instant::now());
+            m.notice = None;
+        },
+        cx,
+    )
 }
 
 /// The same while the app can't reach the hub, so it can't tell.
@@ -806,12 +899,9 @@ fn joined(m: &mut Model, ids: &[&str]) {
 fn shed(m: &mut Model, ids: &[&str]) {
     found(m);
     m.enrol.name.set("Shed");
-    m.enrol.ssid.set("Home");
-    m.submit_details();
-    m.busy = None;
-    m.enrol.stage = EnrolStage::Ready;
-    m.enrol.bundle = Some(bundle());
-    m.send_usb("COM5");
+    fill_in(m);
+    make_details(m);
+    m.first_send();
     m.finish(
         Ok(Outcome::Sent(on_usb(false).expect("a display"))),
         Instant::now(),
@@ -825,8 +915,41 @@ pub fn add_two_joined(_: &mut Window, cx: &mut App) -> AnyView {
     after(|_, _| {}, |m| shed(m, &["shed", "other"]), cx)
 }
 
+/// One joined, but another display was given that name earlier and is still to join.
+pub fn add_may_be_other(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            shed(m, &[]);
+            m.escape();
+            shed(m, &["shed"]);
+        },
+        cx,
+    )
+}
+
 pub fn add_done(_: &mut Window, cx: &mut App) -> AnyView {
     after(|_, _| {}, |m| shed(m, &["shed"]), cx)
+}
+
+/// Firmware went on, but the hub couldn't make the setup details.
+pub fn install_no_details(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            choose_package(m);
+            m.enrol.name.set("Hall");
+            m.enrol.stage = EnrolStage::Installing { port: "COM5".into() };
+            m.busy = Some(Busy::Installing { port: "COM5".into() });
+            let installed = Outcome::Installed {
+                after: AfterFlash::Hub(ClientError::Timeout),
+                refresh: None,
+                label: MakerName::Done,
+            };
+            m.finish(Ok(installed), Instant::now());
+        },
+        cx,
+    )
 }
 
 /// Setup details that hold nothing.
@@ -866,8 +989,8 @@ pub fn install(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |hub, _| hub.packages.push(another_makers('d', "2.4.0", None)),
         |m| {
-            m.fw.bundled = Some(bundled());
-            m.open_install();
+            choose_package(m);
+            m.choose_again();
         },
         cx,
     )
@@ -939,7 +1062,40 @@ pub fn install_problem(_: &mut Window, cx: &mut App) -> AnyView {
 
 /// A package chosen for an install, and the display's details to fill in.
 pub fn install_ready(_: &mut Window, cx: &mut App) -> AnyView {
-    after(|_, _| {}, choose_package, cx)
+    after(
+        |_, _| {},
+        |m| {
+            choose_package(m);
+            fill_in(m);
+        },
+        cx,
+    )
+}
+
+/// The same with firmware the app vouches for, as nearly always.
+pub fn install_official(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            choose_package(m);
+            let keys = include_str!("../../../../firmware/official/keys.txt");
+            let mut words = keys
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .flat_map(str::split_whitespace);
+            let key = words.find_map(firmware_package::PublicKey::from_hex);
+            let loaded = m.enrol.loaded.as_mut().expect("a package");
+            loaded.checked.header.public_key = key.expect("an official key");
+            loaded.checked.manifest.summary = None;
+            fill_in(m);
+        },
+        cx,
+    )
+}
+
+fn fill_in(m: &mut Model) {
+    m.enrol.ssid.set("Home");
+    m.enrol.password.set("made up words");
 }
 
 fn choose_package(m: &mut Model) {
@@ -963,7 +1119,6 @@ pub fn not_sent_again(_: &mut Window, cx: &mut App) -> AnyView {
             let bundle = m.enrol.bundle.as_mut().expect("setup details");
             bundle.enrolment.expires_at = now().plus_seconds(-MINUTE);
             m.expire_setup(Instant::now());
-            m.create_setup();
         },
         cx,
     )
@@ -997,7 +1152,7 @@ pub fn not_sent_closed(_: &mut Window, cx: &mut App) -> AnyView {
 /// The same install after its details were sent again and nothing answered, so they may have arrived.
 fn unanswered(m: &mut Model) {
     installed_only(m);
-    m.send_usb("COM5");
+    m.send_chosen();
     m.finish(Err(Failure::Usb(UsbError::NoAnswer)), Instant::now());
 }
 
@@ -1011,7 +1166,6 @@ pub fn maybe_sent_joined(_: &mut Window, cx: &mut App) -> AnyView {
         |_, _| {},
         |m| {
             unanswered(m);
-            m.notice = None;
             let hub = m.last.as_mut().expect("the hub's answer");
             // The hub ticks every page on a new display.
             let every = hub.pages.iter().map(|p| p.id.clone()).collect();
@@ -1054,8 +1208,9 @@ fn installed_only(m: &mut Model) {
     m.port_news(
         PortNews::List(vec![PortInfo {
             name: "COM5".into(),
-            description: "USB Serial Device".into(),
+            description: "USB, Espressif USB JTAG/serial debug unit".into(),
             usb: true,
+            device: None,
         }]),
         Instant::now(),
     );
@@ -1294,7 +1449,7 @@ pub fn installing_closing(_: &mut Window, cx: &mut App) -> AnyView {
     after(
         |_, _| {},
         |m| {
-            m.open_install();
+            choose_package(m);
             m.enrol.stage = EnrolStage::Installing { port: "COM5".into() };
             m.busy = Some(Busy::Installing { port: "COM5".into() });
             m.may_close();

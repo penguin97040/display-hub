@@ -19,8 +19,7 @@ use crate::worker;
 
 const PORT_HINT: &str = "Such as COM5, /dev/ttyACM0 or /dev/cu.usbmodem1101. Enter adds it to the list.";
 const BOOT_HINT: &str =
-    "If the board isn't found: unplug the cable, hold the BOOT button while you plug it back in, \
-                         then let go.";
+    "If that doesn't help, unplug the cable, hold the display's BOOT button while you plug it back in, then let go.";
 
 impl Manager {
     // ---- the ports ----------------------------------------------------------------------------------
@@ -83,12 +82,12 @@ impl Manager {
             EnrolStage::Form | EnrolStage::Ready if file => "Save a setup file".into(),
             EnrolStage::Find if e.display.is_some() => "Reinstall firmware over USB".into(),
             EnrolStage::Find => "Add a display".to_string(),
-            EnrolStage::Choose => "Choose the firmware".into(),
+            EnrolStage::Choose => "Choose what to install".into(),
             EnrolStage::Form => "Name it and give it Wi-Fi".into(),
-            EnrolStage::Installing { port } => format!("Installing on {port}"),
+            EnrolStage::Installing { port } => format!("Installing Display firmware on {port}"),
             EnrolStage::Ready => "Send the setup details".into(),
             EnrolStage::Waiting { .. } => "Waiting for the display".into(),
-            EnrolStage::Joined { name } => format!("{name} is set up"),
+            EnrolStage::Joined { name } => format!("{name} has checked in"),
         };
         let (step, screen) = match &stage {
             EnrolStage::Find => (0, 0),
@@ -99,7 +98,7 @@ impl Manager {
             EnrolStage::Waiting { .. } => (2, 5),
             EnrolStage::Joined { .. } => (3, 6),
         };
-        let does = if e.route == Route::Install {
+        let does = if self.model.shows_install() {
             "Install"
         } else {
             "Set up"
@@ -108,7 +107,7 @@ impl Manager {
         if file {
             dialog = dialog.start_on(field_key::<Self>(FieldId::EnrolName));
         } else {
-            dialog = dialog.steps(&["Connect", "Name and Wi-Fi", does, "Done"], step);
+            dialog = dialog.steps(&["Connect", "Its details", does, "Done"], step);
         }
         dialog = dialog.at(screen);
         // Stopping part way would leave the display with no firmware.
@@ -129,8 +128,8 @@ impl Manager {
                     EnrolStage::Waiting { how } => this.waiting_step(out, &how),
                     EnrolStage::Joined { .. } => out
                         .child(text::muted(
-                            "It has checked in with the hub, and shows your pages from its next check-in. You can \
-                             unplug it now, and power it from any USB charger within reach of your Wi-Fi.",
+                            "If this display is showing your pages, you can unplug it, and power it from any USB charger \
+                             within reach of your Wi-Fi. To choose which pages it shows, use its card under Displays.",
                         ))
                         .children(this.old_card(window, cx)),
                 }
@@ -155,19 +154,25 @@ impl Manager {
                     .on_click(|this: &mut Self, _, _| this.model.go_back()),
             );
         }
+        // One that may be this display has checked in.
+        let joined = !self.model.joined_meanwhile().is_empty() || self.model.several_joined().is_some();
+        let done = || {
+            Button::main("enrol-done", "Done")
+                .enabled(!working)
+                .on_click(|this: &mut Self, _, _| this.model.escape())
+        };
         let main = match &stage {
             EnrolStage::Find => {
                 left.extend(self.find_link());
-                let next = self.model.find_next();
-                let typed = !self.model.enrol.other_port.trimmed().is_empty();
-                let label = if next == FindNext::CheckAgain && !typed {
+                let next = self.model.find_main();
+                let label = if next == FindNext::CheckAgain {
                     "Check again"
                 } else {
                     "Continue"
                 };
                 Some(
                     Button::main("enrol-next", label)
-                        .enabled(!working && (typed || next != FindNext::Nothing))
+                        .enabled(next != FindNext::Nothing)
                         .on_click(|this: &mut Self, _, cx| {
                             this.model.find_go_on();
                             this.start_details();
@@ -198,27 +203,38 @@ impl Manager {
                 Some(Button::main("enrol-next", "Continue").enabled(false))
             }
             EnrolStage::Ready => {
-                let save = |b: Button<Self>| {
-                    b.enabled(idle)
-                        .on_click(|this: &mut Self, _, cx| this.prompt_save(cx))
-                };
                 if self.model.enrol.route == Route::File {
-                    Some(save(Button::main("bundle-save", "Save as a file…")))
+                    Some(
+                        Button::main("bundle-save", "Save as a file…")
+                            .enabled(idle)
+                            .on_click(|this: &mut Self, _, cx| this.prompt_save(cx)),
+                    )
                 } else {
                     left.extend(self.another_link(idle));
-                    left.push(save(Button::link("bundle-save", "Save as a file…")));
-                    Some(
-                        Button::main("enrol-send", "Send")
-                            .enabled(idle && self.model.can_send())
-                            .on_click(|this: &mut Self, _, cx| {
-                                let op = this.model.send_chosen();
-                                this.run(op, cx);
-                            }),
-                    )
+                    let words = if self.model.enrol.tried {
+                        "Send again"
+                    } else {
+                        "Send"
+                    };
+                    let send = |b: Button<Self>, on| {
+                        b.enabled(on).on_click(|this: &mut Self, _, cx| {
+                            let op = this.model.send_chosen();
+                            this.run(op, cx);
+                        })
+                    };
+                    let can = idle && self.model.can_send();
+                    if joined {
+                        // Most likely it has them, and nothing more is to be done.
+                        left.push(send(Button::link("enrol-send", words), can));
+                        Some(done())
+                    } else {
+                        Some(send(Button::main("enrol-send", words), can))
+                    }
                 }
             }
             EnrolStage::Waiting { .. } => {
-                if self.model.check_in_late(Instant::now()) {
+                let now = Instant::now();
+                if self.model.check_in_late(now) || self.model.check_in_unknown(now) {
                     left.push(
                         Button::link("enrol-restart", "Set it up again")
                             .enabled(!working)
@@ -237,12 +253,7 @@ impl Manager {
                         .enabled(!working)
                         .on_click(|this: &mut Self, _, _| this.model.open_enrol()),
                 );
-                Some(
-                    // They are on its card, which is under this.
-                    Button::main("enrol-pages", "Choose its pages")
-                        .enabled(!working)
-                        .on_click(|this: &mut Self, _, _| this.model.escape()),
-                )
+                Some(done())
             }
         };
         for b in left {
@@ -253,9 +264,10 @@ impl Manager {
             stage,
             EnrolStage::Find | EnrolStage::Choose | EnrolStage::Form | EnrolStage::Ready
         ) {
-            // The dialog has said it can be closed, so nothing is cancelled.
-            let done = !self.model.joined_meanwhile().is_empty();
-            out.push(self.close_button(if done { "Close" } else { "Cancel" }, window, cx));
+            // The dialog has said it can be closed, so nothing is cancelled. One step has a button for that.
+            if !(joined && stage == EnrolStage::Ready) {
+                out.push(self.close_button(if joined { "Close" } else { "Cancel" }, window, cx));
+            }
         }
         out.extend(main.map(|b| b.draw(self, window, cx).into_any_element()));
         out
@@ -276,7 +288,7 @@ impl Manager {
     }
 
     /// Puts the caret in the first field, once the details step is there.
-    fn start_details(&mut self) {
+    pub(super) fn start_details(&mut self) {
         if self.model.enrol.stage == EnrolStage::Form {
             self.kit.focus_on(field_key::<Self>(FieldId::EnrolName));
         }
@@ -297,6 +309,14 @@ impl Manager {
         let reinstall = self.model.enrol.display.is_some();
         let list = self.port_list(true, window, cx);
         let state = self.port_said();
+        // With no port at all, the list says it.
+        let tips = self.model.needs_port_tips() && !self.model.port_rows().is_empty();
+        let tips = tips.then(|| {
+            text::small(format!(
+                "If your display isn't found: try another cable (some only charge) or another USB port. {BOOT_HINT}"
+            ))
+            .text_color(c(TEXT_FAINT))
+        });
         let other = self.other_port(window, cx);
         let file = (!reinstall).then(|| {
             Button::link("enrol-file", "Save the setup details as a file instead…")
@@ -310,6 +330,7 @@ impl Manager {
         out.child(text::muted(words))
             .child(list)
             .children(state)
+            .children(tips)
             .child(other)
             .children(file.map(|b| div().flex().child(b)))
     }
@@ -346,7 +367,7 @@ impl Manager {
                 let what = if r.description.is_empty() {
                     r.name.clone()
                 } else {
-                    format!("{} ({})", r.name, r.description)
+                    format!("{} · {}", r.name, r.description)
                 };
                 let state = match r.state {
                     _ if !asked => return what,
@@ -356,8 +377,13 @@ impl Manager {
                     PortState::Silent { answered: false } => "no answer",
                     PortState::Silent { answered: true } => "not understood",
                     PortState::Failed(_) => "couldn't be used",
+                    PortState::Unsteady => "keeps disconnecting",
+                    PortState::Away => "not there now",
                 };
-                format!("{what} · {state}")
+                // What it is matters most, and the system's words for it can be long.
+                let system = Some(&r.description).filter(|d| !d.is_empty());
+                let system = system.map(|d| format!(" · {d}")).unwrap_or_default();
+                format!("{} · {state}{system}", r.name)
             })
             .collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -366,11 +392,8 @@ impl Manager {
         let list = Segmented::new("ports", "The display's USB port", &labels, chosen)
             // A list, however few there are.
             .within(0.0)
-            .on_choose(move |this: &mut Self, i, _, _| {
-                if !this.model.working() {
-                    this.model.choose_port(&names[i]);
-                }
-            })
+            .enabled(!self.model.working())
+            .on_choose(move |this: &mut Self, i, _, _| this.model.choose_port(&names[i]))
             .draw(self, window, cx);
         out.child(list)
     }
@@ -400,14 +423,15 @@ impl Manager {
     /// What the port chosen means, and what to do about it.
     fn port_said(&self) -> Option<AnyElement> {
         let Some(port) = self.model.enrol.port.clone() else {
-            let several = self.model.port_rows().len() > 1;
-            return several.then(|| {
-                text::muted(
+            let words = match self.model.port_rows().len() {
+                0 => return None,
+                1 => "Choose the port once your display is plugged in to it.",
+                _ => {
                     "Choose the port your display is on. If you don't know which, unplug the display and see which \
-                     one goes.",
-                )
-                .into_any_element()
-            });
+                     one goes."
+                }
+            };
+            return Some(text::muted(words).into_any_element());
         };
         let reinstall = self.model.enrol.display.is_some();
         let runs = |d: &hub_protocol::device::DeviceInfo| {
@@ -450,6 +474,18 @@ impl Manager {
                 "If it is your display, continue to install firmware on it. Check that it isn't something else \
                  plugged in here, as installing erases it.",
             ),
+            PortState::Away => {
+                return Some(
+                    text::muted(format!(
+                        "{port} isn't there now. The display may be restarting, which takes a few seconds."
+                    ))
+                    .into_any_element(),
+                )
+            }
+            PortState::Unsteady => Notice::warning(
+                format!("{port} keeps disconnecting."),
+                "So the app has stopped asking what is on it. Once it stays connected, check again.",
+            ),
             PortState::Failed(why) => Notice::warning(
                 format!("{port} couldn't be used."),
                 format!(
@@ -475,9 +511,9 @@ impl Manager {
             this.look_at_ports(cx);
         });
         let link = match (self.model.port_state(port), self.model.find_next()) {
-            (PortState::Checking, _) => return None,
+            (PortState::Checking | PortState::Away, _) => return None,
             (_, FindNext::Install) => check,
-            (PortState::Failed(_), _) => install("Install firmware anyway…"),
+            (PortState::Failed(_) | PortState::Unsteady, _) => install("Install firmware anyway…"),
             _ => install("Install firmware again…"),
         };
         Some(link.enabled(!self.model.working()))
@@ -492,13 +528,13 @@ impl Manager {
         let name = TextField::new(FieldId::EnrolName, "Display name")
             .error(self.wrong_with(FieldId::EnrolName))
             .draw(self, window, cx);
-        let ssid = TextField::new(FieldId::Ssid, "Wi-Fi network (2.4 GHz)")
+        let ssid = TextField::new(FieldId::Ssid, "Wi-Fi network")
             .hint(if installs {
-                "Needed, as installing erases it."
+                "Needed: installing erases the display's Wi-Fi settings. Displays use 2.4 GHz Wi-Fi only."
             } else if keys.is_some() {
-                "Needed, as installing erased it."
+                "Needed: installing erased the display's Wi-Fi settings. Displays use 2.4 GHz Wi-Fi only."
             } else {
-                "Needed to reach the hub."
+                "Needed to reach the hub. Displays use 2.4 GHz Wi-Fi only."
             })
             .error(self.wrong_with(FieldId::Ssid))
             .draw(self, window, cx);
@@ -512,26 +548,37 @@ impl Manager {
                 .to_string()
         } else {
             format!(
-                "Keep the display plugged in on {port}. The app sends it these, the hub's details and a one-time \
-                 secret. The password goes over the USB cable to the display and nowhere else."
+                "Keep the display plugged in on {port}. The app sends it this name and network, the hub's details and a \
+                 one-time secret. The password goes over the USB cable to the display and nowhere else."
             )
         };
-        let out = out
-            .child(text::muted(words))
+        let why = self.model.enrol.why.clone();
+        let why = why.map(|n| self.said(&n).draw("details-why"));
+        let (firmware, about) = if installs {
+            self.firmware_chosen(&port, window, cx).unzip()
+        } else {
+            (None, None)
+        };
+        let file = self.model.enrol.route == Route::File;
+        out.children(why)
+            .children(file.then(|| text::muted(words.clone())))
+            .children(firmware)
             .child(name)
             .child(side_by_side(ssid, password))
-            .children(keys);
-        if !installs {
-            return out;
-        }
-        self.firmware_chosen(out, window, cx)
+            .children((!file).then(|| text::small(words)))
+            .children(keys)
+            .children(about)
     }
 
-    /// The firmware to install: what it is for, who signed it, and a way to choose another.
-    fn firmware_chosen(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let Some((loaded, signer)) = self.model.enrol.loaded.clone().zip(self.model.install_signer()) else {
-            return out;
-        };
+    /// The firmware to install, with a way to choose another: what goes above the details, and the rest about
+    /// it for below them.
+    fn firmware_chosen(
+        &mut self,
+        port: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Div, Div)> {
+        let (loaded, signer) = self.model.enrol.loaded.clone().zip(self.model.install_signer())?;
         let man = &loaded.checked.manifest;
         let mut fits = format!(
             "For {}.",
@@ -560,20 +607,20 @@ impl Manager {
             let (lead, rest) = guidance::first_sentence(&words);
             Notice::warning(lead.to_string(), rest.to_string()).draw("wrong-hardware")
         });
-        out.child(
-            Notice::warning(
-                "Installing erases everything on the display.",
-                "The app asks before it starts.",
-            )
-            .draw("erase-warning"),
-        )
-        .child(heading("Firmware to install", Some(again)).mb_0())
-        .children(warning)
-        .child(text::body(loaded.friendly_title(self.model.signer_labels())))
-        .child(text::small(fits))
-        .children(man.summary.clone().map(maker_note))
-        .child(who_signed(&signer))
-        .children(maker)
+        let above = column()
+            .child(heading("To install", Some(again)).mb_0())
+            .child(text::body(loaded.friendly_title(self.model.signer_labels())))
+            .children(warning)
+            .child(text::muted(format!(
+                "Installing erases everything on the display on {port}. The app asks before it starts."
+            )));
+        let below = column()
+            .child(heading("About this firmware", None).mb_0())
+            .child(text::small(fits))
+            .children(man.summary.clone().map(maker_note))
+            .child(who_signed(&signer))
+            .children(maker);
+        Some((above, below))
     }
 
     fn install_choose(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -658,18 +705,24 @@ impl Manager {
         let p = self.model.pending_keys()?.clone();
         let keys: Vec<String> = p.keys.iter().map(guidance::signer_words).collect();
         // In the order they are named. The app vouches for the official ones itself.
-        let prints = p
+        let prints: Vec<Div> = p
             .keys
             .iter()
-            .filter(|k| p.include && k.kind != SignerKind::Official);
-        let prints: Vec<Div> = prints.map(|k| text::fingerprint(k.fingerprint.clone())).collect();
+            .filter(|k| p.include && k.kind != SignerKind::Official)
+            .map(|k| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(text::small("Fingerprint of the key").text_color(c(TEXT_FAINT)))
+                    .child(text::fingerprint(k.fingerprint.clone()))
+            })
+            .collect();
         let (lead, rest, label) = if p.include {
             (
-                format!("{} will trust keys from {}.", p.name, keys.join("; ")),
+                format!("{} will accept updates signed by {}.", p.name, keys.join("; ")),
                 format!(
-                    "They come from the firmware just installed on {0}, and go only to {0} over USB. If you set it up \
-                     from a saved file instead, it keeps the keys it already trusts, and with none it accepts no \
-                     updates until it gets keys over USB.",
+                    "The keys go to it on {} with these details. Without them it accepts no updates until its firmware \
+                     is installed again.",
                     p.port
                 ),
                 "Leave them out",
@@ -677,12 +730,11 @@ impl Manager {
         } else {
             (
                 format!(
-                    "The keys from the firmware just installed on {} ({}) are left out.",
-                    p.name, p.port
+                    "{} won't accept updates until its firmware is installed again.",
+                    p.name
                 ),
-                "The display keeps the keys it already trusts, if any. With none, it accepts no updates until it \
-                 gets keys over USB."
-                    .into(),
+                "Its maker's keys are left out. With them, it accepts that maker's updates over Wi-Fi."
+                    .to_string(),
                 "Include them",
             )
         };
@@ -718,7 +770,7 @@ impl Manager {
     fn stages(&self, out: Div, waiting: bool) -> Div {
         let installing = matches!(self.model.enrol.stage, EnrolStage::Installing { .. });
         let at = self.model.install_progress();
-        let (stages, now) = if self.model.enrol.route == Route::Install {
+        let (stages, now) = if self.model.shows_install() {
             // Sent again after an install, that is where it got to.
             guidance::install_stages(&at, waiting)
         } else {
@@ -743,7 +795,11 @@ impl Manager {
         .when(!waiting, |d| {
             d.child(
                 Notice::warning(
-                    "Keep the cable plugged in, and leave the app open until it finishes.",
+                    if installing {
+                        "Don't unplug or turn off the display, and leave the app open until it finishes."
+                    } else {
+                        "Keep the cable plugged in, and leave the app open until it finishes."
+                    },
                     "",
                 )
                 .draw("installing"),
@@ -771,51 +827,76 @@ impl Manager {
         });
         let ports = self.port_list(false, window, cx);
         let other = self.other_port(window, cx);
-        out.child(text::muted(format!(
-            "The setup details are ready, and work for {left} more. Sending them again erases nothing."
-        )))
-        .children(keys)
+        let several = self.several_joined();
+        out.children(several)
+            .child(text::muted(format!(
+                "The setup details are ready, and work for {left} more. Sending them erases nothing. If the display \
+                 doesn't take them, try another cable or USB port."
+            )))
+            .children(keys)
         .children(gone)
         .child(ports)
         .child(other)
     }
 
-    fn waiting_step(&mut self, out: Div, how: &str) -> Div {
-        let several = self.model.several_joined().map(|n| {
-            let called = self.model.enrol.name.trimmed();
-            Notice::new(
-                kit::Tone::Good,
-                format!("{n} new displays called {called} have checked in."),
-                "The app can't tell them apart. If this display shows your pages, it is set up and you can close this.",
+    /// That displays have joined which may be this one, when the app can't tell.
+    fn several_joined(&self) -> Option<AnyElement> {
+        let n = self.model.several_joined()?;
+        let called = self.model.enrol.name.trimmed();
+        let (lead, rest) = if n == 1 {
+            (
+                format!("A new display called {called} has checked in."),
+                "The app can't tell whether it is this one, as another display was given that name before. If this \
+                 display shows your pages, you can close this.",
             )
-            .draw("several-joined")
-        });
+        } else {
+            (
+                format!("{n} new displays called {called} have checked in."),
+                "The app can't tell them apart. If this display shows your pages, you can close this.",
+            )
+        };
+        let notice = Notice::new(kit::Tone::Good, lead, rest);
+        Some(notice.draw("several-joined").into_any_element())
+    }
+
+    fn waiting_step(&mut self, out: Div, how: &str) -> Div {
+        let several = self.several_joined();
         if self.model.enrol.route == Route::File {
             return out.child(text::body(format!("{how}."))).children(several).child(text::muted(
-                "Once the display has the file, it joins Wi-Fi and checks in with the hub. You can close this: its \
-                 card appears by itself.",
+                "Once the display has the file, it should join Wi-Fi and check in. Its card appears under Displays when \
+                 it does. You can close this meanwhile.",
             ));
         }
         let out = self.stages(out, true);
         if several.is_some() {
             return out.children(several);
         }
-        if !self.model.check_in_late(Instant::now()) {
-            return out.child(text::muted(
-                "It joins Wi-Fi and checks in with the hub. You can close this: its card appears by itself.",
-            ));
+        let now = Instant::now();
+        if self.model.check_in_late(now) {
+            let (lead, rest) = guidance::not_checked_in();
+            return out.child(Notice::warning(lead, rest).draw("not-checked-in"));
         }
-        if self.model.online == Some(false) {
+        if self.model.check_in_unknown(now) {
             return out.child(
                 Notice::warning(
-                    "The app can't reach the hub.",
+                    if self.model.online == Some(false) {
+                        "The app can't reach the hub."
+                    } else {
+                        "The hub isn't giving the app an answer."
+                    },
                     "So it can't tell whether the display has checked in. It goes on trying.",
                 )
                 .draw("not-checked-in"),
             );
         }
-        let (lead, rest) = guidance::not_checked_in();
-        out.child(Notice::warning(lead, rest).draw("not-checked-in"))
+        // What to expect is part of what it says about a display left without its details.
+        let told = self.model.says_whats_left();
+        out.children((!told).then(|| {
+            text::muted(
+                "It should join Wi-Fi and check in within a minute or so. Its card appears under Displays when it does. \
+                 You can close this meanwhile.",
+            )
+        }))
     }
 
     /// After setup details that may have reached the display just installed on: that something has joined

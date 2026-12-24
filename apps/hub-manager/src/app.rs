@@ -152,7 +152,12 @@ impl Manager {
                 .await
                 .unwrap_or_else(|e| Err(Failure::File(format!("the worker stopped: {e}"))));
             let _ = this.update(cx, |this, cx| {
+                let choosing = this.model.enrol.stage == crate::model::EnrolStage::Choose;
                 this.model.finish(result, Instant::now());
+                if choosing {
+                    // A package has loaded, so its details are next.
+                    this.start_details();
+                }
                 let op = this
                     .model
                     .take_picked()

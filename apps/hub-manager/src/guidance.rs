@@ -386,17 +386,55 @@ pub fn from_usb(e: &UsbError) -> Guidance {
     Guidance::problem(title, detail, Next::None)
 }
 
+/// What to look for once the display may have its setup details, though no answer said so.
+pub fn look_for(name: &str) -> String {
+    format!(
+        "The details may have reached the display all the same: if a new one called {name} appears under Displays in \
+         a few minutes, nothing more is needed."
+    )
+}
+
+/// What is still there of what was typed, when the port chosen has changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Setup details are made, and wait to be sent.
+    Details,
+    Typed,
+    /// All but the Wi-Fi details, which went as the install began.
+    ButWifi,
+}
+
+/// What was on a port when it was chosen isn't there now.
+pub fn port_changed(port: &str, kept: Kept) -> Guidance {
+    let on = if port.is_empty() { "the port" } else { port };
+    let detail = match kept {
+        Kept::Details => "So the setup details weren't sent. Plug it back in, choose its port, then send them.",
+        Kept::Typed => {
+            "So nothing was erased or sent. Plug it back in, then choose its port. What you typed is still here."
+        }
+        Kept::ButWifi => {
+            "So nothing was erased. Plug it back in, choose its port, then type your Wi-Fi details again: the app \
+             doesn't keep them."
+        }
+    };
+    Guidance::problem(
+        &format!("The display on {on} was unplugged or changed"),
+        detail.to_string(),
+        Next::None,
+    )
+}
+
 /// Displays that joined the hub after setup details that may have reached the one on `port`: that they
 /// did, then what it means if one of them is that display.
 pub fn joined_since(joined: &[String], port: &str) -> (String, String) {
     match joined {
         [one] => (
             format!("A new display, {one}, has joined the hub"),
-            format!("If it is the one on {port}, it is set up"),
+            format!("If it is the one on {port}, it has its setup details"),
         ),
         _ => (
             format!("New displays have joined the hub: {}", all_of(joined)),
-            format!("If one of them is the display on {port}, it is set up"),
+            format!("If one of them is the display on {port}, it has its setup details"),
         ),
     }
 }
@@ -408,7 +446,7 @@ pub fn not_set_up(name: &str, unsure: bool) -> String {
     if unsure {
         return format!(
             "{name}'s firmware is installed, but it may not have received its Wi-Fi and hub details. If it appears \
-             under Displays in a few minutes, it is set up and nothing more is needed. If it doesn't, {again}"
+             under Displays in a few minutes, nothing more is needed. If it doesn't, {again}"
         );
     }
     format!(
@@ -420,16 +458,20 @@ pub fn not_set_up(name: &str, unsure: bool) -> String {
 /// display there may be the same one, back on another port, or not: a paragraph for each.
 pub fn sent_elsewhere(name: &str, from: &str, to: &str, unsure: bool) -> Guidance {
     let other = if unsure {
-        format!("{name}, on {from}, may not be set up. If it doesn't appear under Displays in a few minutes, install")
+        format!(
+            "the one on {from} may not have its setup details. If no second {name} appears under Displays in a few \
+             minutes, install"
+        )
     } else {
-        format!("{name}, on {from}, still isn't set up. Install")
+        format!("the one on {from} still has no setup details. Install")
     };
     Guidance::problem(
         &format!("The setup details went to {to} instead of {from}, without the firmware's keys"),
         format!(
-            "\n\nIf the display on {to} is {name}, plugged in again, it is set up but accepts no updates. To give it its \
-             keys, choose Reinstall firmware over USB in its menu (the three dots on its card).\n\nIf it is a different \
-             display, {other} {name}'s firmware over USB again."
+            "\n\nThe display on {to} should check in as {name} within a minute or so.\n\nIf it is the one you just \
+             installed firmware on, plugged in again, it accepts no updates. To give it its keys, choose Reinstall \
+             firmware over USB in its menu (the three dots on its card).\n\nIf it is a different display, {other} \
+             firmware there over USB again."
         ),
         Next::None,
     )
@@ -510,6 +552,7 @@ pub fn from_install(e: &InstallError, port: &str) -> Guidance {
                 found / (1024 * 1024)
             ),
         ),
+        InstallError::PortChanged => return port_changed(port, Kept::ButWifi),
         InstallError::SecureDownload => (
             "This board is locked against USB installs".to_string(),
             "Its chip is in Secure Download Mode, so only its maker's own tools can install on it.".to_string(),

@@ -46,6 +46,8 @@ pub enum PackageSource {
 /// Everything a first install needs, for the worker. `Debug` never shows the Wi-Fi password.
 pub struct InstallJob {
     pub port: String,
+    /// How that port was listed when it was chosen. Nothing is erased if that has changed.
+    pub listed: Option<super::PortInfo>,
     pub loaded: Loaded,
     pub plan: Plan,
     /// The display's name on the hub.
@@ -126,11 +128,7 @@ pub struct PendingKeys {
 impl PendingKeys {
     /// What to look for once the display may have its setup details.
     pub fn look_for_it(&self) -> String {
-        format!(
-            "The details may have reached {} all the same: if it appears under Displays in a few minutes, it is set \
-             up and nothing more is needed.",
-            self.name
-        )
+        guidance::look_for(&self.name)
     }
 }
 
@@ -806,6 +804,11 @@ impl Model {
         if let Err(e) = self.install_details() {
             return self.refuse(super::Refusal::Field(e));
         }
+        self.note_board_on(&port);
+        if self.board_changed() {
+            self.back_to_find();
+            return None;
+        }
         let signer = loaded.signer(self.signer_labels());
         let m = &loaded.checked.manifest;
         let who = match signer.kind {
@@ -904,6 +907,11 @@ impl Model {
 
     /// The confirmation was accepted: flash, then provision.
     pub(super) fn start_install(&mut self, port: String) -> Option<Op> {
+        // What the question was about has to be there still.
+        if self.board_changed() {
+            self.back_to_find();
+            return None;
+        }
         let loaded = self.enrol.loaded.clone()?;
         let plan = Plan::of(&loaded.checked).ok()?;
         let (name, wifi, maker) = match self.install_details() {
@@ -919,6 +927,7 @@ impl Model {
         let progress = ProgressCell::default();
         let job = InstallJob {
             port: port.clone(),
+            listed: self.board_listed(),
             firmware: bundle_firmware(&loaded.checked),
             loaded,
             plan,
@@ -937,7 +946,9 @@ impl Model {
         self.pending_firmware = None;
         let known = self.displays().iter().map(|d| d.id.clone()).collect();
         let e = &mut self.enrol;
-        (e.bundle, e.left) = (None, None);
+        e.bundle = None;
+        // This is what a display left on the same port needed.
+        e.left.take_if(|l| super::same_port(&l.port, &port));
         e.progress = progress;
         e.stage = EnrolStage::Installing { port };
         // Together: a network's name with no password would be taken for an open network.
@@ -992,7 +1003,8 @@ impl Model {
             self.enrol.replaces = Some(Replaced { id, since });
         }
         // Anything more to do is on the port just installed on.
-        self.choose_port(&port);
+        self.installed_on(&port, now);
+        self.clear_said();
         // The firmware is in, and its maker named.
         self.enrol.loaded = None;
         self.enrol.maker.clear();
@@ -1004,8 +1016,8 @@ impl Model {
                     now,
                 );
                 let mut detail = format!(
-                    "{} {} on {port} accepted its setup details and its maker's keys, as {name}. It joins Wi-Fi and \
-                     checks in with the hub; its card appears under Displays when it does.",
+                    "{} {} on {port} accepted its setup details and its maker's keys, as {name}. It should join Wi-Fi \
+                     and check in within a minute or so.",
                     shown.device.device_type, shown.device.firmware_version
                 );
                 detail.push_str(&unsaved);
@@ -1021,6 +1033,7 @@ impl Model {
                 self.enrol.bundle = Some(*bundle);
                 self.enrol.details = self.next_number();
                 self.enrol.stage = EnrolStage::Ready;
+                self.enrol.tried = true;
                 self.pending_firmware = pending;
                 let why = crate::guidance::from_usb(&error);
                 let (title, again) = match self.doubt_details(&port, &error) {
@@ -1050,16 +1063,18 @@ impl Model {
                 self.pending_firmware = pending;
                 self.enrol.stage = EnrolStage::Form;
                 let why = crate::guidance::from_client(&e, crate::guidance::Doing::Other, &self.address());
-                self.notice = Some(Guidance {
+                let says = Guidance {
                     tone: Tone::Problem,
                     title: "The firmware is installed, but the hub couldn't make setup details".into(),
                     detail: format!(
-                        "{}. {} Then try again below to send them to {port}: the app adds the firmware's \
-                         keys.{unsaved}",
+                        "{}. {} The name is kept, but the app doesn't keep your Wi-Fi details: type them again, then \
+                         try again to send them to {port}, with the firmware's keys.{unsaved}",
                         why.title, why.detail
                     ),
                     next: why.next.lasting(),
-                });
+                };
+                self.enrol.why = Some(says.clone());
+                self.notice = Some(says);
                 self.section = super::Section::Displays;
             }
         }
@@ -1087,12 +1102,17 @@ impl Model {
         }
     }
 
-    /// An install that stopped: back to choosing a port, the package kept.
-    pub(super) fn install_failed(&mut self) {
+    /// An install that stopped: back to its details, the package kept, or to finding the display if what was
+    /// on its port had changed.
+    pub(super) fn install_failed(&mut self, f: &super::Failure, now: Instant) {
+        self.port_used(now);
+        self.enrol.known.clear();
         if matches!(self.enrol.stage, EnrolStage::Installing { .. }) {
             self.enrol.stage = EnrolStage::Form;
+            if matches!(f, super::Failure::Install(firmware::InstallError::PortChanged)) {
+                self.back_to_find();
+            }
         }
-        self.enrol.known.clear();
     }
 
     /// Setup details with the keys waiting from an install, unless the owner left them out. The
@@ -1108,20 +1128,32 @@ impl Model {
         b
     }
 
-    /// After setup details sent to `port` failed like this: what to look for, if that is the port just
-    /// installed on and they may have reached the display. Once they may have, a later refusal doesn't
-    /// settle it: another board may be on that port by then.
+    /// After setup details sent to `port` failed like this: what to look for, if they may have reached a
+    /// display. Once they may have, a later refusal doesn't settle it: another board may be on that port by
+    /// then.
     pub(super) fn doubt_details(&mut self, port: &str, e: &UsbError) -> Option<String> {
+        if may_have_arrived(e) {
+            self.may_have_them();
+        }
+        let look = self.look_for_sent();
         let called = self.enrol.called.clone();
-        let p = self
-            .pending_firmware
-            .as_mut()
-            .filter(|p| super::same_port(&p.port, port))?;
+        let p = self.pending_firmware.as_mut();
+        let Some(p) = p.filter(|p| super::same_port(&p.port, port)) else {
+            return look;
+        };
         if may_have_arrived(e) {
             p.unsure = true;
             p.sent_as.push(called.unwrap_or_else(|| p.name.clone()));
         }
         p.unsure.then(|| p.look_for_it())
+    }
+
+    /// What to look for once setup details may have reached a display, whichever it was.
+    pub(super) fn look_for_sent(&self) -> Option<String> {
+        self.enrol.maybe.as_ref()?;
+        Some(guidance::look_for(
+            self.enrol.called.as_deref().unwrap_or_default(),
+        ))
     }
 
     /// Keys waiting from an install, for the Add a display form to show.
@@ -2232,7 +2264,10 @@ mod tests {
             now,
         );
         assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
-        assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
+        assert!(
+            m.enrol.open && m.section == Section::Displays,
+            "the wizard stays, to watch"
+        );
         assert!(m
             .notice
             .as_ref()
@@ -2417,7 +2452,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .detail
-            .contains("adds the firmware's keys"));
+            .contains("with the firmware's keys"));
         // Add a display: the bundle it makes carries them.
         m.enrol.ssid.set("Home");
         let op = m.create_setup();
@@ -2480,6 +2515,16 @@ mod tests {
         (m, now)
     }
 
+    /// The dialog for a setup file, with the details made.
+    fn file_ready() -> (Model, Instant) {
+        let (mut m, now) = connected(vec![]);
+        m.open_enrol();
+        m.save_as_file();
+        m.enrol.bundle = keys_waiting().0.enrol.bundle;
+        m.enrol.stage = EnrolStage::Ready;
+        (m, now)
+    }
+
     #[test]
     fn waiting_keys_go_only_to_the_port_just_flashed_and_can_be_left_out() {
         // Another port: sent without the keys, which are dropped once it has worked.
@@ -2520,34 +2565,12 @@ mod tests {
         assert!(m.send_usb("COM9").is_none());
         assert_eq!(m.pending_keys().unwrap().port, "COM5");
 
-        // Saved to a file: never with the keys. They wait while it is saved, in case that fails, and
-        // once it is saved they are dropped, as nothing more can be sent from here: the notice says
-        // so.
+        // Never saved to a file, with the keys or without: what is typed here goes over USB only.
         let (mut m, _) = keys_waiting();
-        match m.save_bundle(PathBuf::from("setup.json")) {
-            Some(Op::SaveBundle { bundle, .. }) => assert!(bundle.firmware.is_none()),
-            other => panic!("{other:?}"),
-        }
-        assert!(m.pending_keys().unwrap().include);
-        m.finish(Err(Failure::File("The disk is full.".into())), Instant::now());
-        assert_eq!(m.pending_keys().unwrap().port, "COM5", "kept after a failed save");
-        assert!(m.save_bundle(PathBuf::from("setup.json")).is_some());
-        m.finish(Ok(Outcome::Saved(PathBuf::from("setup.json"))), Instant::now());
-        assert!(m.pending_keys().is_none());
-        assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
-        let n = m.notice.as_ref().unwrap();
-        assert!(
-            n.detail.contains("just installed on COM5 aren't in it"),
-            "{}",
-            n.detail
-        );
-        // Left out by the owner beforehand: nothing to say.
-        let (mut m, _) = keys_waiting();
-        m.include_pending_keys(false);
-        m.save_bundle(PathBuf::from("setup.json"));
-        m.finish(Ok(Outcome::Saved(PathBuf::from("setup.json"))), Instant::now());
-        assert!(m.pending_keys().is_none());
-        assert!(!m.notice.as_ref().unwrap().detail.contains("keys"));
+        assert!(m.save_bundle(PathBuf::from("setup.json")).is_none());
+        let picked = crate::model::Picked::SetupFile("setup.json".into(), m.enrol.details);
+        assert!(m.pick(picked).is_none());
+        assert_eq!(m.pending_keys().unwrap().port, "COM5", "and they wait still");
 
         // Setting up a different display drops them; so does starting another install.
         let (mut m, _) = keys_waiting();
@@ -2573,6 +2596,7 @@ mod tests {
             name: "COM5".into(),
             description: String::new(),
             usb: true,
+            device: None,
         }];
         // Typed over since: the keys are still for the display that was installed.
         m.enrol.name.set("Hall");
@@ -2829,6 +2853,7 @@ mod tests {
             name: name.into(),
             description: String::new(),
             usb: true,
+            device: None,
         }
     }
 
@@ -2963,10 +2988,7 @@ mod tests {
             },
             |m, _| m.include_pending_keys(false),
             |m, _| m.include_pending_keys(true),
-            |m, now| {
-                m.save_bundle(PathBuf::from("setup.json"));
-                m.finish(Err(Failure::File("full".into())), now);
-            },
+            |m, _| assert!(m.save_bundle(PathBuf::from("setup.json")).is_none()),
             |m, now| {
                 m.busy = None;
                 m.port_news(PortNews::List(vec![port("COM3"), port("COM5")]), now);
@@ -3428,7 +3450,8 @@ mod tests {
             let n = m.notice.as_ref().expect("it says what it knows");
             assert!(!n.title.contains("may not be set up"), "{}", n.title);
             assert!(n.detail.contains("COM5") && n.title.contains("Desk"), "{n:?}");
-            assert!(n.detail.contains("it is set up"), "{}", n.detail);
+            assert!(n.detail.contains("it has its setup details"), "{}", n.detail);
+            assert!(!n.detail.contains("is set up"), "that isn't known: {}", n.detail);
         };
         let mut m = joined();
         m.escape();
@@ -3604,7 +3627,7 @@ mod tests {
         assert!(matches!(m.take_picked(), Some(Op::LoadPackage { .. })));
         assert!(m.take_picked().is_none(), "once");
 
-        let (mut m, now) = keys_waiting();
+        let (mut m, now) = file_ready();
         m.refresh().unwrap();
         assert!(m
             .pick(Picked::SetupFile("setup.json".into(), m.enrol.details))
@@ -3870,7 +3893,7 @@ mod tests {
                 true
             }),
             ("save", |m| {
-                *m = keys_waiting().0;
+                *m = file_ready().0;
                 true
             }),
             ("load", |m| {
@@ -4034,7 +4057,7 @@ mod tests {
         let said = format!("{:?}", m.notice);
         assert!(said.contains("wasn't saved") && said.contains("COM5"), "{said}");
         // They ran out, or the dialog closed.
-        let (mut m, now) = keys_waiting();
+        let (mut m, now) = file_ready();
         m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
         assert!(m.expire_setup(now));
         assert!(m

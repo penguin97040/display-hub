@@ -27,9 +27,14 @@ impl Manager {
             Some(busy) if self.model.working() => Some(format!("{}…", busy.label())),
             _ => None,
         };
+        // Longer than about two lines.
+        let long = self
+            .dialog_notice()
+            .is_some_and(|n| n.title.len() + n.detail.len() > 200);
         Some(
             self.dialog_now()?
                 .working(working)
+                .tall_notice(long)
                 .above_buttons(|this, _, _| this.dialog_problem()),
         )
     }
@@ -66,16 +71,21 @@ impl Manager {
         }
     }
 
+    /// The window's notice, where it is the dialog that has to say it.
+    fn dialog_notice(&self) -> Option<&crate::guidance::Guidance> {
+        let asking = self.model.confirm.is_some();
+        let n = self.model.notice.as_ref();
+        n.filter(|n| n.tone != Said::Done && !asking && self.model.form_in_dialog())
+            // Said at the top of the wizard's step.
+            .filter(|n| self.model.enrol.why.as_ref() != Some(n))
+    }
+
     /// What went wrong with the form in the dialog, in the dialog, as the window's own notice is behind it
     /// (see `Manager::notice`), and what is wrong with the form that no field of it says.
     fn dialog_problem(&self) -> Option<AnyElement> {
-        let asking = self.model.confirm.is_some();
-        let n = self
-            .model
-            .notice
-            .as_ref()
-            .filter(|n| n.tone != Said::Done && !asking && self.model.form_in_dialog());
-        let said = n.map(|n| self.said(n).draw("dialog-problem").into_any_element());
+        let said = self
+            .dialog_notice()
+            .map(|n| self.said(n).draw("dialog-problem").into_any_element());
         let out: Vec<AnyElement> = said.into_iter().chain(self.unplaced_error()).collect();
         (!out.is_empty()).then(|| {
             div()

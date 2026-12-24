@@ -127,6 +127,9 @@ pub struct PortInfo {
     pub description: String,
     /// It is a USB one, as a display's is.
     pub usb: bool,
+    /// Which device is on it, as far as the listing says: for USB its maker, model and serial number. Told
+    /// from another by this, and never shown.
+    pub device: Option<String>,
 }
 
 /// Work for the worker. `Debug` never shows a secret.
@@ -572,10 +575,10 @@ impl Confirm {
             Confirm::RevokeDisplay { name, old: true, .. } => (
                 format!("Remove the old {name}?"),
                 format!(
-                    "This is the card you reinstalled firmware from, and it hasn't checked in since. The new {name} \
-                     stays. The pages ticked on the old one aren't copied to the new {name}. If a display does still \
-                     use this card, it loses access straight away. To use it again, hold its BOOT button for 10 \
-                     seconds, then add it over USB."
+                    "This is the old {name} card, from before its firmware was installed again. It hasn't checked in \
+                     since. The new {name} stays. The pages ticked on the old one aren't copied to it. If a display \
+                     does still use this card, it loses access straight away. To use it again, hold its BOOT button \
+                     for 10 seconds, then add it over USB."
                 ),
                 "Remove old display",
             ),
@@ -1050,7 +1053,10 @@ pub struct Model {
     listing: bool,
     /// The port that is being asked what is on it, and the number of the dialog that asked. It goes on
     /// after that dialog closes, and until it ends nothing else may use the port.
-    probing: Option<(String, u32)>,
+    probing: Option<wizard::Probing>,
+    /// The names in setup details that went out from a wizard closed since, for displays that haven't been
+    /// seen to join. The next one with such a name can't be told from them.
+    outstanding: Vec<String>,
     pub helper: HelperForm,
     /// The person closed the setup checklist (kept in `manager.json`).
     pub guide_dismissed: bool,
@@ -1194,6 +1200,7 @@ impl Model {
             enrol: Enrol::default(),
             listing: false,
             probing: None,
+            outstanding: Vec::new(),
             helper: HelperForm::blank(),
             guide_dismissed: false,
             guide_save_pending: None,
@@ -1455,7 +1462,7 @@ impl Model {
         if self.credential_unread {
             return None;
         }
-        let every = if matches!(self.enrol.stage, EnrolStage::Waiting { .. }) {
+        let every = if self.awaiting() {
             WATCH_EVERY
         } else if self.watching_offers(now) {
             FIRMWARE_WATCH_EVERY
@@ -1552,6 +1559,7 @@ impl Model {
         self.lists_told = false;
         if self.hub.as_ref().is_none_or(|h| h.spki_sha256 != hub.spki_sha256) {
             self.forget_pages();
+            self.outstanding.clear();
         }
     }
 
@@ -1568,6 +1576,7 @@ impl Model {
         self.fw.label_edit = None;
         self.key_details = None;
         self.pick_lost = self.picked.take();
+        self.note_outstanding();
         self.enrol = Enrol::default();
         self.pending_firmware = None;
         self.drop_form_notice();
@@ -2349,25 +2358,27 @@ impl Model {
         }
         self.enrol.bundle = None;
         self.enrol.stage = EnrolStage::Form;
-        let (title, detail) = match self.pending_firmware.as_ref().filter(|p| p.unsure) {
-            Some(p) => (
+        self.enrol.tried = false;
+        let pending = self.pending_firmware.as_ref().filter(|p| p.unsure);
+        let look = pending.map(PendingKeys::look_for_it).or(self.look_for_sent());
+        let (title, detail) = match look {
+            Some(look) => (
                 "The setup details have run out",
-                format!(
-                    "{} If it doesn't, type your Wi-Fi details again and send new ones.",
-                    p.look_for_it()
-                ),
+                format!("{look} If it doesn't, type your Wi-Fi details again and send new ones."),
             ),
             None => (
                 "The setup details ran out before they were sent",
                 "Type your Wi-Fi details again to make new ones, as the app doesn't keep them.".into(),
             ),
         };
-        self.problem(Guidance {
+        let why = Guidance {
             tone: Tone::Problem,
             title: title.into(),
             detail,
             next: Next::None,
-        });
+        };
+        self.enrol.why = Some(why.clone());
+        self.problem(why);
         true
     }
 
@@ -2484,10 +2495,13 @@ impl Model {
         }
     }
 
-    /// Saves the setup details to a file. Keys waiting from an install never go in it: they go
-    /// only over USB, to the port the firmware was installed through, and a file could reach any
-    /// display. Once it is saved they are dropped, as the details can't then be sent from here.
+    /// Saves the setup details to a file, from the dialog for that only. Keys waiting from an install are
+    /// never there: they go only over USB, to the port the firmware was installed through.
     pub fn save_bundle(&mut self, path: PathBuf) -> Option<Op> {
+        // The wizard has said that what is typed there goes over USB only.
+        if self.enrol.route != Route::File {
+            return None;
+        }
         let bundle = self.enrol.bundle.clone()?;
         let op = self.start_asked(Busy::SavingFile, Op::SaveBundle { path, bundle });
         self.note_known(op.is_some());
@@ -2510,7 +2524,10 @@ impl Model {
         let enrol = &self.enrol;
         match self.picked.take()? {
             Picked::SetupFile(path, details)
-                if enrol.open && enrol.stage == EnrolStage::Ready && enrol.details == details =>
+                if enrol.open
+                    && enrol.route == Route::File
+                    && enrol.stage == EnrolStage::Ready
+                    && enrol.details == details =>
             {
                 self.save_bundle(path)
             }
@@ -2568,6 +2585,7 @@ impl Model {
             // The dialog has just said it can be closed.
             let (name, unsure) = (p.name.clone(), p.unsure);
             self.stop_setup(&name, unsure);
+            self.enrol.left = None;
         } else {
             self.enrol_closed();
         }
@@ -2575,10 +2593,11 @@ impl Model {
 
     /// Empties Add a display. What it leaves undone is said from now on by the window.
     fn enrol_closed(&mut self) {
+        self.note_outstanding();
         let left = std::mem::take(&mut self.enrol).left;
         self.drop_form_notice();
-        if left.is_some() {
-            self.notice = left;
+        if let Some(left) = left {
+            self.notice = Some(left.says);
         }
     }
 
@@ -2586,30 +2605,35 @@ impl Model {
     /// has joined since they may have reached it, that is what to say.
     fn stop_setup(&mut self, name: &str, unsure: bool) {
         let joined = self.joined_meanwhile();
+        self.note_outstanding();
         let port = self.pending_firmware.take().map(|p| p.port).unwrap_or_default();
+        let before = self.enrol.left.take();
         self.enrol = Enrol::default();
+        self.enrol.left = before;
         self.field_error = None;
         if !joined.is_empty() {
             let (title, if_so) = guidance::joined_since(&joined, &port);
-            self.notice = Some(Guidance::done(
-                title,
-                format!(
-                    "{if_so} and nothing more is needed. If not, install firmware on the display on {port} over USB \
-                     again."
-                ),
-            ));
-            return;
+            let mut detail = format!(
+                "{if_so} and nothing more is needed. If not, install firmware on the display on {port} over USB again."
+            );
+            if let Some(l) = &self.enrol.left {
+                detail = format!("{detail}\n\n{}. {}", l.says.title, l.says.detail.trim_start());
+            }
+            self.notice = Some(Guidance::done(title, detail));
+        } else {
+            let says = Guidance {
+                tone: Tone::Problem,
+                title: if unsure {
+                    format!("{name} may not be set up")
+                } else {
+                    format!("{name} isn't set up yet")
+                },
+                detail: guidance::not_set_up(name, unsure),
+                next: Next::None,
+            };
+            self.leave_undone(says, &port);
+            self.notice = self.enrol.left.as_ref().map(|l| l.says.clone());
         }
-        self.notice = Some(Guidance {
-            tone: Tone::Problem,
-            title: if unsure {
-                format!("{name} may not be set up")
-            } else {
-                format!("{name} isn't set up yet")
-            },
-            detail: guidance::not_set_up(name, unsure),
-            next: Next::None,
-        });
     }
 
     /// In Add a display, after an install: starts again for a different display, without the first one's
@@ -2620,9 +2644,9 @@ impl Model {
         };
         let (name, unsure) = (p.name.clone(), p.unsure);
         self.stop_setup(&name, unsure);
-        let left = self.notice.take();
+        let says = self.notice.take();
         self.open_enrol();
-        self.notice = left;
+        self.notice = says;
     }
 
     /// The setup details' expiry, by the hub's clock.
@@ -2856,6 +2880,7 @@ impl Model {
             Confirm::Forget { .. } => self.start(Busy::Forgetting, Op::Forget),
             Confirm::StopSetup { name, unsure } => {
                 self.stop_setup(&name, unsure);
+                self.enrol.left = None;
                 None
             }
             Confirm::RemovePackage { id, title, .. } => {
@@ -2920,14 +2945,7 @@ impl Model {
         } else {
             self.lists_told = false;
         }
-        if let EnrolStage::Waiting { .. } = self.enrol.stage {
-            // With more than one that could be it, the app can't say that any of them is.
-            if let [d] = self.may_be_it(&r.displays)[..] {
-                self.enrol.stage = EnrolStage::Joined { name: d.name.clone() };
-                self.enrol.bundle = None;
-                self.pending_firmware = None;
-            }
-        }
+        self.look_for_joined(&r.displays);
         self.follow_edited_pages(&r);
         self.last = Some(r);
         self.refreshed_at = Some(now);
@@ -3140,6 +3158,10 @@ impl Model {
             Ok(Outcome::Enrolment { grant, refresh }) => {
                 unreadable = self.take_refresh_opt(refresh, now);
                 let wifi = self.enrol.checked_wifi.take();
+                // It had the ones sent before after all.
+                if matches!(self.enrol.stage, EnrolStage::Joined { .. }) {
+                    return unreadable;
+                }
                 let port = self.bundle_port();
                 let to_a_port = self.enrol.route != Route::File && self.enrol.port.is_some();
                 match hub_client::provisioning::bundle(&grant, self.bundle_hosts(), port, wifi) {
@@ -3153,6 +3175,8 @@ impl Model {
                         self.enrol.bundle = Some(b);
                         self.enrol.details = self.next_number();
                         self.enrol.stage = EnrolStage::Ready;
+                        self.enrol.why = None;
+                        self.enrol.tried = false;
                         self.enrol.send_next = to_a_port;
                         self.enrol.known = self.displays().iter().map(|d| d.id.clone()).collect();
                     }
@@ -3195,10 +3219,10 @@ impl Model {
                 let installed = self.pending_firmware.take();
                 if let Some(p) = installed.filter(|p| !same_port(&p.port, &port)) {
                     let left = guidance::sent_elsewhere(&p.name, &p.port, &port, p.unsure);
-                    self.enrol.left = Some(left.clone());
+                    self.leave_undone(left, &p.port);
                     // No firmware went on the one it is waiting for now.
                     self.enrol.route = Route::Send;
-                    self.notice = Some(left);
+                    self.notice = self.enrol.left.as_ref().map(|l| l.says.clone());
                     return unreadable;
                 }
                 let keys = match keys {
@@ -3209,32 +3233,17 @@ impl Model {
                 self.notice = Some(Guidance::done(
                     format!("Sent to the display on {port}"),
                     format!(
-                        "{} {} accepted the setup details.{keys} It joins Wi-Fi and checks in with the hub; this \
-                         page updates when it does.",
+                        "{} {} accepted the setup details.{keys} It should join Wi-Fi and check in within a minute or \
+                         so.",
                         display.device.device_type, display.device.firmware_version
                     ),
                 ));
             }
             Ok(Outcome::Saved(path)) => {
-                // Keys waiting from an install were left out of the file, and nothing more can be
-                // sent from here once it is saved: they are done with.
-                let keys = match self.pending_firmware.take() {
-                    Some(p) if p.include => format!(
-                        " The keys from the firmware just installed on {} aren't in it, so the display keeps the keys \
-                         it already trusts, if any. With none, it accepts no updates until it gets keys over USB.",
-                        p.port
-                    ),
-                    _ => String::new(),
-                };
-                // The password has left the wizard, and so has this.
-                self.enrol.route = Route::File;
                 self.wait_for_it(format!("Saved to {}", path.display()), None, now);
                 self.notice = Some(Guidance::done(
                     "Setup file saved",
-                    format!(
-                        "It holds a one-time secret and your Wi-Fi password. Delete it once the display has \
-                         checked in.{keys}"
-                    ),
+                    "It holds a one-time secret and your Wi-Fi password. Delete it once the display has checked in.",
                 ));
             }
             Ok(Outcome::Forgotten) => {
@@ -3329,6 +3338,8 @@ impl Model {
             }
         };
         if let (Failure::Usb(e), Some(Busy::Sending { port, .. })) = (&f, &busy) {
+            self.port_used(now);
+            self.enrol.tried = true;
             if let Some(words) = self.doubt_details(port, e) {
                 g.detail = format!("{} {words}", g.detail);
             }
@@ -3343,14 +3354,14 @@ impl Model {
             self.missed_refreshes = 0;
         }
         if matches!(busy, Some(Busy::Installing { .. })) {
-            self.install_failed();
+            self.install_failed(&f, now);
         }
         self.enrol.checked_wifi = None;
         if g.next == Next::PairAgain && self.hub.is_some() {
             // The dialog that would have finished setting up a display goes too, or that says how one was
             // left.
             if let Some(left) = &self.enrol.left {
-                g.detail = format!("{} {}. {}", g.detail, left.title, left.detail);
+                g.detail = format!("{} {}. {}", g.detail, left.says.title, left.says.detail);
             }
             if let Some(p) = &self.pending_firmware {
                 g.detail = format!("{} {}", g.detail, guidance::not_set_up(&p.name, p.unsure));

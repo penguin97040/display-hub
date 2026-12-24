@@ -118,6 +118,7 @@ pub struct Segmented<V: View> {
     /// The width there is for it.
     room: Option<f32>,
     wrong: bool,
+    enabled: bool,
     on_choose: Option<Choose<V>>,
 }
 
@@ -141,6 +142,7 @@ impl<V: View> Segmented<V> {
             chosen,
             room: None,
             wrong: false,
+            enabled: true,
             on_choose: None,
         }
     }
@@ -154,6 +156,11 @@ impl<V: View> Segmented<V> {
     /// Outlined as a text field with a problem is. Say the problem under it.
     pub fn wrong(mut self, wrong: bool) -> Self {
         self.wrong = wrong;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
         self
     }
 
@@ -188,7 +195,7 @@ impl<V: View> Segmented<V> {
         for (i, option) in self.options.into_iter().enumerate() {
             let on = i == self.chosen;
             let id: SharedString = format!("{}-{i}", self.id).into();
-            let ctl = Control::new(view, &id, true, window, cx);
+            let ctl = Control::new(view, &id, self.enabled, window, cx);
             let choose = self
                 .on_choose
                 .clone()
@@ -204,7 +211,9 @@ impl<V: View> Segmented<V> {
                     .h(px(SIZE_CONTROL_SMALL))
                     .px(px(OPTION_PAD))
                     .when(on, |d| d.bg(c(SURFACE_RAISED)))
-                    .text_color(c(if on || ctl.hot || ctl.down {
+                    .text_color(c(if !self.enabled {
+                        TEXT_FAINT
+                    } else if on || ctl.hot || ctl.down {
                         TEXT_BODY
                     } else {
                         TEXT_MUTED
@@ -232,13 +241,14 @@ impl<V: View> Segmented<V> {
         for (i, option) in self.options.into_iter().enumerate() {
             let on = i == self.chosen;
             let id: SharedString = format!("{}-{i}", self.id).into();
-            let ctl = Control::new(view, &id, true, window, cx);
+            let ctl = Control::new(view, &id, self.enabled, window, cx);
             let choose = self
                 .on_choose
                 .clone()
                 .map(|f| -> Action<V> { Rc::new(move |view, window, cx| f(view, i, window, cx)) });
             let lit = ctl.hot || ctl.down;
             let edge = match (on, lit) {
+                _ if !self.enabled => LINE_RULE,
                 (true, _) => MAIN_FILL,
                 (false, true) => TEXT_MUTED,
                 (false, false) => LINE_EDGE,
@@ -252,10 +262,15 @@ impl<V: View> Segmented<V> {
                     .flex_none()
                     .items_center()
                     .gap(px(10.0))
-                    .h(px(SIZE_CONTROL_SMALL))
+                    .min_h(px(SIZE_CONTROL_SMALL))
+                    .py(px(4.0))
                     .px(px(7.0))
                     .when(lit, |d| d.bg(c(SURFACE_RAISED)))
-                    .text_color(c(if on || lit { TEXT_BODY } else { TEXT_MUTED }))
+                    .text_color(c(match (self.enabled, on || lit) {
+                        (false, _) => TEXT_FAINT,
+                        (true, true) => TEXT_BODY,
+                        (true, false) => TEXT_MUTED,
+                    }))
                     .child(
                         div()
                             .flex()
@@ -271,11 +286,12 @@ impl<V: View> Segmented<V> {
                                     div()
                                         .size(px(SIZE_DOT))
                                         .rounded(px(SIZE_DOT / 2.0))
-                                        .bg(c(MAIN_FILL)),
+                                        .bg(c(if self.enabled { MAIN_FILL } else { TEXT_FAINT })),
                                 )
                             }),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(option)),
+                    // Long ones wrap, as what tells two apart may be at the end.
+                    .child(div().flex_1().min_w_0().child(option)),
             );
         }
         list

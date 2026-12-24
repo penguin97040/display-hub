@@ -816,10 +816,21 @@ impl ProgressCell {
 /// nothing was written and the display is as it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallError {
-    Board { error: BoardError, erased: bool },
-    WrongChip { expected: String, found: String },
-    FlashTooSmall { needed: u64, found: u64 },
+    Board {
+        error: BoardError,
+        erased: bool,
+    },
+    WrongChip {
+        expected: String,
+        found: String,
+    },
+    FlashTooSmall {
+        needed: u64,
+        found: u64,
+    },
     SecureDownload,
+    /// What is on the port isn't what was there when it was chosen. Nothing was opened.
+    PortChanged,
 }
 
 impl InstallError {
