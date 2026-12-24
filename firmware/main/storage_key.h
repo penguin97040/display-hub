@@ -34,8 +34,8 @@
 // run time (nvs_sec_provider_register_hmac), but every start would then have to choose between
 // blocks from eFuse readings alone, which is one more way to pick a key somebody else planted,
 // and none of it could be tried without using up real boards. So the state is reported, in
-// words that say what happened (status->unfinished), and the board can't be set up with this
-// firmware.
+// the log and over USB in words that say what happened (status->unfinished) and on the screen by
+// its code, and the board can't be set up with this firmware.
 //
 // The only function here that can change an eFuse is storage_key_make().
 
@@ -61,15 +61,39 @@ typedef enum {
     STORAGE_KEY_BLOCKED, // something isn't as expected: don't start NVS, and burn nothing
 } storage_key_state_t;
 
+// Why storage can't be used, as the small code on the screen: "Code K3" (firmware/README.md, "The
+// codes on the Storage problem screen", has the same list). The numbers never change meaning: a
+// new reason takes the next one.
+typedef enum {
+    STORAGE_KEY_CODE_BUILD = 1,             // K1: this build isn't set to use the key at all
+    STORAGE_KEY_CODE_KEY_DAMAGED = 2,       // K2
+    STORAGE_KEY_CODE_KEY_READABLE = 3,      // K3
+    STORAGE_KEY_CODE_KEY_NOT_LOCKED = 4,    // K4
+    STORAGE_KEY_CODE_OTHER_PURPOSE = 5,     // K5
+    STORAGE_KEY_CODE_KEY_UNFINISHED = 6,    // K6: `unfinished` is set too
+    STORAGE_KEY_CODE_NOT_EMPTY = 7,         // K7
+    STORAGE_KEY_CODE_ALREADY_LOCKED = 8,    // K8
+    STORAGE_KEY_CODE_ANOTHER_KEY = 9,       // K9
+    STORAGE_KEY_CODE_READ_PROTECT_LOCKED = 10, // K10
+    STORAGE_KEY_CODE_USB_OFF = 11,          // K11
+    STORAGE_KEY_CODE_SECURE_DOWNLOAD = 12,  // K12
+    STORAGE_KEY_CODE_SECURE_BOOT = 13,      // K13
+    STORAGE_KEY_CODE_FLASH_ENCRYPTION = 14, // K14
+    STORAGE_KEY_CODE_EFUSE_DAMAGED = 15,    // K15
+    STORAGE_KEY_CODE_EFUSE_UNREADABLE = 16, // K16
+} storage_key_code_t;
+
 #define STORAGE_KEY_MAX_BLOCKERS 12
 
 typedef struct {
     storage_key_state_t state;
-    // Why storage can't be used, in plain words. Empty unless the state is BLOCKED.
+    // Why storage can't be used: words for the log, which is for makers, and a code
+    // (storage_key_code_t) for the screen. Empty unless the state is BLOCKED.
     const char *blockers[STORAGE_KEY_MAX_BLOCKERS];
+    uint8_t codes[STORAGE_KEY_MAX_BLOCKERS];
     int blocker_count;
     // BLOCKED because KEY5 holds a key that was never given its purpose and protection (see the
-    // top of this file). The screen and the USB reply say so in words of their own.
+    // top of this file). The USB reply says so in words of its own.
     bool unfinished;
 } storage_key_status_t;
 

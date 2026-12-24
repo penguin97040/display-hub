@@ -5,7 +5,9 @@
 // a swipe left or right moves between them, and the status screen comes after the last. Each
 // page says what is wrong with the hub, if anything, in one short coloured line, and the status
 // screen says what to do about it. Without pages (or setup, or working storage), the status
-// screen is all there is, and the factory reset countdown always takes over the whole screen.
+// screen is all there is. A firmware update takes over the whole screen while it is under way, and
+// so does new firmware until it has reached the hub: both say not to unplug the display. The
+// factory reset countdown takes over from everything.
 //
 // White text on black throughout: an AMOLED pixel that is black is off. Every few minutes the
 // whole picture moves a few pixels and back, so nothing stays lit in one place for good. Nothing
@@ -39,7 +41,8 @@ void ui_start(const char *version, const char *board_note);
 // same in a few words (at most 80 bytes). The status screen shows the kept note, a token that
 // couldn't be saved and `note`, all that apply. Each page has room for one short line: a
 // problem with the hub, or the token, comes first there, then `kept_line`, ahead of anything
-// that is only news (ui_text.h, ui_line_pick). `fw` is how things stand with firmware updates:
+// that is only news (ui_text.h, ui_line_pick). While an update covers the screen, `note` isn't
+// said, and of a kept note only `kept_line` is. `fw` is how things stand with firmware updates:
 // one being installed, a trial boot, or the last one's result.
 void ui_show_state(const storage_facts_t *facts, const storage_key_status_t *key,
                    const hub_status_t *hub, const storage_fw_facts_t *fw,

@@ -55,6 +55,7 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "ui_text.h"
 
 static const char *TAG = "storage";
 
@@ -269,7 +270,7 @@ static bool write_blob(const char *namespace, const char *key, uint8_t *data, si
             // write and an erase that fail together are far more likely a fault that passes
             // than stored data that can't be used, and the next start reads what is really
             // there: so this is the state that says "restart it", not the one that sends the
-            // owner to Install firmware.
+            // owner to Reinstall firmware over USB.
             ESP_LOGE(TAG, "couldn't erase %s/%s after the failed write: %s; storage is out of "
                           "use until the display restarts",
                      namespace, key, esp_err_to_name(gone));
@@ -654,7 +655,7 @@ typedef enum {
     START_OK,
     START_NOT_THIS_TIME, // a fault that may pass: a restart may do it (s_erase_seen has what
                          // was erased of the setup, if anything)
-    START_BROKEN,        // what is in flash can't be used: only Install firmware puts it right
+    START_BROKEN,        // what is in flash can't be used: only a reinstall over USB puts it right
 } start_result_t;
 
 static start_result_t start_nvs(void);
@@ -752,7 +753,7 @@ storage_reset_t storage_factory_reset(void)
         // with no mark could be cut short and leave part of a setup with nothing to say so.
         // And a flash layout from an older build has no setup partition to erase at all.
         ESP_LOGE(TAG, "factory reset: not done. Storage isn't working, and %s, so nothing can "
-                      "be erased safely: Install firmware over USB erases everything",
+                      "be erased safely: Reinstall firmware over USB erases everything",
                  !s_nvs_started ? "never started in this run"
                                 : "this flash layout has no setup partition");
     } else {
@@ -966,7 +967,7 @@ static start_result_t start_setup_partition(void)
 {
     if (setup_partition() == NULL) {
         ESP_LOGE(TAG, "this flash layout has no \"%s\" partition: it is from an older build. "
-                      "Install firmware over USB sets the layout",
+                      "Reinstall firmware over USB sets the layout",
                  SETUP_PARTITION);
         return START_BROKEN;
     }
@@ -1006,7 +1007,7 @@ static start_result_t start_nvs(void)
     const esp_err_t err = storage_key_start_partition(&s_key_status, MAIN_PARTITION);
     if (err != ESP_OK) {
         // The main partition is never erased here. If NVS says it must be, that is for
-        // Install firmware; anything else may pass.
+        // a reinstall over USB; anything else may pass.
         return err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND
                    ? START_BROKEN
                    : START_NOT_THIS_TIME;
@@ -1123,28 +1124,23 @@ void storage_efuse_report(efuse_report_t *out)
 
 const char *storage_usb_words(void)
 {
-    // Fixed words, each at most 200 bytes (dh_usb.h, storage_why).
+    // Fixed words, each at most 200 bytes (dh_usb.h, storage_why). They are in ui_text.h, where
+    // the host tests check them.
     if (s_facts.state == STORAGE_NO_KEY && s_key_status.unfinished) {
-        return "This display's storage key was never finished, so it can't keep a setup "
-               "safely and can't be set up. Its screen says more.";
+        return UI_USB_KEY_UNFINISHED;
     }
     if (s_facts.state == STORAGE_WORKING && s_facts.reset_unsure) {
         // No promise that a restart finishes it: the mark may not be in flash (storage.h).
-        return "This display's factory reset may not have happened. Unplug it and plug it back "
-               "in, hold its BOOT button for 10 seconds, then try again. If it keeps happening, "
-               "use Install firmware.";
+        return UI_USB_RESET_UNSURE;
     }
     if (s_facts.state == STORAGE_WORKING && s_facts.reset_unfinished) {
-        return "This display's factory reset didn't finish. Hold its BOOT button for 10 "
-               "seconds again, or unplug it and plug it back in, then try again.";
+        return UI_USB_RESET_UNFINISHED;
     }
     if (s_facts.state == STORAGE_NOT_STARTED) {
-        return "This display's storage isn't working just now. Unplug it and plug it back in, "
-               "then try again. If it keeps happening, use Install firmware.";
+        return UI_USB_NOT_STARTED;
     }
     if (s_facts.state == STORAGE_WORKING && !s_nvs_started && s_key_not_made) {
-        return "This display couldn't make its storage key just now, and nothing was changed. "
-               "Try again; if it keeps happening, unplug it and plug it back in first.";
+        return UI_USB_KEY_NOT_MADE;
     }
     return NULL;
 }
@@ -1447,8 +1443,8 @@ void storage_log(void)
         }
         break;
     default:
-        ESP_LOGE(TAG, "storage isn't working: what is stored can't be used. Install firmware "
-                      "over USB erases it");
+        ESP_LOGE(TAG, "storage isn't working: what is stored can't be used. Reinstall "
+                      "firmware over USB erases it");
         break;
     }
     storage_unlock();

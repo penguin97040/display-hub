@@ -35,6 +35,7 @@
 #include "storage.h"
 #include "test_pages.h"
 #include "ui.h"
+#include "ui_text.h"
 #include "update.h"
 #include "usb_setup.h"
 
@@ -160,7 +161,8 @@ static void forget_pages(void)
     }
 }
 
-// Keeps `note` on the screen from now on (see s_lasting_note). Both strings must stay valid.
+// Keeps `note` on the screen from now on (see s_lasting_note). Both strings must stay valid. The
+// words are in ui_text.h, each with the next step to take.
 static void keep_note(const char *note, const char *line)
 {
     s_lasting_note = note;
@@ -222,19 +224,6 @@ static void show_state(const char *note)
     }
 }
 
-// What the screen says when a factory reset was asked for and didn't happen. Each is kept up
-// (keep_note) and gives the next step, with Install firmware as the way out of a fault that
-// lasts.
-#define RESET_NOT_STARTED \
-    "The reset couldn't start, and nothing was erased. Hold BOOT for 10 seconds to try again. " \
-    "If it keeps happening, use Install firmware in Display Hub on your computer, which erases " \
-    "everything."
-#define RESET_NO_STORAGE \
-    "The reset wasn't done: storage isn't working, so nothing could be erased. Install " \
-    "firmware in Display Hub erases everything."
-// The same in a few words, for the foot of each page.
-#define RESET_LINE "Factory reset didn't happen"
-
 // The factory reset: erases the setup partition, every sector of it, and nothing else. The
 // firmware keys, the security floor and the update record are in the other partition and stay
 // (storage.c, erase_setup). No restart is needed: the USB task reads the same facts and goes
@@ -288,15 +277,15 @@ static void factory_reset(void)
         // Nothing could be erased: said on the screen, under what it says about storage.
         ESP_LOGE(TAG, "factory reset: not done, because storage isn't working. Nothing was "
                       "erased");
-        keep_note(RESET_NO_STORAGE, RESET_LINE);
+        keep_note(UI_RESET_NO_STORAGE_NOTE, UI_RESET_LINE);
         show_state(NULL);
         break;
     default:
         // Nothing was erased and nothing is waiting to be: the display carries on as it was.
         ESP_LOGE(TAG, "factory reset: it couldn't start, and the setup is as it was. Hold BOOT "
-                      "for 10 seconds to try again; if it keeps happening, Install firmware "
-                      "over USB erases everything");
-        keep_note(RESET_NOT_STARTED, RESET_LINE);
+                      "for 10 seconds to try again; if it keeps happening, Reinstall "
+                      "firmware over USB erases everything");
+        keep_note(UI_RESET_NOT_STARTED_NOTE, UI_RESET_LINE);
         show_state(NULL);
         break;
     }
@@ -328,7 +317,7 @@ static void handle_event(const event_t *event)
                 s_reset_refused = true;
                 ESP_LOGE(TAG, "factory reset: BOOT is held, but storage isn't working, so "
                               "there is nothing a reset could erase");
-                keep_note(RESET_NO_STORAGE, RESET_LINE);
+                keep_note(UI_RESET_NO_STORAGE_NOTE, UI_RESET_LINE);
                 show_state(NULL);
             }
             break;
@@ -473,6 +462,7 @@ void app_main(void)
     storage_efuse_report(&s_efuse);
     report_log(&s_board, &s_system, &s_efuse);
     int64_t logged_ms = esp_timer_get_time() / 1000;
+    bool no_way_back_shown = false;
     while (true) {
         // Whatever the display is doing, set up or not: the screen says a restart is needed.
         // Looked at on every pass, so it doesn't depend on its event reaching the queue. (While
@@ -494,6 +484,14 @@ void app_main(void)
         logged_ms = esp_timer_get_time() / 1000;
         // Running time earns update attempts back (dh_update.h), set up or not.
         storage_fw_tick();
+        // A trial boot that found nothing to go back to: "Finishing the update" gives way to the
+        // pages and the status screen. The hub task says so too, sooner, but it may be the very
+        // thing that didn't start. (While the countdown is up this waits for the next minute.)
+        const bool no_way_back = storage_fw_facts().no_way_back;
+        if (no_way_back != no_way_back_shown && !s_counting) {
+            no_way_back_shown = no_way_back;
+            show_state(NULL);
+        }
         // The eFuses as storage last read them: the USB task reads them again if it makes a
         // new board's storage key, so this task prints a copy taken under storage's lock.
         storage_efuse_report(&s_efuse);

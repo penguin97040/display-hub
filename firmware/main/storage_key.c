@@ -72,9 +72,10 @@ static const uint32_t BURN_SETS[EFUSE_REPORT_BLOCK0_WORDS] = {
 // KEY0 to KEY5 are eFuse blocks 4 to 9 (efuse_report.h, damaged_blocks).
 #define STORAGE_KEY_EFUSE_BLOCK (4 + STORAGE_KEY_BLOCK)
 
-static void add_blocker(storage_key_status_t *status, const char *why)
+static void add_blocker(storage_key_status_t *status, storage_key_code_t code, const char *why)
 {
     if (status->blocker_count < STORAGE_KEY_MAX_BLOCKERS) {
+        status->codes[status->blocker_count] = (uint8_t)code;
         status->blockers[status->blocker_count++] = why;
     }
 }
@@ -100,73 +101,89 @@ void storage_key_assess(const efuse_report_t *efuse, storage_key_status_t *statu
     const efuse_key_report_t *key = &efuse->keys[STORAGE_KEY_BLOCK];
 
     if (hmac_scheme() == NULL) {
-        add_blocker(status, "This build isn't set to use the HMAC scheme on KEY5.");
+        add_blocker(status, STORAGE_KEY_CODE_BUILD,
+                    "This build isn't set to use the HMAC scheme on KEY5.");
     }
 
     if (key->purpose == ESP_EFUSE_KEY_PURPOSE_HMAC_UP) {
         // A key block the chip's own error check flags can't be relied on to give the same key
         // at every start.
         if (efuse->damaged_blocks & (1u << STORAGE_KEY_EFUSE_BLOCK)) {
-            add_blocker(status, "KEY5 holds the storage key, but reads back as damaged.");
+            add_blocker(status, STORAGE_KEY_CODE_KEY_DAMAGED,
+                        "KEY5 holds the storage key, but reads back as damaged.");
         }
         // ESP-IDF's key generation leaves the key unreadable, unwritable and with its purpose
         // fixed, all at once. A key with the purpose but without all three wasn't made that way
         // (or its burn didn't finish): one that can be read out protects nothing.
         if (!key->read_protected) {
-            add_blocker(status, "KEY5 holds a storage key that isn't protected from being read.");
+            add_blocker(status, STORAGE_KEY_CODE_KEY_READABLE,
+                        "KEY5 holds a storage key that isn't protected from being read.");
         }
         if (!key->write_protected || !key->purpose_locked) {
-            add_blocker(status, "KEY5 holds a storage key that isn't locked against changes.");
+            add_blocker(status, STORAGE_KEY_CODE_KEY_NOT_LOCKED,
+                        "KEY5 holds a storage key that isn't locked against changes.");
         }
         status->state = status->blocker_count == 0 ? STORAGE_KEY_PRESENT : STORAGE_KEY_BLOCKED;
         return;
     }
 
     if (key->purpose != ESP_EFUSE_KEY_PURPOSE_USER) {
-        add_blocker(status, "KEY5 already has another purpose.");
+        add_blocker(status, STORAGE_KEY_CODE_OTHER_PURPOSE,
+                    "KEY5 already has another purpose.");
     } else if (!key->reads_as_zeros && !key->read_protected) {
         // A key block burnt without its purpose and protection: see storage_key.h.
         status->unfinished = true;
-        add_blocker(status, "KEY5 holds a key that was never finished: this display lost power "
-                            "or was reset while its storage key was being made, or someone "
-                            "else put a key there. It can't be used, finished or replaced.");
+        add_blocker(status, STORAGE_KEY_CODE_KEY_UNFINISHED,
+                    "KEY5 holds a key that was never finished: this display lost power or was "
+                    "reset while its storage key was being made, or someone else put a key "
+                    "there. It can't be used, finished or replaced.");
     } else if (!key->reads_as_zeros) {
-        add_blocker(status, "KEY5 isn't empty.");
+        add_blocker(status, STORAGE_KEY_CODE_NOT_EMPTY,
+                    "KEY5 isn't empty.");
     }
     if (key->read_protected || key->write_protected || key->purpose_locked) {
-        add_blocker(status, "KEY5 is already protected or locked.");
+        add_blocker(status, STORAGE_KEY_CODE_ALREADY_LOCKED,
+                    "KEY5 is already protected or locked.");
     }
     for (int i = 0; i < EFUSE_REPORT_KEYS; i++) {
         if (i != STORAGE_KEY_BLOCK && efuse->keys[i].purpose == ESP_EFUSE_KEY_PURPOSE_HMAC_UP) {
-            add_blocker(status, "Another key block already holds an HMAC_UP key.");
+            add_blocker(status, STORAGE_KEY_CODE_ANOTHER_KEY,
+                        "Another key block already holds an HMAC_UP key.");
             break;
         }
     }
     // Bit 0 of the write-disable bits locks the read-disable bits. If it were set, the new key
     // couldn't be read-protected.
     if (efuse->write_disable & 1u) {
-        add_blocker(status, "The read-protection bits are locked.");
+        add_blocker(status, STORAGE_KEY_CODE_READ_PROTECT_LOCKED,
+                    "The read-protection bits are locked.");
     }
     if (efuse->download_mode_disabled || efuse->usb_download_disabled ||
         efuse->usb_serial_jtag_disabled) {
-        add_blocker(status, "Download mode or USB is turned off by eFuse.");
+        add_blocker(status, STORAGE_KEY_CODE_USB_OFF,
+                    "Download mode or USB is turned off by eFuse.");
     }
     if (efuse->secure_download_mode) {
-        add_blocker(status, "Secure download mode is on.");
+        add_blocker(status, STORAGE_KEY_CODE_SECURE_DOWNLOAD,
+                    "Secure download mode is on.");
     }
     if (efuse->secure_boot_on) {
-        add_blocker(status, "Secure Boot is on.");
+        add_blocker(status, STORAGE_KEY_CODE_SECURE_BOOT,
+                    "Secure Boot is on.");
     }
     if (efuse->flash_encryption_on || efuse->flash_crypt_count != 0) {
-        add_blocker(status, "Flash encryption is on.");
+        add_blocker(status, STORAGE_KEY_CODE_FLASH_ENCRYPTION,
+                    "Flash encryption is on.");
     }
     if (efuse->damaged_blocks != 0) {
-        add_blocker(status, "An eFuse block reads back as damaged.");
+        add_blocker(status, STORAGE_KEY_CODE_EFUSE_DAMAGED,
+                    "An eFuse block reads back as damaged.");
     }
     // Block 0's raw words are compared before and after the key is made. If they can't be read,
     // the burn couldn't be checked, so none is made.
     if (!efuse->block0_read) {
-        add_blocker(status, "eFuse block 0 couldn't be read.");
+        add_blocker(status, STORAGE_KEY_CODE_EFUSE_UNREADABLE,
+                    "eFuse block 0 couldn't be read.");
     }
 
     status->state = status->blocker_count == 0 ? STORAGE_KEY_EMPTY : STORAGE_KEY_BLOCKED;
@@ -345,7 +362,7 @@ void storage_key_log(const storage_key_status_t *status)
     default:
         ESP_LOGE(TAG, "storage key: storage can't be used, because:");
         for (int i = 0; i < status->blocker_count; i++) {
-            ESP_LOGE(TAG, "  %s", status->blockers[i]);
+            ESP_LOGE(TAG, "  K%u: %s", (unsigned)status->codes[i], status->blockers[i]);
         }
         break;
     }

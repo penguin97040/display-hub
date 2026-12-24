@@ -28,9 +28,15 @@
 // with a few pixels' wobble up or down, so a little more room keeps it a swipe.
 #define SCROLL_START_PX 20
 
+// How much narrower text is made when it scrolls, so the scroll bar never covers it.
+#define SCROLL_BAR_ROOM 10
+
+_Static_assert(UI_CODE_BUILD == STORAGE_KEY_CODE_BUILD, "ui_text.h and storage_key.h must agree");
+
 static lv_obj_t *s_root;   // everything; moved a few pixels now and then (ui_shift)
 static lv_obj_t *s_status; // the status screen: a column of text, as it always was
 static lv_obj_t *s_title;
+static lv_obj_t *s_keep; // "Don't unplug", in amber, on the update's own screens only
 static lv_obj_t *s_number;
 static lv_obj_t *s_body;
 static lv_obj_t *s_extra;
@@ -42,6 +48,7 @@ static lv_obj_t *s_dots; // where in the swipe row this is
 static const hub_pages_t *s_pages; // the pages to draw, or NULL
 static bool s_with_pages;          // set up and holding pages: the swipe row shows
 static bool s_counting;            // the factory reset countdown covers everything
+static bool s_updating;            // so does a firmware update, or new firmware's trial boot
 static size_t s_view;              // which view of the row: a page, or the status screen last
 // The pages in the row, as last drawn: a new snapshot with the same pages (the same content_seq,
 // setup and saved flag) only brings the ages up to date, so a swipe or a scroll in progress isn't
@@ -58,9 +65,17 @@ static const dh_page *s_live_page;
 
 // The short line on each page saying what is wrong, if anything, and whether it is a problem
 // (which also colours the status screen's dot).
-static char s_line[DH_UTF8_ROOM(80)];
-static lv_color_t s_line_colour;
-static bool s_line_problem;
+typedef struct {
+    char text[DH_UTF8_ROOM(80)];
+    lv_color_t colour;
+    bool problem;
+} page_line_t;
+static page_line_t s_line;
+// The same without "Update didn't work", which gives way to it once its time is up (on_tick).
+static page_line_t s_line_after;
+static bool s_line_ends;
+
+static const char *s_version; // the firmware running now
 
 static unsigned s_ticks;
 static unsigned s_shift_step;
@@ -95,12 +110,17 @@ static void place_root(void)
     lv_obj_set_pos(s_root, UI_SHIFT_MAX + dx, UI_SHIFT_MAX + dy);
 }
 
+static int64_t uptime_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
 static int64_t held_seconds(void)
 {
     if (s_pages == NULL) {
         return 0;
     }
-    const int64_t held_ms = esp_timer_get_time() / 1000 - s_pages->received_ms;
+    const int64_t held_ms = uptime_ms() - s_pages->received_ms;
     return held_ms > 0 ? held_ms / 1000 : 0;
 }
 
@@ -122,7 +142,7 @@ static void draw_dots(size_t views)
         lv_obj_set_size(dot, here ? 8 : 6, here ? 8 : 6);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(dot, status && s_line_problem ? s_line_colour
+        lv_obj_set_style_bg_color(dot, status && s_line.problem ? s_line.colour
                                        : here                   ? UI_COLOUR_TEXT
                                                                 : UI_COLOUR_DIM,
                                   0);
@@ -130,7 +150,12 @@ static void draw_dots(size_t views)
     }
 }
 
-// Shows what the state says: the status screen alone, or the view s_view of the swipe row.
+// Whether something covers the pages and the swipe row.
+static bool covered(void)
+{
+    return s_counting || s_updating;
+}
+
 // Room for the scroll bar when the figures don't all fit, so it never covers them. After every
 // change to the page's text: an age that grows onto a second line can make the figures overflow.
 static void make_room_for_scroll_bar(void)
@@ -140,12 +165,32 @@ static void make_room_for_scroll_bar(void)
     }
     lv_obj_update_layout(s_page);
     if (lv_obj_get_scroll_bottom(s_live.figures) > 0 &&
-        lv_obj_get_style_pad_right(s_live.figures, 0) < 10) {
-        lv_obj_set_style_pad_right(s_live.figures, 10, 0);
+        lv_obj_get_style_pad_right(s_live.figures, 0) < SCROLL_BAR_ROOM) {
+        lv_obj_set_style_pad_right(s_live.figures, SCROLL_BAR_ROOM, 0);
         lv_obj_update_layout(s_page);
     }
 }
 
+// The same for the status screen, whose words change in place: the room is given back when the
+// new words fit without it. After every change to them, and whenever the screen comes into view
+// (nothing hidden is laid out). It stays scrolled to where it was, as far as the new words go.
+static void make_room_on_status(void)
+{
+    if (lv_obj_is_hidden(s_status)) {
+        return;
+    }
+    const int32_t scroll_y = lv_obj_get_scroll_y(s_status);
+    lv_obj_scroll_to_y(s_status, 0, LV_ANIM_OFF);
+    lv_obj_set_style_pad_right(s_status, 0, 0);
+    lv_obj_update_layout(s_status);
+    if (lv_obj_get_scroll_bottom(s_status) > 0) {
+        lv_obj_set_style_pad_right(s_status, SCROLL_BAR_ROOM, 0);
+        lv_obj_update_layout(s_status);
+        lv_obj_scroll_to_y(s_status, scroll_y, LV_ANIM_OFF);
+    }
+}
+
+// Shows what the state says: the status screen alone, or the view s_view of the swipe row.
 static void render(void)
 {
     // The page drawn last, before it is cleared: to keep its place if it is drawn again.
@@ -156,12 +201,13 @@ static void render(void)
     memset(&s_live, 0, sizeof(s_live));
     s_live_page = NULL;
 
-    if (s_counting || !s_with_pages) {
+    if (covered() || !s_with_pages) {
         s_drawn_id[0] = '\0';
         lv_obj_clean(s_page);
         lv_obj_set_hidden(s_page, true);
         lv_obj_set_hidden(s_dots, true);
         lv_obj_set_hidden(s_status, false);
+        make_room_on_status();
         return;
     }
 
@@ -178,6 +224,7 @@ static void render(void)
         lv_obj_set_hidden(s_page, true);
         lv_obj_set_hidden(s_status, false);
         lv_obj_scroll_to_y(s_status, 0, LV_ANIM_OFF);
+        make_room_on_status();
         return;
     }
     lv_obj_set_hidden(s_status, true);
@@ -190,9 +237,9 @@ static void render(void)
         ui_page_draw(s_page, &s_pages->snapshot, page, s_pages->saved, held_seconds(), &s_live);
         s_live_page = page;
     }
-    if (s_line[0] != '\0') {
-        add_label(s_page, ui_fonts()->small_bold, s_line_colour);
-        lv_label_set_text(lv_obj_get_child(s_page, -1), s_line);
+    if (s_line.text[0] != '\0') {
+        add_label(s_page, ui_fonts()->small_bold, s_line.colour);
+        lv_label_set_text(lv_obj_get_child(s_page, -1), s_line.text);
     }
     if (s_live.figures != NULL) {
         make_room_for_scroll_bar();
@@ -215,7 +262,7 @@ static void on_gesture(lv_event_t *e)
 {
     (void)e;
     lv_indev_t *indev = lv_indev_active();
-    if (indev == NULL || s_counting || !s_with_pages) {
+    if (indev == NULL || covered() || !s_with_pages) {
         return;
     }
     const size_t views = ui_view_count(page_count());
@@ -243,7 +290,21 @@ static void on_tick(lv_timer_t *timer)
         s_shift_step++;
         place_root();
     }
-    if (s_live_page != NULL && s_pages != NULL && !s_counting) {
+    // "Update didn't work" has been at the foot of the pages for long enough. (The status screen
+    // goes on saying how the update ended.)
+    if (s_line_ends && !ui_rolled_back_line_shows(DH_FW_REPORT_ROLLED_BACK, uptime_ms())) {
+        s_line_ends = false;
+        s_line = s_line_after;
+        if (s_with_pages && !covered()) {
+            const size_t views = ui_view_count(page_count());
+            if (s_view + 1 < views) {
+                render();
+            } else {
+                draw_dots(views); // on the status screen only its dot changes
+            }
+        }
+    }
+    if (s_live_page != NULL && s_pages != NULL && !covered()) {
         ui_page_tick(&s_live, &s_pages->snapshot, s_live_page, s_pages->saved, held_seconds());
         make_room_for_scroll_bar();
     }
@@ -251,6 +312,7 @@ static void on_tick(lv_timer_t *timer)
 
 void ui_start(const char *version, const char *board_note)
 {
+    s_version = version;
     ui_fonts_start();
     const ui_fonts_t *f = ui_fonts();
 
@@ -289,8 +351,14 @@ void ui_start(const char *version, const char *board_note)
     lv_obj_set_style_pad_row(s_status, 14, 0);
     lv_obj_set_scrollable(s_status, true);
     lv_obj_set_scroll_dir(s_status, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(s_status, LV_SCROLLBAR_MODE_OFF);
+    // The scroll bar is the pages' (ui_page.c, figures_area): thin, dim, and only when needed.
+    lv_obj_set_scrollbar_mode(s_status, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_bg_color(s_status, UI_COLOUR_DIM, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(s_status, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(s_status, 3, LV_PART_SCROLLBAR);
     s_title = add_label(s_status, f->title, UI_COLOUR_TEXT);
+    s_keep = add_label(s_status, f->body_bold, UI_COLOUR_WARNING);
+    lv_label_set_text(s_keep, UI_KEEP_ON);
     s_number = add_label(s_status, f->big[0], UI_COLOUR_WARNING);
     s_body = add_label(s_status, f->body, UI_COLOUR_TEXT);
     s_extra = add_label(s_status, f->small, UI_COLOUR_QUIET);
@@ -316,9 +384,9 @@ void ui_start(const char *version, const char *board_note)
     lv_obj_set_hidden(s_dots, true);
 
     if (board_note != NULL) {
-        lv_label_set_text_fmt(s_footer, "Display Hub firmware %s\n%s", version, board_note);
+        lv_label_set_text_fmt(s_footer, "Display firmware %s\n%s", version, board_note);
     } else {
-        lv_label_set_text_fmt(s_footer, "Display Hub firmware %s", version);
+        lv_label_set_text_fmt(s_footer, "Display firmware %s", version);
     }
 
     lv_timer_create(on_tick, TICK_MS, NULL);
@@ -328,7 +396,12 @@ void ui_start(const char *version, const char *board_note)
 static void show(const char *title, lv_color_t title_colour, const char *number, const char *body,
                  const char *extra, const char *note)
 {
+    // Another screen starts at its top, wherever the one before had been scrolled to.
+    if (strcmp(lv_label_get_text(s_title), title) != 0) {
+        lv_obj_scroll_to_y(s_status, 0, LV_ANIM_OFF);
+    }
     lv_label_set_text(s_title, title);
+    lv_obj_set_hidden(s_keep, true); // show_updating() puts it back
     lv_obj_set_style_text_color(s_title, title_colour, 0);
     lv_label_set_text(s_number, number != NULL ? number : "");
     lv_obj_set_hidden(s_number, number == NULL);
@@ -337,6 +410,7 @@ static void show(const char *title, lv_color_t title_colour, const char *number,
     lv_obj_set_hidden(s_extra, extra == NULL);
     lv_label_set_text(s_note, note != NULL ? note : "");
     lv_obj_set_hidden(s_note, note == NULL);
+    make_room_on_status();
 }
 
 #define RESET_HOW "hold the BOOT button for 10 seconds to erase its setup, then choose Add a " \
@@ -417,73 +491,79 @@ static const char *advice(const hub_status_t *hub)
     }
 }
 
-// What a firmware update is doing, in a few words for the foot of each page. NULL for nothing.
-static const char *update_line(const hub_status_t *hub, const storage_fw_facts_t *fw)
+// Which of the update's own screens covers everything, if any. A trial boot past its five minutes
+// with nothing to go back to no longer has one: the pages show, and the status screen says how
+// it stands.
+static ui_update_stage update_stage(const hub_status_t *hub, const storage_fw_facts_t *fw)
 {
-    if (hub->update == HUB_UPDATE_DOWNLOADING) {
-        return "Updating its firmware";
+    switch (hub->update) {
+    case HUB_UPDATE_DOWNLOADING:
+        return UI_UPDATE_DOWNLOADING;
+    case HUB_UPDATE_RESTARTING:
+        return UI_UPDATE_RESTARTING;
+    case HUB_UPDATE_RESTARTING_TO_SETTLE:
+        return UI_UPDATE_SETTLING;
+    default:
+        return fw->on_trial && !fw->no_way_back ? UI_UPDATE_FINISHING : UI_UPDATE_NONE;
     }
-    if (hub->update == HUB_UPDATE_RESTARTING) {
-        return "Restarting to finish the update";
-    }
-    if (hub->update == HUB_UPDATE_RESTARTING_TO_SETTLE) {
-        return "Restarting";
-    }
-    return fw->on_trial ? "Checking the new firmware" : NULL;
 }
 
-// The same in full, for the status screen: an update under way, a trial boot, or how the last
-// update ended. NULL for nothing to say.
-static const char *update_words(const hub_status_t *hub, const storage_fw_facts_t *fw)
+// How firmware updates stand, for the status screen: a trial boot with nothing to go back to, no
+// more updates until a restart, or how the last one ended. NULL for nothing to say.
+static const char *update_words(const storage_fw_facts_t *fw)
 {
-    if (hub->update == HUB_UPDATE_DOWNLOADING) {
-        return "Installing a firmware update. Keep this display plugged in. It restarts by "
-               "itself when the update is ready.";
-    }
-    if (hub->update == HUB_UPDATE_RESTARTING) {
-        return "The firmware update is ready. Restarting now.";
-    }
-    if (hub->update == HUB_UPDATE_RESTARTING_TO_SETTLE) {
-        return "The firmware update couldn't be set to start. This display is restarting to "
-               "sort that out. This screen says how it ended once it is back.";
-    }
+    static char ended[UI_UPDATE_ENDED_ROOM];
     if (fw->no_way_back) {
         return "This is new firmware, on trial. It didn't reach the hub in its first 5 minutes, "
                "and there is no earlier version to go back to, so it carries on and keeps "
                "trying. The update counts as installed once it reaches the hub.";
     }
-    if (fw->on_trial) {
-        return "This is new firmware, on trial. It has 5 minutes from starting to reach the "
-               "hub. If it can't, this display goes back to the version it had before.";
-    }
     if (fw->stopped) {
         return "This display couldn't save to its storage, so it takes no firmware updates, "
                "and can't be set up again, until it restarts. Unplug it and plug it back in.";
     }
-    switch (fw->last_result) {
-    case DH_FW_REPORT_INSTALLED:
-        return "The last firmware update was installed.";
-    case DH_FW_REPORT_ROLLED_BACK:
-        return "The last firmware update didn't start properly, so this display went back to "
-               "the version it had before. Nothing was lost.";
-    case DH_FW_REPORT_FAILED:
-        return "The last firmware update didn't finish, so this display kept the version it "
-               "had. Nothing was lost.";
-    case DH_FW_REPORT_REFUSED:
-        if (fw->last_reason == DH_FW_REASON_NO_TRUSTED_KEYS) {
-            return "This display refused the last firmware update it was offered, because it "
-                   "trusts no firmware keys. Use Install firmware in Display Hub, over USB, to "
-                   "give it its maker's keys.";
-        }
-        if (fw->last_reason == DH_FW_REASON_TOO_LARGE) {
-            return "This display refused the last firmware update it was offered: it is too "
-                   "big for the display. Nothing was changed.";
-        }
-        return "This display refused the last firmware update it was offered. Nothing was "
-               "changed.";
+    return ui_update_ended_text(fw->last_result, fw->last_reason, s_version, ended,
+                                sizeof(ended));
+}
+
+// What is wrong with the hub or the connection, in a few words. NULL for nothing.
+static const char *problem_words(const hub_status_t *hub)
+{
+    switch (hub->state) {
+    case HUB_TROUBLE:
+    case HUB_NEEDS_SETUP:
+        return headline(hub);
+    case HUB_FAILED:
+        return "Can't connect";
     default:
         return NULL;
     }
+}
+
+// One of the update's own screens. Under its words, in amber, comes a problem with the hub on a
+// trial boot, or a factory reset that didn't happen: in a few words, never the advice that goes
+// with it, some of which says to unplug the display. The rest is said once this screen has gone.
+static void show_updating(ui_update_stage stage, const hub_status_t *hub, const char *kept_line)
+{
+    const ui_update_words words = ui_update_stage_words(stage);
+    const char *problem = stage == UI_UPDATE_FINISHING ? problem_words(hub) : NULL;
+    show(words.title, UI_COLOUR_TEXT, NULL, words.body, NULL,
+         problem != NULL ? problem : kept_line);
+    lv_obj_set_hidden(s_keep, words.keep == NULL);
+    make_room_on_status();
+}
+
+static page_line_t page_line(const ui_line_facts *facts)
+{
+    const ui_line line = ui_line_pick(facts);
+    page_line_t out = {
+        .colour = line.tone == UI_LINE_BAD       ? UI_COLOUR_BAD
+                  : line.tone == UI_LINE_WARNING ? UI_COLOUR_WARNING
+                                                 : UI_COLOUR_QUIET,
+        .problem = line.problem,
+    };
+    snprintf(out.text, sizeof(out.text), "%s", line.text != NULL ? line.text : "");
+    return out;
 }
 
 // The short line each page shows about the hub: a problem in its colour, what the display is
@@ -497,19 +577,12 @@ static void set_line(const hub_status_t *hub, const storage_fw_facts_t *fw, cons
     ui_line_facts facts = {
         .token_unsaved = hub->token_unsaved,
         .kept = kept_line,
-        .update = update_line(hub, fw),
+        .update = fw->no_way_back ? "Checking the new firmware" : NULL,
         .note = note,
+        .problem = problem_words(hub),
+        .problem_is_bad = hub->state == HUB_FAILED || hub->problem == DH_PROBLEM_WRONG_HUB,
     };
     switch (hub->state) {
-    case HUB_TROUBLE:
-    case HUB_NEEDS_SETUP:
-        facts.problem = headline(hub);
-        facts.problem_is_bad = hub->problem == DH_PROBLEM_WRONG_HUB;
-        break;
-    case HUB_FAILED:
-        facts.problem = "Can't connect";
-        facts.problem_is_bad = true;
-        break;
     case HUB_JOINING_WIFI:
         facts.doing = "Joining Wi-Fi";
         break;
@@ -520,12 +593,14 @@ static void set_line(const hub_status_t *hub, const storage_fw_facts_t *fw, cons
     default:
         break;
     }
-    const ui_line line = ui_line_pick(&facts);
-    snprintf(s_line, sizeof(s_line), "%s", line.text != NULL ? line.text : "");
-    s_line_colour = line.tone == UI_LINE_BAD       ? UI_COLOUR_BAD
-                    : line.tone == UI_LINE_WARNING ? UI_COLOUR_WARNING
-                                                   : UI_COLOUR_QUIET;
-    s_line_problem = line.problem;
+    s_line_after = page_line(&facts);
+    s_line = s_line_after;
+    s_line_ends = !fw->no_way_back && ui_rolled_back_line_shows(fw->last_result, uptime_ms());
+    if (s_line_ends) {
+        facts.update = UI_ROLLED_BACK_LINE;
+        facts.update_is_problem = true;
+        s_line = page_line(&facts);
+    }
 }
 
 // A display that is set up: how things stand with the hub. With pages, this is the screen at
@@ -547,7 +622,7 @@ static void show_hub(const hub_status_t *hub, const storage_fw_facts_t *fw,
                 "until the hub answers.";
     }
     // Then how things stand with firmware updates, in the same small text.
-    const char *update = update_words(hub, fw);
+    const char *update = update_words(fw);
     if (update != NULL) {
         snprintf(extra_text, sizeof(extra_text), "%s%s%s", extra != NULL ? extra : "",
                  extra != NULL ? "\n\n" : "", update);
@@ -604,17 +679,13 @@ static void show_hub(const hub_status_t *hub, const storage_fw_facts_t *fw,
 static bool show_not_running(const storage_facts_t *facts, const storage_key_status_t *key,
                              const storage_fw_facts_t *fw, const char *note)
 {
-    static char body[640];
+    static char codes[UI_CODES_ROOM];
 
     if (facts->state == STORAGE_NO_KEY) {
-        // Say why, in the storage key check's own plain words.
-        size_t at = (size_t)snprintf(body, sizeof(body),
-                                     "This display can't keep its setup safely, so it can't be "
-                                     "set up.\n");
-        for (int i = 0; i < key->blocker_count && at < sizeof(body); i++) {
-            at += (size_t)snprintf(body + at, sizeof(body) - at, "\n%s", key->blockers[i]);
-        }
-        show("Storage problem", UI_COLOUR_BAD, NULL, body, NULL, note);
+        // What to do, and small codes for the reasons. The log has the reasons in words.
+        const size_t count = key->blocker_count > 0 ? (size_t)key->blocker_count : 0;
+        show("Storage problem", UI_COLOUR_BAD, NULL, ui_storage_key_text(key->codes, count),
+             ui_codes_text(key->codes, count, codes, sizeof(codes)), note);
         return true;
     }
     if (facts->state == STORAGE_NOT_STARTED) {
@@ -642,11 +713,7 @@ static bool show_not_running(const storage_facts_t *facts, const storage_key_sta
         return true;
     }
     if (facts->state != STORAGE_WORKING) {
-        show("Storage problem", UI_COLOUR_BAD, NULL,
-             "What this display has stored can't be used as it is, so it can't be set up.\n\n"
-             "Open Display Hub on your computer and use Install firmware to install it again. "
-             "That erases the display's storage.",
-             NULL, note);
+        show("Storage problem", UI_COLOUR_BAD, NULL, UI_STORAGE_UNUSABLE_TEXT, NULL, note);
         return true;
     }
     if (facts->reset_unfinished && facts->reset_unsure) {
@@ -654,22 +721,13 @@ static bool show_not_running(const storage_facts_t *facts, const storage_key_sta
         // (storage.h): the next start may erase the setup, or may go back to using it. So
         // this doesn't say that a restart finishes the job. It says to restart and then reset
         // again, which erases the setup whichever it was.
-        show("Reset may have failed", UI_COLOUR_WARNING, NULL,
-             "This display may not have erased its setup.\n\n"
-             "Unplug it and plug it back in, then hold the BOOT button for 10 seconds again.\n\n"
-             "If this keeps happening, use Install firmware in Display Hub on your computer, "
-             "which erases the display's storage.",
-             NULL, note);
+        show("Reset may have failed", UI_COLOUR_WARNING, NULL, UI_RESET_UNSURE_TEXT, NULL, note);
         return true;
     }
     if (facts->reset_unfinished) {
         // The erase failed part-way, with its mark known to be in flash (storage.h), so the
         // next start does finish it. Nothing is taken as a setup until it has been done.
-        show("Reset not finished", UI_COLOUR_WARNING, NULL,
-             "This display started erasing its setup and couldn't finish.\n\n"
-             "Hold the BOOT button for 10 seconds to try again, or unplug it and plug it back "
-             "in: it finishes the erase when it starts.",
-             NULL, note);
+        show("Reset not finished", UI_COLOUR_WARNING, NULL, UI_RESET_UNFINISHED_TEXT, NULL, note);
         return true;
     }
     if (facts->setup_unreadable) {
@@ -705,8 +763,9 @@ void ui_show_state(const storage_facts_t *facts, const storage_key_status_t *key
 {
     static char notes[UI_NOTES_ROOM];
     // Whatever was on the screen is drawn afresh unless only the ages have moved on.
-    bool redraw = s_counting || !s_with_pages;
+    bool redraw = covered() || !s_with_pages;
     s_counting = false;
+    s_updating = false;
     s_pages = pages;
 
     // The status screen says the kept note and the note, both, whatever else it is saying.
@@ -735,22 +794,27 @@ void ui_show_state(const storage_facts_t *facts, const storage_key_status_t *key
     s_with_pages = with_pages;
 
     // The line about the hub is part of the page: a new one means drawing the page again.
-    char line_before[sizeof(s_line)];
-    memcpy(line_before, s_line, sizeof(line_before));
-    const lv_color_t colour_before = s_line_colour;
-    const bool problem_before = s_line_problem;
-    if (running) {
+    const page_line_t before = s_line;
+    const ui_update_stage stage = running ? update_stage(hub, fw) : UI_UPDATE_NONE;
+    if (stage != UI_UPDATE_NONE) {
+        // It covers the pages, which are drawn afresh when it goes. (A display whose setup or
+        // storage has gone meanwhile says that instead, above: the update stops with either.)
+        s_updating = true;
+        redraw = true;
+        show_updating(stage, hub, kept_line);
+        set_line(hub, fw, note, kept_line);
+    } else if (running) {
         // And, for a display that is set up, a token that isn't in flash as well: on a page
         // only one of them has the line, so this is where each can be read.
         show_hub(hub, fw, with_pages ? pages : NULL, pages == NULL,
                  ui_notes_text(kept_note, hub->token_unsaved, note, notes, sizeof(notes)));
         set_line(hub, fw, note, kept_line);
     } else {
-        s_line[0] = '\0';
-        s_line_problem = false;
+        memset(&s_line, 0, sizeof(s_line));
+        s_line_ends = false;
     }
-    if (strcmp(line_before, s_line) != 0 || !lv_color_eq(colour_before, s_line_colour) ||
-        problem_before != s_line_problem) {
+    if (strcmp(before.text, s_line.text) != 0 || !lv_color_eq(before.colour, s_line.colour) ||
+        before.problem != s_line.problem) {
         redraw = true;
     }
 

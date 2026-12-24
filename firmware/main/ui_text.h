@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "dh_snapshot.h"
+#include "dh_update.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -119,8 +120,104 @@ typedef enum {
 // What that screen says: what happened, then what to do. It says "Nothing was erased" only
 // when nothing was, says that a restart finishes an erase only when the reset's mark is known
 // to be in flash, always says to unplug the display and plug it back in first, and names
-// Install firmware only as what to do if that keeps failing.
+// Reinstall firmware over USB only as what to do if that keeps failing.
 const char *ui_storage_stopped_text(ui_storage_stop why);
+
+// The way out of a fault that lasts, the same wherever it is said.
+#define UI_REINSTALL "Reinstall firmware over USB in Display Hub on your computer"
+#define UI_LAST_RESORT \
+    "Only if this keeps happening, use " UI_REINSTALL ", which erases everything on this display."
+
+// The red "Storage problem" screen when what is in flash can't be used as it is.
+#define UI_STORAGE_UNUSABLE_TEXT \
+    "What this display has stored can't be used, so it can't be set up.\n\n" \
+    "Use " UI_REINSTALL ". That erases everything on this display."
+
+// The same screen when the storage key can't be used. `codes` are storage_key.h's, one for each
+// reason. When the only one is UI_CODE_BUILD the firmware is at fault and a reinstall mends it;
+// anything else is the chip, which a reinstall can't change.
+#define UI_CODE_BUILD 1
+const char *ui_storage_key_text(const uint8_t *codes, size_t count);
+
+// The codes in small text under it, for whoever is asked for help: "Code K3", or "Codes K3,
+// K14". Returns `out`, or NULL when there are none. One that doesn't fit whole is left out.
+#define UI_CODES_ROOM 80
+const char *ui_codes_text(const uint8_t *codes, size_t count, char *out, size_t size);
+
+// A factory reset that may not have erased anything (its mark can't be told to be in flash, so
+// there is no promise that a restart finishes it), and one that a restart does finish.
+#define UI_RESET_UNSURE_TEXT \
+    "This display may still hold its setup.\n\n" \
+    "Unplug it and plug it back in, then hold BOOT for 10 seconds again.\n\n" UI_LAST_RESORT
+#define UI_RESET_UNFINISHED_TEXT \
+    "Only part of this display's setup was erased.\n\n" \
+    "Unplug it and plug it back in, and it finishes by itself. Or hold BOOT for 10 seconds."
+
+// The kept notes for a factory reset that was asked for and didn't happen (main.c), and the same
+// in a few words for the foot of each page.
+#define UI_RESET_NOT_STARTED_NOTE \
+    "The reset couldn't start, and nothing was erased. Hold BOOT for 10 seconds to try again. " \
+    UI_LAST_RESORT
+#define UI_RESET_NO_STORAGE_NOTE \
+    "The reset wasn't done: storage isn't working, so nothing could be erased. " UI_REINSTALL \
+    " erases everything on this display."
+#define UI_RESET_LINE "Factory reset didn't happen"
+
+// Why a bundle sent over USB was refused for want of storage (storage.c, storage_usb_words): one
+// fixed sentence or two, each at most UI_USB_WORDS_MAX bytes (dh_usb.h, storage_why). The app
+// shows them, so they name its button without saying where it is.
+#define UI_USB_WORDS_MAX 200
+#define UI_USB_KEY_UNFINISHED \
+    "This display's storage key was never finished, so it can't keep a setup safely and can't be " \
+    "set up. Its screen shows code K6."
+#define UI_USB_RESET_UNSURE \
+    "This display's factory reset may not have happened. Unplug it and plug it back in, hold its " \
+    "BOOT button for 10 seconds, then try again. If it keeps happening, use Reinstall firmware " \
+    "over USB."
+#define UI_USB_RESET_UNFINISHED \
+    "This display's factory reset didn't finish. Hold its BOOT button for 10 seconds again, or " \
+    "unplug it and plug it back in, then try again."
+#define UI_USB_NOT_STARTED \
+    "This display's storage isn't working just now. Unplug it and plug it back in, then try " \
+    "again. If it keeps happening, use Reinstall firmware over USB."
+#define UI_USB_KEY_NOT_MADE \
+    "This display couldn't make its storage key just now, and nothing was changed. Try again; if " \
+    "it keeps happening, unplug it and plug it back in first."
+
+// The screens that cover everything while a firmware update is under way, new firmware's trial
+// boot included: no pages, no swiping, and nothing that could send someone to unplug it.
+typedef enum {
+    UI_UPDATE_NONE,        // nothing to cover: the pages and the status screen as usual
+    UI_UPDATE_DOWNLOADING, // being fetched, checked and written
+    UI_UPDATE_RESTARTING,  // written: about to restart into it
+    UI_UPDATE_SETTLING,    // it couldn't be set to start: about to restart to settle that
+    UI_UPDATE_FINISHING,   // new firmware on trial, with its five minutes to reach the hub
+} ui_update_stage;
+
+typedef struct {
+    const char *title;
+    const char *keep; // amber, under the title: not to unplug it. NULL for UI_UPDATE_SETTLING,
+                      // which is up for a second or two before a restart
+    const char *body;
+} ui_update_words;
+
+#define UI_KEEP_ON "Don't unplug or turn off this display."
+// All NULL for UI_UPDATE_NONE.
+ui_update_words ui_update_stage_words(ui_update_stage stage);
+
+// How the last firmware update ended, for the status screen. `version` is the firmware running
+// now: after a rollback that is the one it went back to, and after a failure the one it kept.
+// The version that didn't work isn't kept anywhere, so it isn't named. Returns `out` or fixed
+// words, or NULL when there is nothing to say.
+#define UI_UPDATE_ENDED_ROOM 128
+const char *ui_update_ended_text(dh_fw_report_state result, dh_fw_reason reason,
+                                 const char *version, char *out, size_t size);
+
+// Whether the foot of each page still says "Update didn't work", `uptime_ms` after a start: for
+// ten minutes after every start while that is how the last update ended.
+#define UI_ROLLED_BACK_LINE    "Update didn't work"
+#define UI_ROLLED_BACK_LINE_MS (10 * 60 * 1000)
+bool ui_rolled_back_line_shows(dh_fw_report_state result, int64_t uptime_ms);
 
 // The short line at the foot of each page, chosen from everything that could be said there.
 typedef enum {
@@ -134,7 +231,8 @@ typedef struct {
     bool problem_is_bad;  // that problem is drawn red, not amber
     bool token_unsaved;   // the display's place with the hub isn't in flash
     const char *kept;     // a kept note in a few words (a factory reset that didn't happen)
-    const char *update;   // what a firmware update is doing
+    const char *update;   // what a firmware update is doing, or that one didn't work
+    bool update_is_problem; // the second: drawn amber, as something to look into
     const char *doing;    // what the display is doing while it isn't yet talking to the hub
     const char *note;     // what just happened, or what didn't start at start-up
 } ui_line_facts;          // each string is NULL for nothing to say
@@ -148,7 +246,7 @@ typedef struct {
 // One line, by what matters most. A problem with the hub comes first, then a token that
 // couldn't be saved: those are about the display working at all, and nothing may hide them.
 // Then the kept note, as a problem too: something the owner did that didn't happen. Then an
-// update, then what the display is doing, then the note.
+// update (a problem only if it didn't work), then what the display is doing, then the note.
 #define UI_TOKEN_UNSAVED_LINE "Couldn't save its place with the hub"
 ui_line ui_line_pick(const ui_line_facts *facts);
 

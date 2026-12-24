@@ -238,38 +238,134 @@ size_t ui_keep_view(const ui_page_ids *before, size_t view, const dh_snapshot *a
 
 const char *ui_storage_stopped_text(ui_storage_stop why)
 {
-// The last resort, the same every time.
-#define IF_IT_KEEPS_HAPPENING \
-    "Only if this keeps happening, use Install firmware in Display Hub on your computer, which " \
-    "erases the display's storage."
     switch (why) {
     case UI_STORAGE_ERASE_UNFINISHED:
         // With the reset's mark in flash, so the next start does finish (storage.h).
         return "This display's storage isn't working just now. It started erasing its setup "
                "and couldn't finish.\n\n"
                "Unplug it and plug it back in: it finishes the erase when it starts. "
-               IF_IT_KEEPS_HAPPENING;
+               UI_LAST_RESORT;
     case UI_STORAGE_ERASE_UNSURE:
         // Whether the mark is in flash can't be told, so the next start may find the setup as
         // it was: no promise that a restart erases it, and BOOT again once it has restarted.
         return "This display's storage isn't working just now, and its setup may not have "
                "been erased.\n\n"
                "Unplug it and plug it back in, then hold the BOOT button for 10 seconds to "
-               "erase it. " IF_IT_KEEPS_HAPPENING;
+               "erase it. " UI_LAST_RESORT;
     case UI_STORAGE_ERASED:
         return "This display's storage isn't working just now. Its setup was erased.\n\n"
                "Unplug it and plug it back in, then choose Add a display in Display Hub on "
-               "your computer. " IF_IT_KEEPS_HAPPENING;
+               "your computer. " UI_LAST_RESORT;
     case UI_STORAGE_WRITE_FAILED:
         return "This display couldn't save to its storage, so it can't be used just now.\n\n"
-               "Unplug it and plug it back in. " IF_IT_KEEPS_HAPPENING;
+               "Unplug it and plug it back in. " UI_LAST_RESORT;
     default:
         // A fault that may pass, with nothing erased: a restart first, never a reinstall.
         return "This display's storage didn't start this time, so it can't be used just now. "
                "Nothing was erased.\n\n"
-               "Unplug it and plug it back in. " IF_IT_KEEPS_HAPPENING;
+               "Unplug it and plug it back in. " UI_LAST_RESORT;
     }
-#undef IF_IT_KEEPS_HAPPENING
+}
+
+const char *ui_storage_key_text(const uint8_t *codes, size_t count)
+{
+    if (count == 1 && codes[0] == UI_CODE_BUILD) {
+        return "This Display firmware wasn't made to store a setup safely, so this display can't "
+               "be set up.\n\n"
+               "Use " UI_REINSTALL ", with a different version.";
+    }
+    return "This display can't keep its setup safely, so it can't be set up.\n\n"
+           "Unplug it and plug it back in. If this screen comes back, its chip is locked or "
+           "damaged in a way that reinstalling can't fix.";
+}
+
+const char *ui_codes_text(const uint8_t *codes, size_t count, char *out, size_t size)
+{
+    if (count == 0 || size == 0) {
+        return NULL;
+    }
+    size_t at = 0;
+    for (size_t i = 0; i < count; i++) {
+        char one[16];
+        const int len = snprintf(one, sizeof(one), "%sK%u",
+                                 i > 0 ? ", " : count > 1 ? "Codes " : "Code ",
+                                 (unsigned)codes[i]);
+        if (len < 0 || (size_t)len >= size - at) {
+            break;
+        }
+        memcpy(out + at, one, (size_t)len + 1);
+        at += (size_t)len;
+    }
+    return at > 0 ? out : NULL;
+}
+
+ui_update_words ui_update_stage_words(ui_update_stage stage)
+{
+    switch (stage) {
+    case UI_UPDATE_DOWNLOADING:
+        return (ui_update_words){
+            .title = "Updating",
+            .keep = UI_KEEP_ON,
+            .body = "This can take up to 20 minutes. It restarts by itself.",
+        };
+    case UI_UPDATE_RESTARTING:
+        return (ui_update_words){
+            .title = "Updating",
+            .keep = UI_KEEP_ON,
+            .body = "Restarting now.",
+        };
+    case UI_UPDATE_SETTLING:
+        // Which firmware starts next isn't always known (hub.h), so no promise is made.
+        return (ui_update_words){
+            .title = "Restarting",
+            .body = "The update couldn't be set to start. This screen says how it ended once "
+                    "this display is back.",
+        };
+    case UI_UPDATE_FINISHING:
+        return (ui_update_words){
+            .title = "Finishing the update",
+            .keep = UI_KEEP_ON,
+            .body = "It has 5 minutes to reach the hub. If it can't, it goes back to the version "
+                    "it had before.",
+        };
+    default:
+        return (ui_update_words){0};
+    }
+}
+
+const char *ui_update_ended_text(dh_fw_report_state result, dh_fw_reason reason,
+                                 const char *version, char *out, size_t size)
+{
+    switch (result) {
+    case DH_FW_REPORT_INSTALLED:
+        return "The last firmware update was installed.";
+    case DH_FW_REPORT_ROLLED_BACK:
+        snprintf(out, size,
+                 "Update didn't work. This display went back to %s. Nothing was lost.", version);
+        return out;
+    case DH_FW_REPORT_FAILED:
+        snprintf(out, size,
+                 "The last update didn't finish. This display kept version %s. Nothing was lost.",
+                 version);
+        return out;
+    case DH_FW_REPORT_REFUSED:
+        if (reason == DH_FW_REASON_NO_TRUSTED_KEYS) {
+            return "This display refused the last update, because it trusts no firmware keys. "
+                   "Use " UI_REINSTALL " to give it its maker's trusted firmware keys.";
+        }
+        if (reason == DH_FW_REASON_TOO_LARGE) {
+            return "This display refused the last update: it is too big for this display. "
+                   "Nothing was changed.";
+        }
+        return "This display refused the last update. Nothing was changed.";
+    default:
+        return NULL;
+    }
+}
+
+bool ui_rolled_back_line_shows(dh_fw_report_state result, int64_t uptime_ms)
+{
+    return result == DH_FW_REPORT_ROLLED_BACK && uptime_ms < UI_ROLLED_BACK_LINE_MS;
 }
 
 ui_line ui_line_pick(const ui_line_facts *facts)
@@ -288,8 +384,10 @@ ui_line ui_line_pick(const ui_line_facts *facts)
         line.tone = UI_LINE_WARNING;
         line.problem = true;
     } else if (facts->update != NULL) {
-        // An update is said plainly, but never in place of a problem.
+        // An update is said plainly, but never in place of a problem with the hub.
         line.text = facts->update;
+        line.tone = facts->update_is_problem ? UI_LINE_WARNING : UI_LINE_QUIET;
+        line.problem = facts->update_is_problem;
     } else if (facts->doing != NULL) {
         line.text = facts->doing;
     } else {

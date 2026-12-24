@@ -1,7 +1,8 @@
 /*
  * Tests for the screens' words and figures (firmware/main/ui_text.c): ages and countdowns on the
  * hub's clock, shares and big numbers (never 0 for unknown), how each page is drawn, which page
- * to keep when the pages change, and the burn-in shift. Pages are read with dh_core from real
+ * to keep when the pages change, the burn-in shift, and the sentences about firmware updates,
+ * storage and factory resets. Pages are read with dh_core from real
  * snapshot bodies, so what is checked is what the firmware draws.
  */
 #include <math.h>
@@ -428,6 +429,17 @@ static void test_shift(void)
     CHECK(dx >= -UI_SHIFT_MAX && dx <= UI_SHIFT_MAX);
 }
 
+/* Plain text the screen's font has, naming no button or program by a name the app has dropped. */
+static void check_plain(const char *text)
+{
+    for (const char *c = text; *c != '\0'; c++) {
+        CHECK(*c == '\n' || (*c >= 0x20 && *c < 0x7f));
+    }
+    CHECK(strstr(text, "Install firmware") == NULL);
+    CHECK(strstr(text, "KEY5") == NULL);
+    CHECK(strstr(text, "eFuse") == NULL);
+}
+
 /* The amber "Storage problem" screen: what it says for each reason storage is out of use. */
 static void test_storage_stopped(void)
 {
@@ -438,15 +450,13 @@ static void test_storage_stopped(void)
         const char *text = ui_storage_stopped_text(all[i]);
         /* "Nothing was erased" only when nothing was. */
         CHECK((strstr(text, "Nothing was erased") != NULL) == (all[i] == UI_STORAGE_NOT_STARTED));
-        /* Always a restart first, and Install firmware only as the last resort, after it. */
+        /* Always a restart first, and a reinstall only as the last resort, after it. */
         const char *restart = strstr(text, "Unplug it and plug it back in");
-        const char *reinstall = strstr(text, "Only if this keeps happening, use Install firmware");
+        const char *reinstall = strstr(text, UI_LAST_RESORT);
         CHECK(restart != NULL && reinstall != NULL && restart < reinstall);
         /* Plain text, of a length the status screen shows without much scrolling. */
         CHECK(strlen(text) < 400);
-        for (const char *c = text; *c != '\0'; c++) {
-            CHECK(*c == '\n' || (*c >= 0x20 && *c < 0x7f));
-        }
+        check_plain(text);
     }
     /* What was erased is said, and what the next start does about an erase cut short. */
     CHECK(strstr(ui_storage_stopped_text(UI_STORAGE_ERASED), "Its setup was erased") != NULL);
@@ -473,10 +483,192 @@ static void test_storage_stopped(void)
                  ui_storage_stopped_text(UI_STORAGE_NOT_STARTED)) == 0);
 }
 
+/* The red "Storage problem" screen: the storage key can't be used, or what is stored can't. */
+static void test_storage_key(void)
+{
+    char out[UI_CODES_ROOM];
+    const uint8_t build[] = {1}, one[] = {3}, two[] = {3, 14}, build_and_chip[] = {1, 13};
+
+    /* A build at fault is mended by another build; a chip at fault isn't, and says so. */
+    CHECK_STR(ui_storage_key_text(build, 1),
+              "This Display firmware wasn't made to store a setup safely, so this display can't be "
+              "set up.\n\nUse Reinstall firmware over USB in Display Hub on your computer, with a "
+              "different version.");
+    static const char CHIP[] =
+        "This display can't keep its setup safely, so it can't be set up.\n\nUnplug it and plug "
+        "it back in. If this screen comes back, its chip is locked or damaged in a way that "
+        "reinstalling can't fix.";
+    CHECK_STR(ui_storage_key_text(one, 1), CHIP);
+    CHECK_STR(ui_storage_key_text(two, 2), CHIP);
+    CHECK_STR(ui_storage_key_text(build_and_chip, 2), CHIP);
+    CHECK_STR(ui_storage_key_text(NULL, 0), CHIP);
+    check_plain(ui_storage_key_text(build, 1));
+    check_plain(CHIP);
+
+    /* The codes, K1 to K16. */
+    for (uint8_t code = 1; code <= 16; code++) {
+        char want[16];
+        snprintf(want, sizeof want, "Code K%u", (unsigned)code);
+        CHECK(ui_codes_text(&code, 1, out, sizeof out) == out);
+        CHECK_STR(out, want);
+        /* Only K1 is the build's own. */
+        CHECK((strcmp(ui_storage_key_text(&code, 1), CHIP) != 0) == (code == UI_CODE_BUILD));
+    }
+    CHECK(ui_codes_text(two, 2, out, sizeof out) == out);
+    CHECK_STR(out, "Codes K3, K14");
+    CHECK(ui_codes_text(NULL, 0, out, sizeof out) == NULL);
+    /* The most that can apply at once (storage_key.c) fit whole. */
+    const uint8_t most[] = {1, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    CHECK(ui_codes_text(most, sizeof most, out, sizeof out) == out);
+    CHECK_STR(out, "Codes K1, K6, K8, K9, K10, K11, K12, K13, K14, K15, K16");
+    /* With less room, whole codes only. */
+    char small[13];
+    CHECK(ui_codes_text(two, 2, small, sizeof small) == small);
+    CHECK_STR(small, "Codes K3");
+    CHECK(ui_codes_text(two, 2, small, 0) == NULL);
+    CHECK(ui_codes_text(two, 2, small, 4) == NULL);
+
+    CHECK_STR(UI_STORAGE_UNUSABLE_TEXT,
+              "What this display has stored can't be used, so it can't be set up.\n\nUse Reinstall "
+              "firmware over USB in Display Hub on your computer. That erases everything on this "
+              "display.");
+    check_plain(UI_STORAGE_UNUSABLE_TEXT);
+}
+
+/* The screens and notes about a factory reset that went wrong. */
+static void test_resets(void)
+{
+    CHECK_STR(UI_LAST_RESORT,
+              "Only if this keeps happening, use Reinstall firmware over USB in Display Hub on your "
+              "computer, which erases everything on this display.");
+    CHECK_STR(UI_RESET_UNSURE_TEXT,
+              "This display may still hold its setup.\n\nUnplug it and plug it back in, then hold "
+              "BOOT for 10 seconds again.\n\n" UI_LAST_RESORT);
+    /* No promise that a restart finishes that one; there is for this one. */
+    CHECK(strstr(UI_RESET_UNSURE_TEXT, "finishes") == NULL);
+    CHECK_STR(UI_RESET_UNFINISHED_TEXT,
+              "Only part of this display's setup was erased.\n\nUnplug it and plug it back in, and "
+              "it finishes by itself. Or hold BOOT for 10 seconds.");
+    CHECK_STR(UI_RESET_NOT_STARTED_NOTE,
+              "The reset couldn't start, and nothing was erased. Hold BOOT for 10 seconds to try "
+              "again. " UI_LAST_RESORT);
+    CHECK_STR(UI_RESET_NO_STORAGE_NOTE,
+              "The reset wasn't done: storage isn't working, so nothing could be erased. Reinstall "
+              "firmware over USB in Display Hub on your computer erases everything on this "
+              "display.");
+    check_plain(UI_RESET_UNSURE_TEXT);
+    check_plain(UI_RESET_UNFINISHED_TEXT);
+    check_plain(UI_RESET_NOT_STARTED_NOTE);
+    check_plain(UI_RESET_NO_STORAGE_NOTE);
+    CHECK(strlen(UI_RESET_LINE) <= 80);
+}
+
+/* What a refused bundle is told: dh_core sends nothing longer than 200 bytes, and would say its
+ * own, vaguer words instead. */
+static void test_usb_words(void)
+{
+    static const char *const all[] = {UI_USB_KEY_UNFINISHED, UI_USB_RESET_UNSURE,
+                                      UI_USB_RESET_UNFINISHED, UI_USB_NOT_STARTED,
+                                      UI_USB_KEY_NOT_MADE};
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
+        CHECK(strlen(all[i]) > 0 && strlen(all[i]) <= UI_USB_WORDS_MAX);
+        CHECK(strchr(all[i], '\n') == NULL);
+        check_plain(all[i]);
+    }
+    CHECK(strstr(UI_USB_RESET_UNSURE, "use Reinstall firmware over USB.") != NULL);
+    CHECK(strstr(UI_USB_NOT_STARTED, "use Reinstall firmware over USB.") != NULL);
+    CHECK(strstr(UI_USB_RESET_UNSURE, "finishes") == NULL);
+    CHECK(strstr(UI_USB_KEY_UNFINISHED, "code K6") != NULL);
+}
+
+/* The screens that cover everything during a firmware update. */
+static void test_update_screens(void)
+{
+    ui_update_words w = ui_update_stage_words(UI_UPDATE_NONE);
+    CHECK(w.title == NULL && w.keep == NULL && w.body == NULL);
+
+    w = ui_update_stage_words(UI_UPDATE_DOWNLOADING);
+    CHECK_STR(w.title, "Updating");
+    CHECK_STR(w.body, "This can take up to 20 minutes. It restarts by itself.");
+    w = ui_update_stage_words(UI_UPDATE_RESTARTING);
+    CHECK_STR(w.title, "Updating");
+    CHECK_STR(w.body, "Restarting now.");
+    w = ui_update_stage_words(UI_UPDATE_FINISHING);
+    CHECK_STR(w.title, "Finishing the update");
+    CHECK_STR(w.body, "It has 5 minutes to reach the hub. If it can't, it goes back to the version "
+                      "it had before.");
+    w = ui_update_stage_words(UI_UPDATE_SETTLING);
+    CHECK_STR(w.title, "Restarting");
+    CHECK_STR(w.body, "The update couldn't be set to start. This screen says how it ended once this "
+                      "display is back.");
+
+    /* While an update is being installed or tried, the screen says not to unplug, and nothing on
+     * it says to. */
+    static const ui_update_stage all[] = {UI_UPDATE_DOWNLOADING, UI_UPDATE_RESTARTING,
+                                          UI_UPDATE_SETTLING, UI_UPDATE_FINISHING};
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
+        w = ui_update_stage_words(all[i]);
+        if (all[i] == UI_UPDATE_SETTLING) {
+            CHECK(w.keep == NULL);
+        } else {
+            CHECK(w.keep != NULL &&
+                  strcmp(w.keep, "Don't unplug or turn off this display.") == 0);
+        }
+        CHECK(strstr(w.body, "nplug") == NULL && strstr(w.body, "BOOT") == NULL);
+        check_plain(w.title);
+        check_plain(w.body);
+    }
+}
+
+/* How the last update ended, and how long the foot of each page says it didn't work. */
+static void test_update_ended(void)
+{
+    char out[UI_UPDATE_ENDED_ROOM];
+    CHECK(ui_update_ended_text(DH_FW_REPORT_NONE, DH_FW_REASON_NONE, "0.1.1", out, sizeof out) ==
+          NULL);
+    CHECK(ui_update_ended_text(DH_FW_REPORT_DOWNLOADING, DH_FW_REASON_NONE, "0.1.1", out,
+                               sizeof out) == NULL);
+    CHECK_STR(ui_update_ended_text(DH_FW_REPORT_INSTALLED, DH_FW_REASON_NONE, "0.2.0", out,
+                                   sizeof out),
+              "The last firmware update was installed.");
+    CHECK_STR(ui_update_ended_text(DH_FW_REPORT_ROLLED_BACK, DH_FW_REASON_NONE, "0.1.1", out,
+                                   sizeof out),
+              "Update didn't work. This display went back to 0.1.1. Nothing was lost.");
+    CHECK_STR(ui_update_ended_text(DH_FW_REPORT_FAILED, DH_FW_REASON_DOWNLOAD, "0.1.1", out,
+                                   sizeof out),
+              "The last update didn't finish. This display kept version 0.1.1. Nothing was lost.");
+    CHECK_STR(ui_update_ended_text(DH_FW_REPORT_REFUSED, DH_FW_REASON_NO_TRUSTED_KEYS, "0.1.1", out,
+                                   sizeof out),
+              "This display refused the last update, because it trusts no firmware keys. Use "
+              "Reinstall firmware over USB in Display Hub on your computer to give it its maker's "
+              "trusted firmware keys.");
+    CHECK_STR(ui_update_ended_text(DH_FW_REPORT_REFUSED, DH_FW_REASON_TOO_LARGE, "0.1.1", out,
+                                   sizeof out),
+              "This display refused the last update: it is too big for this display. Nothing was "
+              "changed.");
+    CHECK_STR(ui_update_ended_text(DH_FW_REPORT_REFUSED, DH_FW_REASON_BAD_FORMAT, "0.1.1", out,
+                                   sizeof out),
+              "This display refused the last update. Nothing was changed.");
+    /* The longest version ESP-IDF keeps (31 characters) fits in both. */
+    static const char LONGEST[] = "123456789.123456789.12345678901";
+    CHECK(strlen(LONGEST) == 31);
+    ui_update_ended_text(DH_FW_REPORT_ROLLED_BACK, DH_FW_REASON_NONE, LONGEST, out, sizeof out);
+    CHECK(strstr(out, "Nothing was lost.") != NULL);
+    ui_update_ended_text(DH_FW_REPORT_FAILED, DH_FW_REASON_NONE, LONGEST, out, sizeof out);
+    CHECK(strstr(out, "Nothing was lost.") != NULL);
+
+    CHECK(ui_rolled_back_line_shows(DH_FW_REPORT_ROLLED_BACK, 0));
+    CHECK(ui_rolled_back_line_shows(DH_FW_REPORT_ROLLED_BACK, 599999));
+    CHECK(!ui_rolled_back_line_shows(DH_FW_REPORT_ROLLED_BACK, 600000));
+    CHECK(!ui_rolled_back_line_shows(DH_FW_REPORT_FAILED, 0));
+    CHECK(!ui_rolled_back_line_shows(DH_FW_REPORT_INSTALLED, 0));
+    CHECK(!ui_rolled_back_line_shows(DH_FW_REPORT_NONE, 0));
+}
+
 /* The line at the foot of each page: a real problem is never hidden by a kept note. */
 static void test_line(void)
 {
-    static const char KEPT[] = "Factory reset didn't happen";
+    static const char KEPT[] = UI_RESET_LINE;
     ui_line_facts f = {0};
     ui_line l = ui_line_pick(&f);
     CHECK(l.text == NULL && !l.problem && l.tone == UI_LINE_QUIET);
@@ -488,9 +680,15 @@ static void test_line(void)
     f.doing = "Joining Wi-Fi";
     l = ui_line_pick(&f);
     CHECK(l.text == f.doing && !l.problem && l.tone == UI_LINE_QUIET);
-    f.update = "Updating its firmware";
+    f.update = "Checking the new firmware";
     l = ui_line_pick(&f);
     CHECK(l.text == f.update && !l.problem && l.tone == UI_LINE_QUIET);
+    /* One that didn't work is a problem, in the same place. */
+    f.update = UI_ROLLED_BACK_LINE;
+    f.update_is_problem = true;
+    l = ui_line_pick(&f);
+    CHECK_STR(l.text, "Update didn't work");
+    CHECK(l.problem && l.tone == UI_LINE_WARNING);
 
     /* A kept note comes ahead of all of that, as a problem. */
     f.kept = KEPT;
@@ -557,13 +755,16 @@ static void test_notes(void)
     CHECK(ui_notes_text(KEPT, false, NULL, small, strlen(KEPT) + 1) == small);
     CHECK(ui_notes_text(KEPT, true, NOTE, small, 0) == NULL);
 
-    /* The longest of each the firmware has, together, fit the room (main.c: the two reset
-     * notes are under 200 bytes, and the start-up note's buffer is 200). */
+    /* The longest of each the firmware has, together, fit the room (main.c: the start-up note's
+     * buffer is 200). */
     char longest[200];
     memset(longest, 'x', sizeof longest - 1);
     longest[sizeof longest - 1] = '\0';
-    CHECK(ui_notes_text(longest, true, longest + 1, out, sizeof out) == out);
-    CHECK(strlen(out) == 199 + 2 + strlen(UI_TOKEN_UNSAVED_NOTE) + 2 + 198);
+    static const char *const kept_notes[] = {UI_RESET_NOT_STARTED_NOTE, UI_RESET_NO_STORAGE_NOTE};
+    for (size_t i = 0; i < 2; i++) {
+        CHECK(ui_notes_text(kept_notes[i], true, longest, out, sizeof out) == out);
+        CHECK(strlen(out) == strlen(kept_notes[i]) + 2 + strlen(UI_TOKEN_UNSAVED_NOTE) + 2 + 199);
+    }
 }
 
 static void test_unicode_example(void)
@@ -597,6 +798,11 @@ int main(void)
     test_keep_view();
     test_shift();
     test_storage_stopped();
+    test_storage_key();
+    test_resets();
+    test_usb_words();
+    test_update_screens();
+    test_update_ended();
     test_line();
     test_notes();
     test_unicode_example();

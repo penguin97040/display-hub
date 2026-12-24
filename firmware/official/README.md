@@ -30,7 +30,7 @@ A release doesn't take the package on trust. The release workflow builds the fir
 - its device type and hardware revision are the official board's;
 - it is signed by a key in `keys.txt`, and its key set is exactly the keys in `keys.txt`.
 
-Only then does the package go into each app download, in a `firmware` folder beside the app (inside `Display Hub.app/Contents/Resources` on macOS). The app offers it as *Official Display Hub firmware* only if it passes the app's own checks and is signed by a key built into the app (`OFFICIAL_KEYS` in [apps/hub-manager/src/firmware.rs](../../apps/hub-manager/src/firmware.rs)), which a test keeps the same as `keys.txt`.
+Only then does the package go into each app download, in a `firmware` folder beside the app (inside `Display Hub.app/Contents/Resources` on macOS). The app offers it as *Official Display firmware* only if it passes the app's own checks and is signed by a key built into the app (`OFFICIAL_KEYS` in [apps/hub-manager/src/firmware.rs](../../apps/hub-manager/src/firmware.rs)), which a test keeps the same as `keys.txt`.
 
 The firmware builds reproducibly (two clean builds give the same bytes), which is what makes the comparison possible. CI runs the same check on every push. There, a package that is merely older than the source is a warning, not a failure, so work on the firmware can carry on between releases.
 

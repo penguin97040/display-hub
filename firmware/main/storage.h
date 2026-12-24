@@ -56,12 +56,12 @@ typedef enum {
     // The storage key can't be used (storage_key.h): NVS isn't started.
     STORAGE_NO_KEY,
     // The stored data itself can't be used (a flash layout without the setup partition, or a
-    // main NVS partition that NVS says must be erased): only Install firmware puts it right.
+    // main NVS partition that NVS says must be erased): only a reinstall over USB puts it right.
     STORAGE_FAILED,
     // Storage is out of use for this run, for a reason that may pass: it didn't start or
     // couldn't be read (a read that failed, no memory, a storage key that may just have been
     // burnt), or it was working until a write failed and couldn't be undone. A restart is the
-    // first thing to try; Install firmware only if it keeps happening. `stop` in the facts
+    // first thing to try; a reinstall over USB only if it keeps happening. `stop` in the facts
     // says which, and whether anything of the setup was erased.
     STORAGE_NOT_STARTED,
 } storage_state_t;
@@ -143,7 +143,7 @@ typedef enum {
     // Nothing was erased, the mark isn't in flash, and the setup is in use as it was.
     STORAGE_RESET_NOT_STARTED,
     // Storage isn't working and NVS never started in this run, or the flash layout has no
-    // setup partition, so nothing can be erased safely. Only Install firmware erases the
+    // setup partition, so nothing can be erased safely. Only a reinstall over USB erases the
     // display then.
     STORAGE_RESET_NO_STORAGE,
 } storage_reset_t;
