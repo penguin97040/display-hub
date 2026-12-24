@@ -703,6 +703,15 @@ impl Manager {
     /// In Add a display: the keys waiting from an install, and a way to leave them out.
     fn pending_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.model.pending_keys()?.clone();
+        if !self.model.keys_may_go(&p.port) {
+            // Nothing to choose: they don't go, whichever port is chosen.
+            let (lead, rest) = guidance::keys_withheld(&p.name, &p.port);
+            return Some(
+                Notice::warning(lead, rest)
+                    .draw("keys-withheld")
+                    .into_any_element(),
+            );
+        }
         let keys: Vec<String> = p.keys.iter().map(guidance::signer_words).collect();
         // In the order they are named. The app vouches for the official ones itself.
         let prints: Vec<Div> = p
@@ -842,7 +851,7 @@ impl Manager {
     /// That displays have joined which may be this one, when the app can't tell.
     fn several_joined(&self) -> Option<AnyElement> {
         let n = self.model.several_joined()?;
-        let called = self.model.enrol.name.trimmed();
+        let called = self.model.names_sent(None).unwrap_or_default();
         let (lead, rest) = if n == 1 {
             (
                 format!("A new display called {called} has checked in."),

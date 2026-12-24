@@ -24,7 +24,7 @@ use crate::firmware::{
 use crate::kit;
 use crate::model::{
     AfterFlash, Busy, EnrolStage, Failure, MakerName, Model, Outcome, PendingKeys, PortInfo, PortNews,
-    PortOp, Refresh, Replaced, Route, Shelf,
+    PortOp, Refresh, Replaced, Route, Shelf, Watch,
 };
 use crate::settings::SavedHub;
 
@@ -1222,10 +1222,10 @@ fn installed_only(m: &mut Model) {
         port: "COM5".into(),
         keys: loaded.trusted_keys(&[]),
         include: true,
-        unsure: false,
-        known: Vec::new(),
-        sent_as: Vec::new(),
     });
+    m.enrol.watch = Watch::on("COM5");
+    m.enrol.watch.begin(Instant::now());
+    m.enrol.watch.see(&m.enrol.ports, Instant::now());
 }
 
 /// A display's details, trusting two keys.
@@ -1439,6 +1439,37 @@ pub fn sent_elsewhere(_: &mut Window, cx: &mut App) -> AnyView {
             };
             m.send_usb("COM9");
             m.finish(Ok(Outcome::Sent(on_usb)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// The display just installed on was away for too long, so its maker's keys don't go with its details.
+pub fn keys_withheld(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            installed_only(m);
+            let ports = m.enrol.ports.clone();
+            m.port_news(PortNews::List(ports), Instant::now() + Duration::from_secs(60));
+        },
+        cx,
+    )
+}
+
+/// They have gone without the keys.
+pub fn sent_without_keys(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            installed_only(m);
+            let ports = m.enrol.ports.clone();
+            m.port_news(PortNews::List(ports), Instant::now() + Duration::from_secs(60));
+            m.send_usb("COM5");
+            m.finish(
+                Ok(Outcome::Sent(on_usb(false).expect("a display"))),
+                Instant::now(),
+            );
         },
         cx,
     )

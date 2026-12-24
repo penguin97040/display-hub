@@ -277,7 +277,7 @@ impl Manager {
                 .draw(self, window, cx)
         });
         let dismiss = Button::link("notice-dismiss", "Dismiss")
-            .on_click(|this: &mut Self, _, _| this.model.notice = None)
+            .on_click(|this: &mut Self, _, _| this.model.dismiss_notice())
             .draw(self, window, cx);
         Some(
             self.said(&n)

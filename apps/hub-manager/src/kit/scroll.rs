@@ -140,8 +140,8 @@ pub fn ruled_scroll_area<V: View>(
     scroll_area(view, id, content, cx).child(rules.absolute().top_0().left_0().size_full())
 }
 
-/// The space kept between a control scrolled into view and the area's edge, with room for its ring.
-const MARGIN: f32 = 12.0;
+/// The space kept between a control scrolled into view and the area's edge: its ring clears the fade there.
+const MARGIN: f32 = FADE + SIZE_FOCUS_GAP + SIZE_FOCUS_RING;
 
 /// How far down to scroll, from the present position, to bring what lies between `top` and `bottom`
 /// into a view between `from` and `to`. The top wins when it can't all be shown.
@@ -303,10 +303,10 @@ mod tests {
     #[test]
     fn a_control_out_of_view_is_scrolled_to_and_one_in_view_is_left() {
         assert_eq!(nudge(100.0, 500.0, 200.0, 232.0), 0.0);
-        assert_eq!(nudge(100.0, 500.0, 600.0, 632.0), 144.0, "below");
-        assert_eq!(nudge(100.0, 500.0, 50.0, 82.0), -62.0, "above");
-        assert_eq!(nudge(100.0, 500.0, 480.0, 512.0), 24.0, "half in view");
-        assert_eq!(nudge(100.0, 200.0, 150.0, 400.0), 38.0, "too tall: its top");
+        assert_eq!(nudge(100.0, 500.0, 600.0, 632.0), 148.0, "below");
+        assert_eq!(nudge(100.0, 500.0, 50.0, 82.0), -66.0, "above");
+        assert_eq!(nudge(100.0, 500.0, 480.0, 512.0), 28.0, "half in view");
+        assert_eq!(nudge(100.0, 200.0, 150.0, 400.0), 34.0, "too tall: its top");
     }
 
     #[test]

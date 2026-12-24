@@ -14,7 +14,7 @@ use hub_protocol::provisioning::{Bundle, Wifi};
 use hub_protocol::Timestamp;
 use zeroize::Zeroizing;
 
-use super::{minutes, Busy, Confirm, EnrolStage, Model, Op, PackageSays, Refresh, Replaced, Route};
+use super::{minutes, Busy, Confirm, EnrolStage, Model, Op, PackageSays, Refresh, Replaced, Route, Watch};
 use crate::field::{Field, FieldId};
 use crate::firmware::{
     self, bundle_firmware, display_firmware, friendly_title, Bundled, DisplayFirmware, Loaded, Plan,
@@ -59,6 +59,8 @@ pub struct InstallJob {
     /// The owner's name for the signing key, saved on the hub once the install worked.
     pub label: Option<(String, String)>,
     pub progress: ProgressCell,
+    /// The board, from when it restarts: its maker's keys go only while it is in sight.
+    pub watch: Watch,
 }
 
 impl std::fmt::Debug for InstallJob {
@@ -80,7 +82,12 @@ pub enum AfterFlash {
     /// The hub couldn't make setup details.
     Hub(ClientError),
     /// The display didn't take them. The bundle is kept, so they can be sent again.
-    Usb { error: UsbError, bundle: Box<Bundle> },
+    /// Without an error nothing was sent, as the board was away for too long after it restarted, or something
+    /// else came to its port.
+    Usb {
+        error: Option<UsbError>,
+        bundle: Box<Bundle>,
+    },
 }
 
 impl AfterFlash {
@@ -103,8 +110,8 @@ pub enum MakerName {
     Unreachable,
 }
 
-/// Keys from an install whose setup details weren't sent, waiting for them in the wizard. They go
-/// only to the port the firmware was installed through, and only while the owner leaves them in.
+/// Keys from an install whose setup details weren't sent, waiting for them in the wizard. They go only to the
+/// board the firmware went on, as [`Model::keys_may_go`] says, and only while the owner leaves them in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingKeys {
     /// What the display was to be called when it was installed: whose keys these are, whatever is typed
@@ -117,19 +124,6 @@ pub struct PendingKeys {
     pub keys: Vec<Signer>,
     /// The owner hasn't chosen to leave them out.
     pub include: bool,
-    /// Setup details were sent to the display, and it may have taken them though no answer said so.
-    pub unsure: bool,
-    /// The displays there were when those were sent.
-    pub known: Vec<String>,
-    /// The names in those: the hub calls the display by one of them if it took them.
-    pub sent_as: Vec<String>,
-}
-
-impl PendingKeys {
-    /// What to look for once the display may have its setup details.
-    pub fn look_for_it(&self) -> String {
-        guidance::look_for(&self.name)
-    }
 }
 
 /// Whether setup details may have reached the display although sending them ended like this. The other
@@ -925,9 +919,11 @@ impl Model {
             .filter(|m| signer.kind != SignerKind::Labelled(m.clone()))
             .map(|m| (signer.key_id.clone(), m));
         let progress = ProgressCell::default();
+        let watch = Watch::on(&port);
         let job = InstallJob {
             port: port.clone(),
-            listed: self.board_listed(),
+            listed: self.board_listed(&port),
+            watch: watch.clone(),
             firmware: bundle_firmware(&loaded.checked),
             loaded,
             plan,
@@ -944,12 +940,13 @@ impl Model {
         )?;
         // Keys and setup details left from an earlier install are for that display, not this one.
         self.pending_firmware = None;
+        // So is any name that may be on its way to join.
+        self.note_outstanding();
         let known = self.displays().iter().map(|d| d.id.clone()).collect();
         let e = &mut self.enrol;
         e.bundle = None;
-        // This is what a display left on the same port needed.
-        e.left.take_if(|l| super::same_port(&l.port, &port));
         e.progress = progress;
+        e.watch = watch;
         e.stage = EnrolStage::Installing { port };
         // Together: a network's name with no password would be taken for an open network.
         e.ssid.clear();
@@ -974,7 +971,6 @@ impl Model {
             EnrolStage::Installing { port } => port.clone(),
             _ => String::new(),
         };
-        let known = self.enrol.known.clone();
         let labels = self.signer_labels().to_vec();
         let name = clean_title(self.enrol.name.trimmed()).unwrap_or_default();
         let pending = self.enrol.loaded.as_ref().map(|l| PendingKeys {
@@ -983,9 +979,6 @@ impl Model {
             port: port.clone(),
             keys: l.trusted_keys(&labels),
             include: true,
-            unsure: false,
-            known: known.clone(),
-            sent_as: Vec::new(),
         });
         let title = self
             .enrol
@@ -1002,7 +995,9 @@ impl Model {
             let since = self.enrol.began;
             self.enrol.replaces = Some(Replaced { id, since });
         }
+        self.erased(self.board_listed(&port).as_ref());
         // Anything more to do is on the port just installed on.
+        self.enrol.watch.begin(now);
         self.installed_on(&port, now);
         self.clear_said();
         // The firmware is in, and its maker named.
@@ -1011,6 +1006,7 @@ impl Model {
         match after {
             AfterFlash::Sent(shown) => {
                 self.wait_for_it(
+                    Some(&port),
                     format!("Installed firmware and sent the setup details to {port}"),
                     Some(shown.device.clone()),
                     now,
@@ -1035,8 +1031,11 @@ impl Model {
                 self.enrol.stage = EnrolStage::Ready;
                 self.enrol.tried = true;
                 self.pending_firmware = pending;
-                let why = crate::guidance::from_usb(&error);
-                let (title, again) = match self.doubt_details(&port, &error) {
+                let why = match &error {
+                    Some(e) => guidance::from_usb(e),
+                    None => guidance::port_changed(&port, guidance::Kept::Installed),
+                };
+                let (title, again) = match error.and_then(|e| self.doubt_details(&port, &e)) {
                     Some(words) => (
                         "The firmware is installed, but the display may not have received its setup details",
                         format!("{words} If it doesn't, send them to {port} again below"),
@@ -1049,10 +1048,7 @@ impl Model {
                 self.notice = Some(Guidance {
                     tone: Tone::Problem,
                     title: title.into(),
-                    detail: format!(
-                        "{}. {} {again}: the app adds the firmware's keys.{unsaved}",
-                        why.title, why.detail
-                    ),
+                    detail: format!("{}. {} {again}.{unsaved}", why.title, why.detail),
                     next: Next::None,
                 });
                 self.section = super::Section::Displays;
@@ -1069,7 +1065,7 @@ impl Model {
                     title: "The firmware is installed, but the hub couldn't make setup details".into(),
                     detail: format!(
                         "{}. {} The name is kept, but the app doesn't keep your Wi-Fi details: type them again, then \
-                         try again to send them to {port}, with the firmware's keys.{unsaved}",
+                         try again to send them to {port}.{unsaved}",
                         why.title, why.detail
                     ),
                     next: why.next.lasting(),
@@ -1116,14 +1112,14 @@ impl Model {
         }
     }
 
-    /// Setup details with the keys waiting from an install, unless the owner left them out. The
-    /// caller has checked the port.
-    pub(super) fn bundle_with_pending(&self, mut b: Bundle) -> Bundle {
+    /// Setup details for `port`, with the keys waiting from an install if they may go there and the owner
+    /// hasn't left them out.
+    pub(super) fn bundle_with_pending(&self, mut b: Bundle, port: &str) -> Bundle {
         if b.firmware.is_none() {
             b.firmware = self
                 .pending_firmware
                 .as_ref()
-                .filter(|p| p.include)
+                .filter(|p| p.include && self.keys_may_go(port))
                 .map(|p| p.firmware.clone());
         }
         b
@@ -1134,27 +1130,29 @@ impl Model {
     /// then.
     pub(super) fn doubt_details(&mut self, port: &str, e: &UsbError) -> Option<String> {
         if may_have_arrived(e) {
-            self.may_have_them();
+            self.details_out(Some(port));
         }
-        let look = self.look_for_sent();
-        let called = self.enrol.called.clone();
-        let p = self.pending_firmware.as_mut();
-        let Some(p) = p.filter(|p| super::same_port(&p.port, port)) else {
-            return look;
-        };
-        if may_have_arrived(e) {
-            p.unsure = true;
-            p.sent_as.push(called.unwrap_or_else(|| p.name.clone()));
-        }
-        p.unsure.then(|| p.look_for_it())
+        let installed = self.installed_port().filter(|p| super::same_port(p, port));
+        self.names_sent(installed).map(|n| guidance::look_for(&n))
     }
 
-    /// What to look for once setup details may have reached a display, whichever it was.
+    /// What to look for once setup details may have reached a display: the one just installed on, or else
+    /// whichever it was.
     pub(super) fn look_for_sent(&self) -> Option<String> {
-        self.enrol.maybe.as_ref()?;
-        Some(guidance::look_for(
-            self.enrol.called.as_deref().unwrap_or_default(),
-        ))
+        let installed = self.installed_port().and_then(|p| self.names_sent(Some(p)));
+        let names = installed.or_else(|| self.names_sent(None));
+        names.map(|n| guidance::look_for(&n))
+    }
+
+    /// The port of the display just installed on, while its keys wait.
+    fn installed_port(&self) -> Option<&str> {
+        self.pending_firmware.as_ref().map(|p| p.port.as_str())
+    }
+
+    /// Whether the display just installed on may have setup details though no answer said so.
+    pub(super) fn installed_in_doubt(&self) -> bool {
+        self.installed_port()
+            .is_some_and(|p| self.names_sent(Some(p)).is_some())
     }
 
     /// Keys waiting from an install, for the Add a display form to show.
@@ -2331,7 +2329,7 @@ mod tests {
         m.finish(
             Ok(Outcome::Installed {
                 after: AfterFlash::Usb {
-                    error: UsbError::FirmwareKeysLocked,
+                    error: Some(UsbError::FirmwareKeysLocked),
                     bundle: Box::new(bundle),
                 },
                 refresh: None,
@@ -2396,7 +2394,7 @@ mod tests {
         m.finish(
             Ok(Outcome::Installed {
                 after: AfterFlash::Usb {
-                    error: UsbError::FirmwareKeysLocked,
+                    error: Some(UsbError::FirmwareKeysLocked),
                     bundle: Box::new(bundle),
                 },
                 refresh: None,
@@ -2425,7 +2423,7 @@ mod tests {
         assert!(m.enrol.bundle.as_ref().unwrap().firmware.is_none());
         assert_eq!(m.pending_keys().unwrap().port, "COM5");
         match m.send_usb("COM5") {
-            Some(Op::SendUsb { port, bundle }) => {
+            Some(Op::SendUsb { port, bundle, .. }) => {
                 assert_eq!(port, "COM5");
                 assert!(bundle.firmware.is_some());
             }
@@ -2470,12 +2468,7 @@ mod tests {
         );
         assert_eq!(m.pending_keys().map(|p| &p.firmware), Some(&fw));
         assert_eq!(m.pending_keys().unwrap().port, "COM5");
-        assert!(m
-            .notice
-            .as_ref()
-            .unwrap()
-            .detail
-            .contains("with the firmware's keys"));
+        assert!(m.keys_may_go("COM5"));
         // Add a display: the bundle it makes carries them.
         m.enrol.ssid.set("Home");
         let op = m.create_setup();
@@ -3176,7 +3169,7 @@ mod tests {
         m.finish(
             Ok(Outcome::Installed {
                 after: AfterFlash::Usb {
-                    error: UsbError::NoAnswer,
+                    error: Some(UsbError::NoAnswer),
                     bundle: Box::new(waiting.enrol.bundle.clone().unwrap()),
                 },
                 refresh: None,
@@ -3270,7 +3263,7 @@ mod tests {
             }),
             now,
         );
-        let Some(Op::SendUsb { port, bundle }) = m.first_send() else {
+        let Some(Op::SendUsb { port, bundle, .. }) = m.first_send() else {
             panic!("sent")
         };
         assert!(port == "COM5" && bundle.firmware.is_some(), "with their keys");
@@ -3575,7 +3568,7 @@ mod tests {
                 AfterFlash::Sent(usb_display())
             } else {
                 AfterFlash::Usb {
-                    error: UsbError::StorageFailed("full".into()),
+                    error: Some(UsbError::StorageFailed("full".into())),
                     bundle: Box::new(keys_waiting().0.enrol.bundle.unwrap()),
                 }
             };
@@ -3728,7 +3721,7 @@ mod tests {
     fn installed_without_details() -> Outcome {
         Outcome::Installed {
             after: AfterFlash::Usb {
-                error: UsbError::StorageFailed("full".into()),
+                error: Some(UsbError::StorageFailed("full".into())),
                 bundle: Box::new(keys_waiting().0.enrol.bundle.unwrap()),
             },
             refresh: None,

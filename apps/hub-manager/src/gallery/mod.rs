@@ -78,6 +78,8 @@ const SCENES: &[(&str, Scene)] = &[
         displays::install_wrong_hardware_asking,
     ),
     ("displays-sent-elsewhere", displays::sent_elsewhere),
+    ("displays-keys-withheld", displays::keys_withheld),
+    ("displays-sent-without-keys", displays::sent_without_keys),
     ("displays-installing-closing", displays::installing_closing),
     ("hub", hub::usual),
     ("hub-clock", hub::clock),

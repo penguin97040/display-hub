@@ -1584,9 +1584,6 @@ mod tests {
                 port: "COM5".into(),
                 keys: loaded.trusted_keys(&[]),
                 include: true,
-                unsure: false,
-                known: Vec::new(),
-                sent_as: Vec::new(),
             });
         };
         let install = |m: &mut Model| {

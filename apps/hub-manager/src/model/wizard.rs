@@ -14,22 +14,21 @@ use hub_protocol::device::DeviceInfo;
 use hub_protocol::provisioning::{Bundle, Wifi};
 use hub_protocol::Timestamp;
 
-use super::{same_port, Busy, Model, Op, PortInfo, Section};
+use super::{same_port, Busy, Model, Op, PortInfo, Section, Watch, RESTARTS_IN};
 use crate::field::Field;
 use crate::firmware::{Loaded, ProgressCell};
 use crate::guidance::{self, Guidance};
 
 /// How often the ports are listed while the person may be plugging a display in.
 pub const LIST_EVERY: Duration = Duration::from_secs(2);
-/// Opening a port can restart the board on it, which then goes and comes back. For this long after its
-/// answer that isn't a new arrival, or it would be asked again for ever.
-const SETTLES_IN: Duration = Duration::from_secs(10);
 /// How often a port is asked by itself while the wizard is open.
 const ASKS: u8 = 3;
 /// How long a display gets for its first check-in before the wizard says what to look at.
 pub const LATE_AFTER: Duration = Duration::from_secs(3 * 60);
 /// How much longer the hub gets to say whether the display has, before the app says it can't tell.
 const HUB_GRACE: Duration = Duration::from_secs(30);
+/// How long the hub's one-time codes last, in seconds, for one that the worker made and used itself.
+const CODE_LASTS: i64 = 600;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EnrolStage {
@@ -82,9 +81,9 @@ pub struct Enrol {
     chose: bool,
     /// What each port asked so far answered.
     answers: HashMap<String, Answer>,
-    /// How often each port has been asked. One that restarts whenever it is asked would otherwise be asked
-    /// for ever.
-    asked: Vec<(String, u8)>,
+    /// How often each port has been asked, and how it was listed then. One that restarts whenever it is asked
+    /// would otherwise be asked for ever.
+    asked: Vec<(String, u8, Option<PortInfo>)>,
     listed_at: Option<Instant>,
     /// What was on the port chosen when it was chosen, to tell if that changes before it is used.
     board: Option<OnPort>,
@@ -98,12 +97,12 @@ pub struct Enrol {
     pub progress: ProgressCell,
     /// When the install started, by the hub's clock.
     pub(super) began: Option<Timestamp>,
+    /// Whether the board installed on has been in sight since.
+    pub watch: Watch,
 
     pub bundle: Option<Bundle>,
     /// Send the setup details to the chosen port as soon as they are made.
     pub(super) send_next: bool,
-    /// Setup details were sent, and may have reached a display though no answer said so.
-    pub(super) maybe: Option<MaybeSent>,
     /// Sending them has been tried.
     pub tried: bool,
     /// Why the wizard is back at the details step, for the top of that step.
@@ -121,9 +120,6 @@ pub struct Enrol {
     /// What this one was before its firmware was installed again: the hub gives it a new id, and keeps the
     /// old one's card.
     pub(crate) replaces: Option<Replaced>,
-    /// What was left undone, here or by the wizard before this one, for the window to say once the dialog
-    /// has closed.
-    pub(super) left: Option<Left>,
     /// Tells these setup details from any others, for `Picked::SetupFile`.
     pub details: u32,
 }
@@ -153,21 +149,49 @@ pub(super) struct Probing {
     listed: Option<PortInfo>,
 }
 
-/// Setup details that may have reached a display.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct MaybeSent {
-    /// The displays there were before the first of them went.
+/// A name in setup details that a display has, or may have though no answer said so, and that the wizard
+/// hasn't seen to join.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NameOut {
+    name: String,
+    /// The displays that aren't it: there before its details went, or known since to be another.
     known: Vec<String>,
-    /// The names in them.
-    names: Vec<String>,
+    /// Tells its one-time code from any other, as [`Enrol::details`] does. Never the code itself.
+    code: u32,
+    /// When that runs out, by the hub's clock. Nothing can join with it after that.
+    until: Option<Timestamp>,
+    /// The port its details went to, unless they went to a file, and how that was listed.
+    port: Option<String>,
+    device: Option<PortInfo>,
+    /// It is for the display the wizard is setting up now. Any other makes a display that joins under the same
+    /// name one that can't be told apart.
+    ours: bool,
 }
 
-/// A display left without all it needs.
+impl NameOut {
+    /// Whether this display has joined with these details, as far as its name can say.
+    fn may_be(&self, d: &DisplayView) -> bool {
+        d.name == self.name && !self.known.contains(&d.id)
+    }
+}
+
+/// A display left without all it needs, until it has it or the person dismisses this.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Left {
     pub says: Guidance,
-    /// The port it is on. An install there puts it right.
-    pub port: String,
+    pub name: String,
+    /// It may have its details after all, so it joins if it does.
+    pub unsure: bool,
+    /// How it was listed, with its new firmware on it.
+    pub device: Option<PortInfo>,
+}
+
+/// Whether these are one device for certain: they have its serial number.
+fn same_device(a: Option<&PortInfo>, b: Option<&PortInfo>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.has_serial() && a.device == b.device,
+        _ => false,
+    }
 }
 
 /// The display that a reinstall was started from.
@@ -206,9 +230,9 @@ impl Default for Enrol {
             maker: Field::new(48),
             progress: ProgressCell::default(),
             began: None,
+            watch: Watch::default(),
             bundle: None,
             send_next: false,
-            maybe: None,
             tried: false,
             why: None,
             known: Vec::new(),
@@ -217,7 +241,6 @@ impl Default for Enrol {
             device: None,
             waiting_since: None,
             replaces: None,
-            left: None,
             details: 0,
         }
     }
@@ -305,15 +328,13 @@ impl Model {
         }
         self.note_outstanding();
         self.pending_firmware = None;
-        let left = self.enrol.left.take();
         // Its form says what is wrong with it in the notice's place, so nothing older may be there but what
         // the last display still needs.
         self.clear_said();
-        self.notice = left.as_ref().map(|l| l.says.clone());
+        self.notice = self.whats_left();
         self.enrol = Enrol {
             open: true,
             opened: self.next_number(),
-            left,
             ..Enrol::default()
         };
         self.section = Section::Displays;
@@ -360,11 +381,13 @@ impl Model {
     /// reinstall can still be removed once it is back. Its new details take the place of the old ones, so
     /// it isn't another display under the same name.
     pub fn set_up_again(&mut self) {
-        let mut old = std::mem::take(&mut self.enrol);
-        self.enrol.left = old.left.take();
+        // The old details can't be used once it has new ones.
+        self.names_out.retain(|o| !o.ours);
+        let name = std::mem::take(&mut self.enrol.name);
+        let replaces = self.enrol.replaces.take();
         self.open_enrol();
-        self.enrol.name = old.name;
-        self.enrol.replaces = old.replaces;
+        self.enrol.name = name;
+        self.enrol.replaces = replaces;
     }
 
     /// Whether the details step ends in an install, not in sending setup details.
@@ -492,13 +515,17 @@ impl Model {
         if !std::mem::take(&mut self.enrol.send_next) {
             return None;
         }
+        // Without the keys that wait it isn't by itself, but once the person has read why.
+        let port = self.enrol.port.as_deref().unwrap_or_default();
+        if self.pending_firmware.is_some() && !self.keys_may_go(port) {
+            return None;
+        }
         self.send_to_chosen()
     }
 
     /// Whether the last display still needs something, which the wizard is saying now.
     pub fn says_whats_left(&self) -> bool {
-        let left = self.enrol.left.as_ref().map(|l| &l.says);
-        left.is_some() && left == self.notice.as_ref()
+        self.notice.is_some() && self.notice == self.whats_left()
     }
 
     /// Whether there is a port to send the setup details to.
@@ -532,12 +559,24 @@ impl Model {
         let here = self.port_names().iter().any(|p| same_port(p, &port));
         let moved = self.enrol.board.as_ref().is_some_and(|b| !self.still_on(b));
         if moved || (self.ports_listed() && !here) {
-            self.enrol.port = None;
-            self.enrol.board = None;
+            self.unchoose_port();
             self.problem(guidance::port_changed(&port, guidance::Kept::Details));
             return None;
         }
         self.send_usb(&port)
+    }
+
+    /// Which port to send to is the person's to choose again.
+    pub(super) fn unchoose_port(&mut self) {
+        self.enrol.port = None;
+        self.enrol.board = None;
+    }
+
+    /// Whether maker's keys waiting from an install may go with setup details sent to `port`: only to the board
+    /// installed on, there and in sight ever since. The one place that says so.
+    pub fn keys_may_go(&self, port: &str) -> bool {
+        let p = self.pending_firmware.as_ref();
+        p.is_some_and(|p| same_port(&p.port, port)) && self.enrol.watch.same_board()
     }
 
     // ---- what is on the port chosen -----------------------------------------------------------------
@@ -581,9 +620,12 @@ impl Model {
         }
     }
 
-    /// How the port an install is for was listed when it was chosen, for the worker to look again.
-    pub(super) fn board_listed(&self) -> Option<PortInfo> {
-        self.enrol.board.as_ref()?.listed.clone()
+    /// How `port` was listed when it was chosen, for the worker to look again before using it.
+    pub(super) fn board_listed(&self, port: &str) -> Option<PortInfo> {
+        match self.enrol.board.as_ref().filter(|b| same_port(&b.port, port)) {
+            Some(b) => b.listed.clone(),
+            None => self.listed(port).cloned(),
+        }
     }
 
     /// Back to finding the display, as what was on its port isn't there now. What was typed stays, and
@@ -628,9 +670,14 @@ impl Model {
     // ---- the ports ----------------------------------------------------------------------------------
 
     /// Whether to keep looking at the ports: one is being chosen, or has been and isn't used yet, and
-    /// nothing is using one.
+    /// nothing is using one. After an install, whatever else is going on for as long as its keys wait, or
+    /// another display could take its place unseen.
     pub fn watching_ports(&self) -> bool {
         let e = &self.enrol;
+        let installing = matches!(e.stage, EnrolStage::Installing { .. });
+        if e.open && (installing || self.pending_firmware.is_some()) {
+            return true;
+        }
         e.open
             && self.connected()
             && e.route != Route::File
@@ -644,7 +691,9 @@ impl Model {
     /// The next thing to do with the ports, if any. Ask until there is none: a list and a question can be
     /// under way together, but never two questions.
     pub fn port_work(&mut self, now: Instant) -> Option<PortOp> {
-        if !self.watching_ports() {
+        // Until the firmware is in, there is nothing to look for.
+        let writing = matches!(self.enrol.stage, EnrolStage::Installing { .. }) && !self.enrol.watch.begun();
+        if !self.watching_ports() || writing {
             return None;
         }
         let due = |t: Instant| now.saturating_duration_since(t) >= LIST_EVERY;
@@ -670,12 +719,13 @@ impl Model {
     /// How often this port has been asked.
     fn asks(&self, port: &str) -> u8 {
         let mut asked = self.enrol.asked.iter();
-        asked.find(|(p, _)| same_port(p, port)).map_or(0, |(_, n)| *n)
+        asked.find(|(p, ..)| same_port(p, port)).map_or(0, |(_, n, _)| *n)
     }
 
     fn set_asks(&mut self, port: &str, n: u8) {
-        self.enrol.asked.retain(|(p, _)| !same_port(p, port));
-        self.enrol.asked.push((port.to_string(), n));
+        let listed = self.listed(port).cloned();
+        self.enrol.asked.retain(|(p, ..)| !same_port(p, port));
+        self.enrol.asked.push((port.to_string(), n, listed));
     }
 
     /// Takes an answer about the ports. True if what shows may have changed.
@@ -688,13 +738,18 @@ impl Model {
                 }
                 // The first list is news even if it is empty: until then the app is still looking.
                 let first = self.enrol.listed_at.replace(now).is_none();
-                let before = (self.enrol.answers.len(), self.enrol.port.clone());
+                let shown = |m: &Self| {
+                    let e = &m.enrol;
+                    (e.answers.len(), e.port.clone(), e.watch.same_board())
+                };
+                let before = shown(self);
                 let changed = self.enrol.ports != ports;
                 self.enrol.ports = ports;
+                self.enrol.watch.see(&self.enrol.ports, now);
                 self.drop_old_answers(now);
                 self.watch_board(now);
                 self.choose_for_them();
-                first || changed || before != (self.enrol.answers.len(), self.enrol.port.clone())
+                first || changed || before != shown(self)
             }
             PortNews::Probe { port, said } => {
                 // Asked for a dialog that has closed since: this one asks for itself.
@@ -731,9 +786,14 @@ impl Model {
         e.answers.retain(|port, a| {
             let Some(p) = ports.iter().find(|p| same_port(&p.name, port)) else {
                 let never_listed = a.listed.is_none() && typed.iter().any(|t| same_port(t, port));
-                return never_listed || now.saturating_duration_since(a.at) < SETTLES_IN;
+                return never_listed || now.saturating_duration_since(a.at) < RESTARTS_IN;
             };
             a.listed.as_ref() == Some(p)
+        });
+        // Nor does how often one was asked count against another that is there now.
+        e.asked.retain(|(port, _, listed)| {
+            let here = e.ports.iter().find(|p| same_port(&p.name, port));
+            here.is_none() || here == listed.as_ref()
         });
     }
 
@@ -750,10 +810,13 @@ impl Model {
             return;
         };
         let used = self.enrol.used_at;
-        let restarting = used.is_some_and(|t| now.saturating_duration_since(t) < SETTLES_IN);
-        let gone = b.listed.is_some() && self.listed(&b.port).is_none() && !restarting;
-        if let Some(b) = self.enrol.board.as_mut().filter(|_| gone) {
-            b.lost = true;
+        let restarting = used.is_some_and(|t| now.saturating_duration_since(t) < RESTARTS_IN);
+        let here = self.listed(&b.port);
+        let gone = b.listed.is_some() && here.is_none() && !restarting;
+        // One known by its serial number can't be anything else.
+        let back = same_device(here, b.listed.as_ref()) && here == b.listed.as_ref();
+        if let Some(b) = self.enrol.board.as_mut() {
+            b.lost = (b.lost || gone) && !back;
         }
     }
 
@@ -928,7 +991,18 @@ impl Model {
 
     // ---- waiting ------------------------------------------------------------------------------------
 
-    pub(super) fn wait_for_it(&mut self, how: String, device: Option<DeviceInfo>, now: Instant) {
+    /// Setup details have gone to a display on this port, or to a file: it is the one to wait for.
+    pub(super) fn wait_for_it(
+        &mut self,
+        port: Option<&str>,
+        how: String,
+        device: Option<DeviceInfo>,
+        now: Instant,
+    ) {
+        self.details_out(port);
+        // It took these, so any other name that may have arrived is another display's.
+        let called = self.called();
+        self.let_go(|o| o.name != called);
         self.enrol.stage = EnrolStage::Waiting { how };
         self.enrol.why = None;
         self.enrol.device = device;
@@ -938,99 +1012,155 @@ impl Model {
     /// Whether to look for the display among those that join: its details went to it, or may have.
     /// One just installed on that isn't finished is told of by [`Model::joined_meanwhile`].
     pub(super) fn awaiting(&self) -> bool {
-        let e = &self.enrol;
-        match e.stage {
+        match self.enrol.stage {
             EnrolStage::Waiting { .. } => true,
-            EnrolStage::Ready | EnrolStage::Form => e.maybe.is_some() && self.pending_firmware.is_none(),
+            EnrolStage::Ready | EnrolStage::Form => {
+                self.names_out.iter().any(|o| o.ours) && self.pending_firmware.is_none()
+            }
             _ => false,
         }
     }
 
-    /// Setup details have just gone out like this, and may have arrived though no answer said so.
-    pub(super) fn may_have_them(&mut self) {
-        let e = &mut self.enrol;
-        let maybe = e.maybe.get_or_insert_with(|| MaybeSent {
-            known: e.known.clone(),
-            names: Vec::new(),
+    /// The name in the setup details, which is what the hub calls the display once it joins.
+    fn called(&self) -> String {
+        let typed = || self.enrol.name.trimmed().to_string();
+        self.enrol.called.clone().unwrap_or_else(typed)
+    }
+
+    /// Setup details have just gone out, or may have arrived though no answer said so.
+    pub(super) fn details_out(&mut self, port: Option<&str>) {
+        let name = self.called();
+        let until = self.enrol.bundle.as_ref().map(|b| b.enrolment.expires_at);
+        let code = match until {
+            Some(_) => self.enrol.details,
+            None => self.next_number(),
+        };
+        let same = |o: &&mut NameOut| o.ours && o.name == name && o.port.as_deref() == port;
+        if let Some(o) = self.names_out.iter_mut().find(same) {
+            // New details under the same name: a display that joined since the first ones may still be it.
+            (o.code, o.until) = (code, until);
+            return;
+        }
+        self.names_out.push(NameOut {
+            known: self.enrol.known.clone(),
+            code,
+            until,
+            device: port.and_then(|p| self.board_listed(p)),
+            port: port.map(str::to_string),
+            ours: true,
+            name,
         });
-        maybe.names.extend(e.called.clone());
     }
 
-    /// The displays that weren't there before the details went out.
-    fn known_before(&self) -> &[String] {
-        self.enrol.maybe.as_ref().map_or(&self.enrol.known, |m| &m.known)
+    /// The names out for the display being set up, sent to this port or to any: what to look for.
+    fn ours<'a>(&'a self, port: Option<&'a str>) -> impl Iterator<Item = &'a NameOut> {
+        let there = move |o: &&NameOut| match (port, &o.port) {
+            (None, _) => true,
+            (Some(port), Some(p)) => same_port(p, port),
+            _ => false,
+        };
+        self.names_out.iter().filter(|o| o.ours).filter(there)
     }
 
-    /// Whether a display is called what the details said, in any that may have arrived.
-    fn is_called(&self, name: &str) -> bool {
-        let e = &self.enrol;
-        let maybe = e
-            .maybe
-            .as_ref()
-            .is_some_and(|m| m.names.iter().any(|n| n == name));
-        maybe || e.called.as_ref().is_none_or(|n| n == name)
+    /// Those names in words, if there are any: "Desk or Hall".
+    pub fn names_sent(&self, port: Option<&str>) -> Option<String> {
+        let mut names: Vec<&str> = Vec::new();
+        for o in self.ours(port) {
+            if !names.contains(&o.name.as_str()) {
+                names.push(&o.name);
+            }
+        }
+        (!names.is_empty()).then(|| names.join(" or "))
     }
 
-    /// The wizard is about to let go of a display that hasn't been seen to join: one that does later under
-    /// this name may be it, and not the next one set up.
+    /// The displays that may have joined with details sent to this port.
+    pub(super) fn joined_from<'a>(&'a self, port: &'a str) -> impl Iterator<Item = &'a DisplayView> {
+        let displays = self.displays().iter();
+        displays.filter(move |d| self.ours(Some(port)).any(|o| o.may_be(d)))
+    }
+
+    /// Whether another display was given this name before, and is still to join.
+    fn name_is_shared(&self, name: &str) -> bool {
+        self.names_out.iter().any(|o| !o.ours && o.name == name)
+    }
+
+    /// The wizard is about to let go of a display, or of these names for it: one that joins later under such
+    /// a name isn't the next one set up.
+    fn let_go(&mut self, which: impl Fn(&NameOut) -> bool) {
+        for o in self.names_out.iter_mut().filter(|o| o.ours) {
+            o.ours = !which(o);
+        }
+    }
+
+    /// The wizard is about to close, or to start on another display.
     pub(super) fn note_outstanding(&mut self) {
-        let e = &self.enrol;
-        let mut names: Vec<String> = Vec::new();
-        if matches!(e.stage, EnrolStage::Waiting { .. }) {
-            names.extend(e.called.clone());
+        if matches!(self.enrol.stage, EnrolStage::Joined { .. }) {
+            self.names_out.retain(|o| !o.ours);
         }
-        if !matches!(e.stage, EnrolStage::Joined { .. }) {
-            names.extend(e.maybe.iter().flat_map(|m| m.names.clone()));
+        self.let_go(|_| true);
+        // It may have joined already, and couldn't be told from another then.
+        if let Some(last) = &self.last {
+            let (displays, now) = (last.displays.clone(), last.status.now);
+            self.settle_names(&displays, now);
         }
-        names.sort();
-        names.dedup();
-        for name in names {
-            let known = self.known_before();
-            let new = |d: &&DisplayView| d.name == name && !known.contains(&d.id);
-            let joined = self.displays().iter().filter(new).count();
-            self.outstanding.push(name.clone());
-            for _ in 0..joined {
-                self.settle_outstanding(&name);
+    }
+
+    /// Forgets the names of displays the wizard has let go of, once each has joined or can't any more.
+    fn settle_names(&mut self, displays: &[DisplayView], now: Timestamp) {
+        let mut i = 0;
+        while i < self.names_out.len() {
+            let o = &mut self.names_out[i];
+            let until = *o.until.get_or_insert_with(|| now.plus_seconds(CODE_LASTS));
+            let joined = displays.iter().find(|d| o.may_be(d));
+            // One with the name being waited for may be that one, so it settles nothing yet.
+            let settles = !o.ours && {
+                let name = &self.names_out[i].name;
+                !self.ours(None).any(|o| o.name == *name)
+            };
+            match joined {
+                Some(d) if settles => {
+                    let o = self.names_out.remove(i);
+                    // A code works once, wherever else its details were sent.
+                    self.names_out
+                        .retain(|other| other.name != o.name || other.code != o.code);
+                    for o in &mut self.names_out {
+                        o.known.push(d.id.clone());
+                    }
+                    self.enrol.known.push(d.id.clone());
+                    let mut one = true;
+                    self.end_left(|l| l.unsure && l.name == o.name && std::mem::take(&mut one));
+                    i = 0;
+                }
+                None if !self.names_out[i].ours && until.seconds_until(now) > 0 => {
+                    self.names_out.remove(i);
+                }
+                _ => i += 1,
             }
         }
     }
 
-    /// A display with this name has joined, so one fewer is still to.
-    fn settle_outstanding(&mut self, name: &str) {
-        if let Some(i) = self.outstanding.iter().position(|n| n == name) {
-            self.outstanding.remove(i);
-        }
+    /// Firmware has just gone on this device, which erased any details and gave it all it was left without.
+    pub(super) fn erased(&mut self, device: Option<&PortInfo>) {
+        self.names_out.retain(|o| !same_device(o.device.as_ref(), device));
+        self.end_left(|l| same_device(l.device.as_ref(), device));
     }
 
     /// Looks for the display waited for among those the hub now has, and at which left earlier have joined.
-    pub(super) fn look_for_joined(&mut self, displays: &[DisplayView]) {
-        let awaiting = self.awaiting();
-        if let Some(last) = &self.last {
-            let new = |d: &&DisplayView| !last.displays.iter().any(|l| l.id == d.id);
-            // One with the name being waited for may be this one, so it settles nothing yet.
-            let names: Vec<String> = displays
-                .iter()
-                .filter(new)
-                .map(|d| d.name.clone())
-                .filter(|n| !awaiting || !self.is_called(n))
-                .collect();
-            for name in names {
-                self.settle_outstanding(&name);
-            }
-        }
-        if !awaiting {
+    pub(super) fn look_for_joined(&mut self, displays: &[DisplayView], now: Timestamp) {
+        self.settle_names(displays, now);
+        if !self.awaiting() {
             return;
         }
         // With more than one that could be it, or another that is still to join under that name, the app
         // can't say that any of them is.
         let name = match self.may_be_it(displays)[..] {
-            [d] if !self.outstanding.contains(&d.name) => d.name.clone(),
+            [d] if !self.name_is_shared(&d.name) => d.name.clone(),
             _ => return,
         };
         if !matches!(self.enrol.stage, EnrolStage::Waiting { .. }) {
             // What went wrong with sending is over, and what was being typed isn't needed.
             self.clear_said();
-            self.notice = self.enrol.left.as_ref().map(|l| l.says.clone());
+            self.notice = self.whats_left();
             self.enrol.ssid.clear();
             self.enrol.password.clear();
         }
@@ -1040,39 +1170,70 @@ impl Model {
         self.pending_firmware = None;
     }
 
-    /// Notes that a display is left without all it needs, beside any noted before.
-    pub(super) fn leave_undone(&mut self, mut says: Guidance, port: &str) {
-        if let Some(old) = self.enrol.left.take().filter(|l| !same_port(&l.port, port)) {
+    // ---- what is left undone ------------------------------------------------------------------------
+
+    /// Notes that the display just installed on is left without all it needs, beside any noted before, and
+    /// says so.
+    pub(super) fn leave_undone(&mut self, says: Guidance, name: &str, unsure: bool) {
+        let device = self.enrol.watch.listed();
+        self.left
+            .retain(|l| !same_device(l.device.as_ref(), device.as_ref()));
+        self.left.push(Left {
+            says,
+            name: name.to_string(),
+            unsure,
+            device,
+        });
+        self.notice = self.whats_left();
+    }
+
+    /// What every display left undone still needs, the latest first.
+    pub(super) fn whats_left(&self) -> Option<Guidance> {
+        let mut left = self.left.iter().rev().map(|l| &l.says);
+        let mut says = left.next()?.clone();
+        for older in left {
             says.detail = format!(
                 "{}\n\n{}. {}",
                 says.detail,
-                old.says.title,
-                old.says.detail.trim_start()
+                older.title,
+                older.detail.trim_start()
             );
         }
-        self.enrol.left = Some(Left {
-            says,
-            port: port.to_string(),
-        });
+        Some(says)
     }
+
+    /// Forgets displays that aren't left undone any more, in what is being said too.
+    fn end_left(&mut self, over: impl FnMut(&Left) -> bool) {
+        let told = self.says_whats_left();
+        let mut over = over;
+        self.left.retain(|l| !over(l));
+        if told {
+            self.notice = self.whats_left();
+        }
+    }
+
+    /// The person has read the notice. What it said is left undone needn't be said again.
+    pub fn dismiss_notice(&mut self) {
+        let Some(n) = self.notice.take() else { return };
+        self.left
+            .retain(|l| n.title != l.says.title && !n.detail.contains(&l.says.title));
+    }
+
+    // ---- which one it is ----------------------------------------------------------------------------
 
     /// The displays among these that may be the one being waited for: new since its details went, with the
     /// name in them, of the kind that took them, and checked in.
     // Later: the hub could say which display used a one-time code (`EnrolmentGrant` has no id for that, and
     // nor does `DisplayView`). It would then be known, not worked out.
     pub(super) fn may_be_it<'a>(&self, displays: &'a [DisplayView]) -> Vec<&'a DisplayView> {
-        let e = &self.enrol;
-        let same_kind = |d: &DisplayView| match (&d.device, &e.device) {
+        let same_kind = |d: &DisplayView| match (&d.device, &self.enrol.device) {
             (Some(has), Some(sent)) => {
                 has.device_type == sent.device_type && has.hardware_revision == sent.hardware_revision
             }
             _ => true,
         };
         let is_it = |d: &&DisplayView| {
-            !self.known_before().contains(&d.id)
-                && self.is_called(&d.name)
-                && d.last_seen_at.is_some()
-                && same_kind(d)
+            self.ours(None).any(|o| o.may_be(d)) && d.last_seen_at.is_some() && same_kind(d)
         };
         displays.iter().filter(is_it).collect()
     }
@@ -1084,7 +1245,7 @@ impl Model {
             return None;
         }
         let may = self.may_be_it(self.displays());
-        let doubt = may.len() > 1 || may.iter().any(|d| self.outstanding.contains(&d.name));
+        let doubt = may.len() > 1 || may.iter().any(|d| self.name_is_shared(&d.name));
         doubt.then_some(may.len())
     }
 
@@ -1533,7 +1694,7 @@ mod tests {
             }),
             now,
         );
-        let Some(Op::SendUsb { port, bundle }) = m.first_send() else {
+        let Some(Op::SendUsb { port, bundle, .. }) = m.first_send() else {
             panic!("sent by itself")
         };
         assert!(port == "COM5" && bundle.wifi.unwrap().ssid == "Home");
@@ -1612,7 +1773,7 @@ mod tests {
         // One there before its details went isn't it.
         let r = hub_has(&m, &[]);
         let (mut m, _) = sent();
-        m.enrol.known = vec!["d".into()];
+        m.names_out[0].known = vec!["d".into()];
         refreshed(&mut m, r);
         assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
     }
@@ -2172,7 +2333,7 @@ mod tests {
     }
 
     #[test]
-    fn every_display_left_undone_is_told_of_until_its_port_is_installed_on() {
+    fn every_display_left_undone_is_told_of_until_it_is_finished() {
         let (mut m, now) = keys_for_com5();
         m.set_up_another();
         let said = |m: &Model| format!("{:?}", m.notice);
@@ -2198,7 +2359,7 @@ mod tests {
         }
         m.escape();
         assert!(said(&m).contains("Desk isn't set up yet"));
-        // Nothing is said twice, nor of a display that has since been installed on again.
+        // Nor does an install on the same port end it, where nothing says that it is the same display.
         let (mut m, now) = keys_for_com5();
         m.set_up_another();
         look(&mut m, now, &["COM5"], silent);
@@ -2207,11 +2368,553 @@ mod tests {
         m.enrol.ssid.set("Home");
         m.submit_details();
         assert!(matches!(m.confirm_yes(), Some(Op::Install(_))));
-        m.finish(
-            Ok(installed(crate::model::AfterFlash::Sent(new_display().unwrap()))),
-            now,
-        );
+        let sent = crate::model::AfterFlash::Sent(new_display().unwrap());
+        m.finish(Ok(installed(sent)), now);
         m.escape();
-        assert!(!said(&m).contains("isn't set up"), "{}", said(&m));
+        assert!(said(&m).contains("Desk isn't set up yet"));
+        // The person's word does.
+        m.dismiss_notice();
+        assert!(m.notice.is_none());
+        m.open_enrol();
+        assert!(m.notice.is_none(), "{}", said(&m));
+    }
+
+    // ---- the second fix round -----------------------------------------------------------------------
+
+    const KEA: &str = "303a:1001:F4:12:FA:00:00:01";
+    const TUI: &str = "303a:1001:F4:12:FA:00:00:02";
+    /// Two of these are listed alike.
+    const NO_SERIAL: &str = "1a86:7523:";
+
+    /// A list of ports, with these devices on them.
+    fn plugged(m: &mut Model, now: Instant, on: &[(&str, &str)]) {
+        let list = on.iter().map(|(name, device)| PortInfo {
+            device: Some((*device).into()),
+            ..port(name)
+        });
+        m.port_news(PortNews::List(list.collect()), now);
+    }
+
+    fn typed(m: &mut Model, name: &str) {
+        m.enrol.name.set(name);
+        m.enrol.ssid.set("Home");
+    }
+
+    fn installed(after: crate::model::AfterFlash, refresh: Option<Refresh>) -> Result<Outcome, Failure> {
+        Ok(Outcome::Installed {
+            after,
+            refresh,
+            label: crate::model::MakerName::Done,
+        })
+    }
+
+    fn no_details() -> crate::model::AfterFlash {
+        crate::model::AfterFlash::Hub(ClientError::Timeout)
+    }
+
+    fn took_them() -> crate::model::AfterFlash {
+        crate::model::AfterFlash::Sent(new_display().unwrap())
+    }
+
+    /// Up to an install under way on a port with this device on it.
+    fn installing(m: &mut Model, now: Instant, on: (&str, &str), name: &str) {
+        plugged(m, now, &[on]);
+        m.choose_port(on.0);
+        m.enrol.answers.insert(
+            on.0.into(),
+            Answer {
+                said: Err(UsbError::NoAnswer),
+                at: now,
+                listed: m.listed(on.0).cloned(),
+            },
+        );
+        m.find_install();
+        m.take_loaded(usb_package("esp32s3", false).0);
+        typed(m, name);
+        m.submit_details();
+        assert!(matches!(m.confirm_yes(), Some(Op::Install(_))), "{:?}", m.notice);
+    }
+
+    /// Desk's firmware is on the board on COM5, and its details got no further than the app.
+    fn desk_installed(device: &str) -> (Model, Instant) {
+        let (mut m, now) = opened();
+        installing(&mut m, now, ("COM5", device), "Desk");
+        m.finish(installed(no_details(), None), now);
+        plugged(&mut m, now + secs(2), &[("COM5", device)]);
+        typed(&mut m, "Desk");
+        m.submit_details().unwrap();
+        enrolment(&mut m, now + secs(2));
+        (m, now + secs(2))
+    }
+
+    /// Whether maker's keys go with the details sent to the port chosen.
+    fn keys_go(m: &mut Model) -> bool {
+        match m.send_chosen() {
+            Some(Op::SendUsb { bundle, .. }) => bundle.firmware.is_some(),
+            other => panic!("{other:?} {:?}", m.notice),
+        }
+    }
+
+    fn said(m: &Model) -> String {
+        format!("{:?}", m.notice)
+    }
+
+    /// Sent without the keys, the display they were for is said to be unfinished.
+    fn ends_unfinished(mut m: Model, now: Instant) {
+        assert!(!keys_go(&mut m), "another display may be there");
+        m.finish(Ok(Outcome::Sent(new_display().unwrap())), now);
+        for part in ["without the firmware's keys", "Desk", "COM5", "over USB again"] {
+            assert!(said(&m).contains(part), "{part}: {}", said(&m));
+        }
+        m.escape();
+        assert!(said(&m).contains("without the firmware's keys"));
+    }
+
+    #[test]
+    fn keys_dont_go_to_another_display_that_came_to_the_port_later() {
+        for (first, then) in [(KEA, TUI), (NO_SERIAL, NO_SERIAL)] {
+            let (mut m, now) = desk_installed(first);
+            assert!(keys_go(&mut m));
+            m.finish(Err(Failure::Usb(UsbError::StorageFailed("full".into()))), now);
+            for i in 1..60 {
+                plugged(&mut m, now + secs(2 * i), &[]);
+            }
+            let now = now + secs(120);
+            plugged(&mut m, now, &[("COM5", then)]);
+            // One listed otherwise is for the owner to choose again.
+            if m.send_chosen().is_none() {
+                m.choose_port("COM5");
+            } else {
+                m.finish(Err(Failure::Usb(UsbError::StorageFailed("full".into()))), now);
+            }
+            ends_unfinished(m, now);
+        }
+    }
+
+    #[test]
+    fn choosing_the_port_again_after_it_changed_doesnt_bring_the_keys_back() {
+        let (mut m, now) = desk_installed(KEA);
+        plugged(&mut m, now + secs(2), &[("COM5", TUI)]);
+        assert!(m.send_chosen().is_none());
+        assert!(said(&m).contains("unplugged or changed"));
+        m.choose_port("COM5");
+        ends_unfinished(m, now + secs(2));
+        // Nor does the first one, once it has been away: what happened to it meanwhile isn't known.
+        let (mut m, now) = desk_installed(KEA);
+        plugged(&mut m, now + secs(2), &[("COM5", TUI)]);
+        plugged(&mut m, now + secs(4), &[("COM5", KEA)]);
+        ends_unfinished(m, now + secs(4));
+    }
+
+    #[test]
+    fn a_display_listed_just_the_same_after_an_absence_doesnt_get_the_keys() {
+        let (mut m, now) = desk_installed(NO_SERIAL);
+        for i in 1..8 {
+            plugged(&mut m, now + secs(2 * i), &[]);
+        }
+        plugged(&mut m, now + secs(16), &[("COM5", NO_SERIAL)]);
+        ends_unfinished(m, now + secs(16));
+        // Nor if nobody looked for as long, as when the computer slept.
+        let (mut m, now) = desk_installed(NO_SERIAL);
+        plugged(&mut m, now + secs(3600), &[("COM5", NO_SERIAL)]);
+        ends_unfinished(m, now + secs(3600));
+    }
+
+    #[test]
+    fn a_board_that_only_blinks_still_gets_its_keys() {
+        for device in [KEA, NO_SERIAL] {
+            let (mut m, now) = desk_installed(device);
+            for i in 1..30 {
+                let here: &[(&str, &str)] = if i % 4 == 0 { &[] } else { &[("COM5", device)] };
+                plugged(&mut m, now + secs(2 * i), here);
+            }
+            plugged(&mut m, now + secs(60), &[("COM5", device)]);
+            assert!(keys_go(&mut m));
+        }
+    }
+
+    #[test]
+    fn the_ports_are_watched_for_as_long_as_keys_wait() {
+        let (mut m, now) = desk_installed(KEA);
+        assert!(keys_go(&mut m));
+        assert_eq!(
+            m.port_work(now + secs(9)),
+            Some(PortOp::List),
+            "while they are sent"
+        );
+        plugged(&mut m, now + secs(9), &[("COM5", KEA)]);
+        m.finish(Err(Failure::Usb(UsbError::StorageFailed("full".into()))), now);
+        m.needs_pairing = true;
+        assert_eq!(m.port_work(now + secs(12)), Some(PortOp::List), "with no hub");
+    }
+
+    // ---- names that are out
+
+    /// Refreshes at this time, by the app's clock and the hub's.
+    fn hub_says(m: &mut Model, now: Instant, displays: &[(&str, &str)]) {
+        let list: Vec<(&str, &str, &str)> = displays.iter().map(|(i, n)| (*i, *n, "simulated")).collect();
+        let mut r = hub_has(m, &list);
+        r.status.now = m.hub_now(now).unwrap();
+        refreshed(m, r, now);
+    }
+
+    /// Sets up the display on COM5, which keeps its firmware, up to how the send ends.
+    fn set_up_as(m: &mut Model, now: Instant, name: &str, end: Result<(), UsbError>) {
+        m.open_enrol();
+        look(m, now, &["COM5"], |_| new_display());
+        m.find_go_on();
+        typed(m, name);
+        m.submit_details().unwrap();
+        let mut grant = grant();
+        grant.expires_at = m.hub_now(now).unwrap().plus_seconds(600);
+        m.finish(Ok(Outcome::Enrolment { grant, refresh: None }), now);
+        m.first_send().unwrap();
+        let end = end.map(|()| Outcome::Sent(new_display().unwrap()));
+        m.finish(end.map_err(Failure::Usb), now);
+    }
+
+    fn checked_in(m: &Model) -> Option<&str> {
+        match &m.enrol.stage {
+            EnrolStage::Joined { name } => Some(name),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_name_whose_code_has_run_out_is_forgotten() {
+        for (after, told) in [(500, false), (700, true)] {
+            let (mut m, now) = connected(vec![]);
+            set_up_as(&mut m, now, "Desk", Ok(()));
+            m.escape();
+            hub_says(&mut m, now + secs(after), &[]);
+            let now = now + secs(after + 5);
+            set_up_as(&mut m, now, "Desk", Ok(()));
+            hub_says(&mut m, now + secs(5), &[("b", "Desk")]);
+            assert_eq!(checked_in(&m).is_some(), told, "{after}");
+        }
+        // One seen to join just before then has joined.
+        let (mut m, now) = connected(vec![]);
+        set_up_as(&mut m, now, "Desk", Ok(()));
+        m.escape();
+        hub_says(&mut m, now + secs(700), &[("a", "Desk")]);
+        set_up_as(&mut m, now + secs(701), "Desk", Ok(()));
+        hub_says(&mut m, now + secs(705), &[]);
+        assert_eq!(checked_in(&m), None);
+        hub_says(&mut m, now + secs(710), &[("b", "Desk")]);
+        assert_eq!(checked_in(&m), Some("Desk"));
+        // An install's code is made by the worker, and runs out all the same.
+        let (mut m, now) = opened();
+        installing(&mut m, now, ("COM5", KEA), "Desk");
+        m.finish(installed(took_them(), None), now);
+        m.escape();
+        hub_says(&mut m, now + secs(5), &[]);
+        hub_says(&mut m, now + secs(700), &[]);
+        set_up_as(&mut m, now + secs(701), "Desk", Ok(()));
+        hub_says(&mut m, now + secs(705), &[("b", "Desk")]);
+        assert_eq!(checked_in(&m), Some("Desk"));
+    }
+
+    #[test]
+    fn a_display_that_settles_an_earlier_name_isnt_taken_for_the_one_being_set_up() {
+        let (mut m, now) = connected(vec![]);
+        set_up_as(&mut m, now, "Desk", Ok(()));
+        m.escape();
+        m.open_enrol();
+        installing(&mut m, now, ("COM6", TUI), "Desk");
+        // The first joins while the second is being installed on.
+        let mut r = hub_has(&m, &[("a", "Desk", "simulated")]);
+        r.status.now = m.hub_now(now).unwrap();
+        m.finish(installed(took_them(), Some(r)), now);
+        hub_says(&mut m, now + secs(5), &[]);
+        assert_eq!(checked_in(&m), None, "that was the first one");
+        assert_eq!(m.several_joined(), None);
+        hub_says(&mut m, now + secs(10), &[("b", "Desk")]);
+        assert_eq!(checked_in(&m), Some("Desk"));
+    }
+
+    #[test]
+    fn a_name_that_may_have_arrived_isnt_waited_for_on_another_display() {
+        // By an install on another port.
+        let (mut m, now) = connected(vec![]);
+        set_up_as(&mut m, now, "Desk", Err(UsbError::NoAnswer));
+        assert!(m.expire_setup(now + secs(601)));
+        m.go_back();
+        installing(&mut m, now, ("COM6", TUI), "Hall");
+        m.finish(installed(took_them(), None), now);
+        hub_says(&mut m, now + secs(5), &[("a", "Desk")]);
+        assert_eq!(checked_in(&m), None);
+        hub_says(&mut m, now + secs(10), &[("b", "Hall")]);
+        assert_eq!(checked_in(&m), Some("Hall"));
+
+        // By sending another name, to one that took it.
+        let (mut m, now) = connected(vec![]);
+        set_up_as(&mut m, now, "Desk", Err(UsbError::NoAnswer));
+        assert!(m.expire_setup(now + secs(601)));
+        typed(&mut m, "Hall");
+        m.submit_details().unwrap();
+        enrolment(&mut m, now);
+        m.first_send().unwrap();
+        m.finish(Ok(Outcome::Sent(new_display().unwrap())), now);
+        hub_says(&mut m, now + secs(5), &[("a", "Desk")]);
+        assert_eq!(checked_in(&m), None);
+        hub_says(&mut m, now + secs(10), &[("b", "Hall")]);
+        assert_eq!(checked_in(&m), Some("Hall"));
+    }
+
+    #[test]
+    fn a_name_that_was_on_a_board_erased_since_cant_join() {
+        let (mut m, now) = connected(vec![]);
+        m.open_enrol();
+        installing(&mut m, now, ("COM5", KEA), "Desk");
+        m.finish(installed(took_them(), None), now);
+        m.open_enrol();
+        installing(&mut m, now, ("COM5", KEA), "Desk");
+        m.finish(installed(took_them(), None), now);
+        hub_says(&mut m, now + secs(5), &[("b", "Desk")]);
+        assert_eq!(checked_in(&m), Some("Desk"), "only this one has details");
+    }
+
+    #[test]
+    fn what_to_look_for_is_the_name_that_may_have_its_details() {
+        let (mut m, now) = connected(vec![]);
+        set_up_as(&mut m, now, "Desk", Err(UsbError::NoAnswer));
+        assert!(m.expire_setup(now + secs(601)));
+        typed(&mut m, "Hall");
+        m.submit_details().unwrap();
+        enrolment(&mut m, now);
+        m.first_send().unwrap();
+        m.finish(Err(Failure::Usb(UsbError::StorageFailed("full".into()))), now);
+        assert!(said(&m).contains("called Desk appears"), "{}", said(&m));
+        m.send_chosen().unwrap();
+        m.finish(Err(Failure::Usb(UsbError::Stopped)), now);
+        assert!(said(&m).contains("called Desk or Hall appears"), "{}", said(&m));
+    }
+
+    // ---- what was left undone
+
+    #[test]
+    fn a_display_left_undone_is_told_of_by_every_wizard_after_it() {
+        let (mut m, _) = keys_for_com5();
+        m.escape();
+        m.confirm_yes();
+        for _ in 0..2 {
+            assert!(!m.enrol.open && said(&m).contains("Desk isn't set up yet"));
+            m.open_enrol();
+            assert!(said(&m).contains("Desk isn't set up yet"));
+            m.escape();
+        }
+    }
+
+    #[test]
+    fn a_display_left_undone_is_done_once_it_is_installed_on_again() {
+        const LEFT: &str = "Desk isn't set up yet";
+        let start = |device: &str| {
+            let (mut m, now) = desk_installed(device);
+            m.set_up_another();
+            assert!(said(&m).contains(LEFT));
+            (m, now)
+        };
+        // Its own board: only when that has worked.
+        let (mut m, now) = start(KEA);
+        installing(&mut m, now, ("COM5", KEA), "Desk");
+        let changed = crate::firmware::InstallError::PortChanged;
+        m.finish(Err(Failure::Install(changed)), now);
+        m.escape();
+        assert!(said(&m).contains(LEFT), "nothing was erased");
+        m.open_enrol();
+        installing(&mut m, now, ("COM9", KEA), "Desk");
+        m.finish(installed(took_them(), None), now);
+        m.escape();
+        assert!(!said(&m).contains(LEFT), "whichever port it is on");
+        // Another board on the same cable, and one that can't be told from it.
+        for (first, then) in [
+            (KEA, TUI),
+            (NO_SERIAL, NO_SERIAL),
+            ("10c4:ea60:0001", "10c4:ea60:0001"),
+        ] {
+            let (mut m, now) = start(first);
+            installing(&mut m, now, ("COM5", then), "Hall");
+            m.finish(installed(took_them(), None), now);
+            m.escape();
+            assert!(said(&m).contains(LEFT), "{then}");
+        }
+    }
+
+    #[test]
+    fn a_display_left_in_doubt_is_done_once_it_joins() {
+        let (mut m, now) = desk_installed(KEA);
+        keys_go(&mut m);
+        m.finish(Err(Failure::Usb(UsbError::NoAnswer)), now);
+        m.escape();
+        m.confirm_yes();
+        assert!(said(&m).contains("Desk may not be set up"));
+        hub_says(&mut m, now, &[("k", "Kitchen")]);
+        assert!(said(&m).contains("Desk may not be set up"));
+        hub_says(&mut m, now, &[("a", "Desk")]);
+        assert!(!said(&m).contains("Desk may not"), "{}", said(&m));
+        m.open_enrol();
+        assert!(!said(&m).contains("Desk may not"));
+    }
+
+    // ---- smaller
+
+    #[test]
+    fn a_board_known_by_its_serial_number_can_come_back() {
+        for (device, asks) in [(KEA, true), (NO_SERIAL, false)] {
+            let (mut m, now) = opened();
+            plugged(&mut m, now, &[("COM5", device)]);
+            m.choose_port("COM5");
+            m.enrol.stage = EnrolStage::Form;
+            m.enrol.route = Route::Install;
+            m.note_board();
+            plugged(&mut m, now + secs(60), &[]);
+            plugged(&mut m, now + secs(62), &[("COM5", device)]);
+            m.take_loaded(usb_package("esp32s3", false).0);
+            typed(&mut m, "Desk");
+            m.submit_details();
+            assert_eq!(m.confirm.is_some(), asks, "{device}");
+        }
+    }
+
+    #[test]
+    fn another_device_on_a_port_is_asked_afresh() {
+        let (mut m, now) = opened();
+        plugged(&mut m, now, &[("COM5", KEA)]);
+        m.set_asks("COM5", ASKS);
+        plugged(&mut m, now + secs(20), &[]);
+        plugged(&mut m, now + secs(40), &[("COM5", KEA)]);
+        assert_eq!(m.asks("COM5"), ASKS, "the same one keeps going away");
+        plugged(&mut m, now + secs(42), &[("COM5", TUI)]);
+        assert_eq!(m.asks("COM5"), 0);
+    }
+
+    #[test]
+    fn details_without_their_keys_arent_sent_before_the_person_has_been_told() {
+        let (mut m, now) = opened();
+        installing(&mut m, now, ("COM5", KEA), "Desk");
+        m.finish(installed(no_details(), None), now);
+        plugged(&mut m, now + secs(1), &[("COM5", KEA)]);
+        typed(&mut m, "Desk");
+        m.submit_details().unwrap();
+        // Nobody looked for a minute, and it is listed as it was.
+        let news = m.enrol.ports.clone();
+        assert!(m.port_news(PortNews::List(news), now + secs(60)), "it shows");
+        enrolment(&mut m, now + secs(60));
+        assert!(m.first_send().is_none());
+        assert!(m.enrol.stage == EnrolStage::Ready && m.can_send());
+        ends_unfinished(m, now + secs(60));
+    }
+
+    #[test]
+    fn the_board_is_watched_from_the_moment_its_firmware_is_in() {
+        let away_for = |gap: u64| {
+            let (mut m, now) = opened();
+            installing(&mut m, now, ("COM5", KEA), "Desk");
+            assert!(m.watching_ports() && m.port_work(now + secs(60)).is_none());
+            // The worker says so, then asks the hub, which takes its time. It is listed otherwise by now.
+            m.enrol.watch.begin(now + secs(60));
+            for i in (gap..60).step_by(2) {
+                assert_eq!(m.port_work(now + secs(60 + i)), Some(PortOp::List));
+                plugged(&mut m, now + secs(60 + i), &[("COM5", TUI)]);
+            }
+            m.finish(installed(no_details(), None), now + secs(120));
+            plugged(&mut m, now + secs(121), &[("COM5", TUI)]);
+            m.keys_may_go("COM5")
+        };
+        assert!(away_for(4) && !away_for(20));
+    }
+
+    #[test]
+    fn a_code_that_went_to_two_ports_is_used_once() {
+        let (mut m, now) = connected(vec![]);
+        set_up_as(&mut m, now, "Desk", Err(UsbError::NoAnswer));
+        look(&mut m, now + secs(5), &["COM5", "COM6"], silent);
+        m.choose_port("COM6");
+        m.send_chosen().unwrap();
+        m.finish(Ok(Outcome::Sent(new_display().unwrap())), now);
+        m.escape();
+        hub_says(&mut m, now + secs(5), &[("a", "Desk")]);
+        assert!(m.names_out.is_empty());
+    }
+
+    #[test]
+    fn a_name_in_a_setup_file_is_out_too_until_its_code_runs_out() {
+        for after in [500, 700] {
+            let (mut m, now) = opened();
+            m.save_as_file();
+            typed(&mut m, "Desk");
+            m.submit_details().unwrap();
+            enrolment(&mut m, now);
+            m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = m.hub_now(now).unwrap().plus_seconds(600);
+            m.save_bundle("setup.json".into()).unwrap();
+            m.finish(Ok(Outcome::Saved("setup.json".into())), now);
+            m.escape();
+            hub_says(&mut m, now + secs(after), &[]);
+            assert_eq!(m.names_out.is_empty(), after > 600);
+        }
+    }
+
+    #[test]
+    fn what_is_left_undone_outlives_the_pairing_and_goes_when_dismissed() {
+        let (mut m, now) = desk_installed(KEA);
+        m.refresh().unwrap();
+        let revoked = ClientError::Status {
+            status: 401,
+            body: Some(hub_protocol::ErrorBody::new(
+                hub_protocol::ErrorCode::TokenRevoked,
+                "revoked",
+            )),
+        };
+        m.finish(Err(Failure::Client(revoked)), now);
+        assert!(m.needs_pairing && !m.enrol.open);
+        assert_eq!(m.left.len(), 1);
+        assert!(said(&m).contains("Desk isn't set up yet"), "{}", said(&m));
+        // Another notice in between isn't what is dismissed.
+        m.notice = Some(Guidance::done("Saved", ""));
+        m.dismiss_notice();
+        assert_eq!(m.left.len(), 1);
+        m.notice = m.whats_left();
+        m.dismiss_notice();
+        assert!(m.left.is_empty());
+    }
+
+    #[test]
+    fn one_display_that_joins_finishes_only_one_left_in_doubt() {
+        let (mut m, now) = connected(vec![]);
+        for device in [KEA, TUI] {
+            m.open_enrol();
+            installing(&mut m, now, ("COM5", device), "Desk");
+            m.finish(installed(no_details(), None), now);
+            plugged(&mut m, now + secs(1), &[("COM5", device)]);
+            typed(&mut m, "Desk");
+            m.submit_details().unwrap();
+            enrolment(&mut m, now);
+            keys_go(&mut m);
+            m.finish(Err(Failure::Usb(UsbError::NoAnswer)), now);
+            m.set_up_another();
+        }
+        m.escape();
+        assert_eq!(m.left.len(), 2);
+        hub_says(&mut m, now + secs(5), &[("a", "Desk")]);
+        assert_eq!(m.left.len(), 1);
+        assert!(said(&m).contains("Desk may not be set up"));
+        hub_says(&mut m, now + secs(9), &[("b", "Desk")]);
+        assert!(m.left.is_empty() && m.notice.is_none(), "{}", said(&m));
+    }
+
+    #[test]
+    fn a_board_may_be_listed_otherwise_once_it_has_restarted_but_only_once() {
+        let (mut m, now) = opened();
+        installing(&mut m, now, ("COM5", KEA), "Desk");
+        let at = |tenths: u64| now + Duration::from_millis(100 * tenths);
+        m.enrol.watch.begin(now);
+        // Still there as its loader, then gone, then back with its new firmware.
+        plugged(&mut m, at(5), &[("COM5", KEA)]);
+        plugged(&mut m, at(25), &[]);
+        plugged(&mut m, at(45), &[("COM5", TUI)]);
+        m.finish(installed(no_details(), None), at(50));
+        assert!(m.keys_may_go("COM5"));
+        plugged(&mut m, at(65), &[("COM5", KEA)]);
+        assert!(!m.keys_may_go("COM5"));
     }
 }

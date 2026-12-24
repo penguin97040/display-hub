@@ -409,6 +409,8 @@ pub fn look_for(name: &str) -> String {
 pub enum Kept {
     /// Setup details are made, and wait to be sent.
     Details,
+    /// The same, just after an install.
+    Installed,
     Typed,
     /// All but the Wi-Fi details, which went as the install began.
     ButWifi,
@@ -419,6 +421,7 @@ pub fn port_changed(port: &str, kept: Kept) -> Guidance {
     let on = if port.is_empty() { "the port" } else { port };
     let detail = match kept {
         Kept::Details => "So the setup details weren't sent. Plug it back in, choose its port, then send them.",
+        Kept::Installed => "So nothing was sent to it. Plug it back in.",
         Kept::Typed => {
             "So nothing was erased or sent. Plug it back in, then choose its port. What you typed is still here."
         }
@@ -464,24 +467,60 @@ pub fn not_set_up(name: &str, unsure: bool) -> String {
     )
 }
 
-/// Setup details went to `to`, though it was on `from` that firmware was just installed for `name`. The
-/// display there may be the same one, back on another port, or not: a paragraph for each.
-pub fn sent_elsewhere(name: &str, from: &str, to: &str, unsure: bool) -> Guidance {
-    let other = if unsure {
+/// The same, for the window to say once the wizard is no longer about that display.
+pub fn left_unfinished(name: &str, unsure: bool) -> Guidance {
+    let title = if unsure {
+        format!("{name} may not be set up")
+    } else {
+        format!("{name} isn't set up yet")
+    };
+    Guidance::problem(&title, not_set_up(name, unsure), Next::None)
+}
+
+/// Before setup details go to `port`, where firmware was just installed for `name`: that the keys won't go with
+/// them, as another display may be there by now.
+pub fn keys_withheld(name: &str, port: &str) -> (String, String) {
+    (
+        format!("{name}'s maker's keys won't be sent."),
         format!(
-            "the one on {from} may not have its setup details. If no second {name} appears under Displays in a few \
-             minutes, install"
+            "The app can't be sure the display on {port} is the one it installed firmware on, as it was away or \
+             changed since. Without its keys, {name} accepts no updates until its firmware is installed again."
+        ),
+    )
+}
+
+/// Setup details with the name `called` went to `to`, without the keys from the firmware just installed on
+/// `from` for `name`. The display there may be the same one, back on another port or on that one, or not: a
+/// paragraph for each.
+pub fn sent_elsewhere(name: &str, from: &str, called: &str, to: &str, unsure: bool) -> Guidance {
+    let (title, other, what) = if from == to {
+        (
+            format!("The setup details went to {to} without the firmware's keys"),
+            name.to_string(),
+            "its firmware",
         )
     } else {
-        format!("the one on {from} still has no setup details. Install")
+        (
+            format!("The setup details went to {to} instead of {from}, without the firmware's keys"),
+            format!("the one on {from}"),
+            "firmware there",
+        )
+    };
+    let other = if unsure {
+        format!(
+            "{other} may not have its setup details. If no other new display appears under Displays in a few \
+             minutes, install {what}"
+        )
+    } else {
+        format!("{other} still has no setup details. Install {what}")
     };
     Guidance::problem(
-        &format!("The setup details went to {to} instead of {from}, without the firmware's keys"),
+        &title,
         format!(
-            "\n\nThe display on {to} should check in as {name} within a minute or so.\n\nIf it is the one you just \
+            "\n\nThe display on {to} should check in as {called} within a minute or so.\n\nIf it is the one you just \
              installed firmware on, plugged in again, it accepts no updates. To give it its keys, choose Reinstall \
              firmware over USB in its menu (the three dots on its card).\n\nIf it is a different display, {other} \
-             firmware there over USB again."
+             over USB again."
         ),
         Next::None,
     )

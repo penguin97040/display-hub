@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hub_client::usb::{UsbDisplay, UsbError};
 use hub_client::HubClient;
@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::firmware::{self, Board, InstallError, Loaded};
 use crate::model::{
     checked_in_since, AddFailure, AfterFlash, Failure, InstallJob, MakerName, Op, Outcome, PackageSource,
-    PortInfo, PortNews, PortOp, Refresh, Shelf,
+    PortInfo, PortNews, PortOp, Refresh, Shelf, Watch, GOES_IN,
 };
 use crate::settings::{self, SavedHub};
 use os_secrets::TokenStore;
@@ -273,26 +273,80 @@ async fn upload(s: &Session, bytes: Arc<Vec<u8>>) -> Result<Outcome, Failure> {
     })
 }
 
+/// What came of setup details that were to go to a port.
+enum SendEnd {
+    Taken(UsbDisplay),
+    Failed(UsbError),
+    /// The port was not as it should be, so nothing was sent.
+    NotTried,
+}
+
+/// Sends setup details on `port`, unless what is there isn't what was there when it was chosen, or they hold
+/// maker's keys and `watch` can't say it is the board they are for. Looked at just before the port is opened.
+fn send_on(
+    ports: &dyn Ports,
+    port: &str,
+    listed: Option<&PortInfo>,
+    watch: &Watch,
+    bundle: &Bundle,
+    send: impl FnOnce(&str, &Bundle) -> Result<UsbDisplay, UsbError>,
+) -> SendEnd {
+    let now = ports.list();
+    watch.see(&now, Instant::now());
+    let changed = now.iter().find(|p| p.name == port) != listed;
+    if changed || (bundle.firmware.is_some() && !watch.same_board()) {
+        return SendEnd::NotTried;
+    }
+    match send(port, bundle) {
+        Ok(d) => SendEnd::Taken(d),
+        Err(e) => SendEnd::Failed(e),
+    }
+}
+
 /// After a first install the board restarts, and a board with the chip's own USB disappears from the
-/// PC and comes back. Opens the port again until the display answers, for up to 40 seconds.
-pub fn send_after_install(port: &str, bundle: &Bundle) -> Result<UsbDisplay, UsbError> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(40);
-    std::thread::sleep(Duration::from_millis(1500));
+/// PC and comes back, perhaps listed otherwise. Opens the port again until the display answers, for up to 40
+/// seconds, but only while it is still that board. The error is `None` if nothing was ever sent.
+fn send_after_install(
+    ports: &dyn Ports,
+    job: &InstallJob,
+    bundle: &Bundle,
+    mut send: impl FnMut(&str, &Bundle) -> Result<UsbDisplay, UsbError>,
+) -> Result<UsbDisplay, Option<UsbError>> {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut why = None;
+    std::thread::sleep(GOES_IN);
     loop {
-        match send_usb(port, bundle) {
-            Err(UsbError::Port(_) | UsbError::NoAnswer | UsbError::Stopped)
-                if std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_secs(1))
+        let now = ports.list();
+        job.watch.see(&now, Instant::now());
+        let on = now.into_iter().find(|p| p.name == job.port);
+        // A port that isn't listed at all, but was typed in, can only be tried.
+        let back = on.is_some() || job.listed.is_none();
+        if back {
+            match send_on(ports, &job.port, on.as_ref(), &job.watch, bundle, &mut send) {
+                SendEnd::Taken(d) => return Ok(d),
+                SendEnd::Failed(e @ (UsbError::Port(_) | UsbError::NoAnswer | UsbError::Stopped)) => {
+                    why = Some(e);
+                }
+                SendEnd::Failed(e) => return Err(Some(e)),
+                SendEnd::NotTried => {}
             }
-            r => return r,
         }
+        if !job.watch.same_board() || Instant::now() >= deadline {
+            return Err(why);
+        }
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 
 /// The provisioning half of a first install, once the board has restarted and the port is free:
 /// setup details from the hub, with the package's keys, sent over USB.
-fn provision_installed(rt: &tokio::runtime::Handle, s: &Session, job: &InstallJob) -> AfterFlash {
+fn provision_installed(
+    rt: &tokio::runtime::Handle,
+    s: &Session,
+    ports: &dyn Ports,
+    job: &InstallJob,
+) -> AfterFlash {
+    job.watch.begin(Instant::now());
     let grant = match rt.block_on(s.client.new_enrolment(&s.token, &job.name)) {
         Ok(g) => g,
         Err(e) => return AfterFlash::Hub(e),
@@ -307,7 +361,7 @@ fn provision_installed(rt: &tokio::runtime::Handle, s: &Session, job: &InstallJo
     if !problems.is_empty() {
         return AfterFlash::Hub(hub_client::ClientError::Invalid(problems.join("; ")));
     }
-    match send_after_install(&job.port, &bundle) {
+    match send_after_install(ports, job, &bundle, send_usb) {
         Ok(d) => AfterFlash::Sent(d),
         Err(error) => AfterFlash::Usb {
             error,
@@ -480,10 +534,21 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 .map_err(Failure::Settings)?;
             Ok(Outcome::GuideSaved)
         }
-        Op::SendUsb { port, bundle } => blocking(move || send_usb(&port, &bundle))
-            .await
-            .map(Outcome::Sent)
-            .map_err(Failure::Usb),
+        Op::SendUsb {
+            port,
+            listed,
+            bundle,
+            watch,
+        } => {
+            let ports = ctx.ports.clone();
+            let ended =
+                blocking(move || send_on(&*ports, &port, listed.as_ref(), &watch, &bundle, send_usb)).await;
+            match ended {
+                SendEnd::Taken(display) => Ok(Outcome::Sent(display)),
+                SendEnd::Failed(e) => Err(Failure::Usb(e)),
+                SendEnd::NotTried => Err(Failure::PortChanged),
+            }
+        }
         Op::SaveBundle { path, bundle } => {
             let out = path.clone();
             blocking(move || save_bundle(&path, &bundle))
@@ -578,7 +643,7 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
             let session = s.clone();
             let (after, job) = blocking(move || {
                 let after = install_on(&boards, &*ports, &job, || {
-                    provision_installed(&rt, &session, &job)
+                    provision_installed(&rt, &session, &*ports, &job)
                 });
                 (after, job)
             })
@@ -919,6 +984,129 @@ mod tests {
         });
         assert!(install_on(&boards, &Swapped(Some("board")), &job, || ()).is_err());
         assert!(opened.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_sent_to_a_port_that_has_changed_since_it_was_chosen() {
+        // A name no computer has, so that nothing could be opened if this were wrong.
+        const PORT: &str = "no-such-port";
+        struct On(Mutex<Option<&'static str>>);
+        impl Ports for On {
+            fn list(&self) -> Vec<PortInfo> {
+                let on = |device: &str| PortInfo {
+                    name: PORT.into(),
+                    description: String::new(),
+                    usb: true,
+                    device: Some(device.into()),
+                };
+                self.0.lock().unwrap().map(on).into_iter().collect()
+            }
+            fn hello(&self, _: &str) -> Result<UsbDisplay, UsbError> {
+                Err(UsbError::NoAnswer)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ports = Arc::new(On(Mutex::new(Some("board"))));
+        let ctx = Ctx::with_boards(
+            Arc::new(MemoryStore::default()),
+            dir.path().join("pc"),
+            Arc::new(|_: &str| panic!("nothing is installed")),
+            ports.clone(),
+        );
+        for (on, opened) in [(None, false), (Some("printer"), false), (Some("board"), true)] {
+            let (mut m, now) = crate::model::tests::connected(vec![]);
+            m.open_enrol();
+            *ports.0.lock().unwrap() = Some("board");
+            m.port_news(PortNews::List(ports.list()), now);
+            m.enrol.bundle = Some(
+                serde_json::from_str(include_str!(
+                    "../../../protocol/v1/examples/device/provisioning-bundle.json"
+                ))
+                .unwrap(),
+            );
+            m.enrol.stage = crate::model::EnrolStage::Ready;
+            m.choose_port(PORT);
+            let op = m.send_chosen().expect("a send");
+            *ports.0.lock().unwrap() = on;
+            let ended = execute(ctx.clone(), op).await;
+            assert_eq!(matches!(ended, Err(Failure::Usb(_))), opened, "{on:?}: {ended:?}");
+            m.finish(ended, now);
+            if !opened {
+                assert!(m.notice.as_ref().unwrap().title.contains("unplugged or changed"));
+                assert!(m.enrol.port.is_none() && m.enrol.bundle.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn after_an_install_the_details_stop_at_another_display() {
+        /// COM5, with one of these on it at each look, the last from then on.
+        struct Then(Mutex<Vec<Option<&'static str>>>);
+        impl Ports for Then {
+            fn list(&self) -> Vec<PortInfo> {
+                let mut on = self.0.lock().unwrap();
+                let now = if on.len() > 1 { on.remove(0) } else { on[0] };
+                Swapped(now).list()
+            }
+            fn hello(&self, _: &str) -> Result<UsbDisplay, UsbError> {
+                Err(UsbError::NoAnswer)
+            }
+        }
+        let display = || UsbDisplay {
+            device: hub_protocol::device::DeviceInfo {
+                device_type: "desk".into(),
+                firmware_version: "1.0.0".into(),
+                hardware_revision: "x".into(),
+                protocol_version: 1,
+                firmware: None,
+            },
+            provisioned: false,
+        };
+        let loaded = crate::firmware::tests::usb_package("esp32s3", false).0;
+        let (mut m, _) = crate::model::tests::connected(vec![]);
+        m.open_install();
+        m.finish(
+            Ok(Outcome::PackageLoaded(Box::new(loaded.clone()))),
+            Instant::now(),
+        );
+        m.enrol.ports = Swapped(Some("loader")).list();
+        m.enrol.ssid.set("Home");
+        m.ask_install("COM5");
+        let Some(Op::Install(mut job)) = m.confirm_yes() else {
+            panic!("an install")
+        };
+        let mut bundle: Bundle = serde_json::from_str(include_str!(
+            "../../../protocol/v1/examples/device/provisioning-bundle.json"
+        ))
+        .unwrap();
+        bundle.firmware = Some(crate::firmware::bundle_firmware(&loaded.checked));
+        // What is there at each look, and which try the display answers: how many tries, and whether it was sent.
+        let mut run = |on: &[Option<&'static str>], answers: usize| {
+            job.watch = Watch::on("COM5");
+            job.watch.begin(Instant::now());
+            let mut tries = 0;
+            let ended = send_after_install(&Then(Mutex::new(on.to_vec())), &job, &bundle, |_, _| {
+                tries += 1;
+                if tries == answers {
+                    Ok(display())
+                } else {
+                    Err(UsbError::NoAnswer)
+                }
+            });
+            (tries, ended)
+        };
+        // It comes back listed otherwise, and answers the second time.
+        let (tries, ended) = run(&[None, Some("board")], 2);
+        assert!(tries == 2 && ended.is_ok(), "{ended:?}");
+        // Swapped after the first try, which may have arrived.
+        let (tries, ended) = run(&[Some("board"), Some("board"), Some("printer")], 2);
+        assert!(
+            tries == 1 && matches!(ended, Err(Some(UsbError::NoAnswer))),
+            "{ended:?}"
+        );
+        // Swapped before anything was sent.
+        let (tries, ended) = run(&[Some("board"), Some("printer")], 1);
+        assert!(tries == 0 && matches!(ended, Err(None)), "{ended:?}");
     }
 
     struct NoBoard;

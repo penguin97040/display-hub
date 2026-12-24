@@ -38,10 +38,12 @@ mod editing;
 pub mod pi_install;
 mod setup;
 mod updates;
+mod watch;
 mod wizard;
 pub use editing::*;
 pub use setup::*;
 pub use updates::*;
+pub use watch::*;
 pub use wizard::*;
 
 /// The most pages the hub holds. Each display shows at most its first ten ticked ones. This is the
@@ -134,6 +136,15 @@ pub struct PortInfo {
     pub device: Option<String>,
 }
 
+impl PortInfo {
+    /// Whether the device's serial number tells it from any other. Some makers leave it out, or give every
+    /// one the same short number.
+    pub fn has_serial(&self) -> bool {
+        let serial = self.device.as_ref().and_then(|d| d.splitn(3, ':').nth(2));
+        serial.is_some_and(|s| s.trim().len() >= 6)
+    }
+}
+
 /// Work for the worker. `Debug` never shows a secret.
 #[derive(Debug)]
 pub enum Op {
@@ -184,7 +195,11 @@ pub enum Op {
     },
     SendUsb {
         port: String,
+        /// How the port was listed when it was chosen. Nothing is sent if that has changed.
+        listed: Option<PortInfo>,
         bundle: Bundle,
+        /// The board that any maker's keys in the bundle are for.
+        watch: Watch,
     },
     SaveBundle {
         path: PathBuf,
@@ -305,6 +320,8 @@ pub enum Failure {
     /// A firmware package that failed this app's checks, in words.
     Package(String),
     Install(crate::firmware::InstallError),
+    /// What was on the port chosen has gone or changed, so no setup details were sent.
+    PortChanged,
 }
 
 /// What is running, for the busy label and to know what a failure meant.
@@ -1058,9 +1075,10 @@ pub struct Model {
     /// The port that is being asked what is on it, and the number of the dialog that asked. It goes on
     /// after that dialog closes, and until it ends nothing else may use the port.
     probing: Option<wizard::Probing>,
-    /// The names in setup details that went out from a wizard closed since, for displays that haven't been
-    /// seen to join. The next one with such a name can't be told from them.
-    outstanding: Vec<String>,
+    /// The names that went out in setup details, for displays that haven't been seen to join.
+    names_out: Vec<wizard::NameOut>,
+    /// The displays left without all they need. It outlives the wizard.
+    left: Vec<wizard::Left>,
     pub helper: HelperForm,
     /// The person closed the setup checklist (kept in `manager.json`).
     pub guide_dismissed: bool,
@@ -1205,7 +1223,8 @@ impl Model {
             enrol: Enrol::default(),
             listing: false,
             probing: None,
-            outstanding: Vec::new(),
+            names_out: Vec::new(),
+            left: Vec::new(),
             helper: HelperForm::blank(),
             guide_dismissed: false,
             guide_save_pending: None,
@@ -1565,7 +1584,7 @@ impl Model {
         self.lists_told = false;
         if self.hub.as_ref().is_none_or(|h| h.spki_sha256 != hub.spki_sha256) {
             self.forget_pages();
-            self.outstanding.clear();
+            self.names_out.clear();
         }
     }
 
@@ -1844,16 +1863,11 @@ impl Model {
     /// Displays that joined the hub since setup details that may have reached the display just
     /// installed on, by name. One of them may be it: the hub can't tell.
     pub fn joined_meanwhile(&self) -> Vec<String> {
-        let Some(p) = self.pending_firmware.as_ref().filter(|p| p.unsure) else {
+        let Some(p) = &self.pending_firmware else {
             return Vec::new();
         };
         // One added from another computer may be new here too, so it has to have the right name.
-        let new = |d: &&DisplayView| !p.known.contains(&d.id) && p.sent_as.contains(&d.name);
-        self.displays()
-            .iter()
-            .filter(new)
-            .map(|d| d.name.clone())
-            .collect()
+        self.joined_from(&p.port).map(|d| d.name.clone()).collect()
     }
 
     /// Clears messages about what was typed once someone types again.
@@ -2296,7 +2310,7 @@ impl Model {
     fn setup_unfinished(&self) -> Option<(String, bool)> {
         let p = self.pending_firmware.as_ref()?;
         // On their way, they may be there already.
-        let unsure = p.unsure || matches!(self.busy, Some(Busy::Sending { .. }));
+        let unsure = self.installed_in_doubt() || matches!(self.busy, Some(Busy::Sending { .. }));
         self.joined_meanwhile()
             .is_empty()
             .then(|| (p.name.clone(), unsure))
@@ -2371,9 +2385,7 @@ impl Model {
         self.enrol.bundle = None;
         self.enrol.stage = EnrolStage::Form;
         self.enrol.tried = false;
-        let pending = self.pending_firmware.as_ref().filter(|p| p.unsure);
-        let look = pending.map(PendingKeys::look_for_it).or(self.look_for_sent());
-        let (title, detail) = match look {
+        let (title, detail) = match self.look_for_sent() {
             Some(look) => (
                 "The setup details have run out",
                 format!("{look} If it doesn't, type your Wi-Fi details again and send new ones."),
@@ -2445,25 +2457,24 @@ impl Model {
         if port.is_empty() || self.busy.is_some() || self.port_taken(&port) {
             return None;
         }
-        // Keys from an install go only to the port it was installed through: on any other port
-        // they would make an unrelated display trust that maker. They wait while details go there
-        // without them, and are dropped only once those have been sent.
-        if self
-            .pending_firmware
-            .as_ref()
-            .is_some_and(|p| !same_port(&p.port, &port))
-        {
-            return self.send_usb_without_keys(port, bundle, Some(false));
-        }
-        let keys = self.pending_firmware.as_ref().map(|p| p.include);
-        let bundle = self.bundle_with_pending(bundle);
-        let op = self.send_usb_without_keys(port, bundle, keys)?;
-        // A display that joins after this may be this one. If an earlier send may have reached it, that
-        // counts from then.
-        if let Some(p) = self.pending_firmware.as_mut().filter(|p| !p.unsure) {
-            p.known.clone_from(&self.enrol.known);
-        }
-        Some(op)
+        // Keys from an install go only to the board installed on: they would make any other display trust
+        // that maker. They wait while details go without them, and are dropped once those have been sent.
+        let bundle = self.bundle_with_pending(bundle, &port);
+        let keys = self.pending_firmware.as_ref().map(|_| bundle.firmware.is_some());
+        let op = self.start_asked(
+            Busy::Sending {
+                port: port.clone(),
+                keys,
+            },
+            Op::SendUsb {
+                listed: self.board_listed(&port),
+                watch: self.enrol.watch.clone(),
+                port,
+                bundle,
+            },
+        );
+        self.note_known(op.is_some());
+        op
     }
 
     /// Whether a port can't be used yet, as the app is still asking what is on it. Says so.
@@ -2485,18 +2496,6 @@ impl Model {
         let typed = typed.trim();
         let listed = self.enrol.ports.iter().find(|p| same_port(&p.name, typed));
         listed.map_or(typed, |p| &p.name).to_string()
-    }
-
-    fn send_usb_without_keys(&mut self, port: String, bundle: Bundle, keys: Option<bool>) -> Option<Op> {
-        let op = self.start_asked(
-            Busy::Sending {
-                port: port.clone(),
-                keys,
-            },
-            Op::SendUsb { port, bundle },
-        );
-        self.note_known(op.is_some());
-        op
     }
 
     /// Notes the displays there are as setup details go out, so that only one added since is taken for
@@ -2595,9 +2594,8 @@ impl Model {
             self.confirm = Some(Confirm::StopSetup { name, unsure });
         } else if let Some(p) = &self.pending_firmware {
             // The dialog has just said it can be closed.
-            let (name, unsure) = (p.name.clone(), p.unsure);
-            self.stop_setup(&name, unsure);
-            self.enrol.left = None;
+            let name = p.name.clone();
+            self.stop_setup(&name, self.installed_in_doubt());
         } else {
             self.enrol_closed();
         }
@@ -2606,10 +2604,10 @@ impl Model {
     /// Empties Add a display. What it leaves undone is said from now on by the window.
     fn enrol_closed(&mut self) {
         self.note_outstanding();
-        let left = std::mem::take(&mut self.enrol).left;
+        self.enrol = Enrol::default();
         self.drop_form_notice();
-        if let Some(left) = left {
-            self.notice = Some(left.says);
+        if let Some(left) = self.whats_left() {
+            self.notice = Some(left);
         }
     }
 
@@ -2617,35 +2615,23 @@ impl Model {
     /// has joined since they may have reached it, that is what to say.
     fn stop_setup(&mut self, name: &str, unsure: bool) {
         let joined = self.joined_meanwhile();
-        self.note_outstanding();
         let port = self.pending_firmware.take().map(|p| p.port).unwrap_or_default();
-        let before = self.enrol.left.take();
-        self.enrol = Enrol::default();
-        self.enrol.left = before;
         self.field_error = None;
         if !joined.is_empty() {
             let (title, if_so) = guidance::joined_since(&joined, &port);
             let mut detail = format!(
                 "{if_so} and nothing more is needed. If not, install firmware on the display on {port} over USB again."
             );
-            if let Some(l) = &self.enrol.left {
-                detail = format!("{detail}\n\n{}. {}", l.says.title, l.says.detail.trim_start());
+            if let Some(l) = self.whats_left() {
+                detail = format!("{detail}\n\n{}. {}", l.title, l.detail.trim_start());
             }
             self.notice = Some(Guidance::done(title, detail));
         } else {
-            let says = Guidance {
-                tone: Tone::Problem,
-                title: if unsure {
-                    format!("{name} may not be set up")
-                } else {
-                    format!("{name} isn't set up yet")
-                },
-                detail: guidance::not_set_up(name, unsure),
-                next: Next::None,
-            };
-            self.leave_undone(says, &port);
-            self.notice = self.enrol.left.as_ref().map(|l| l.says.clone());
+            self.leave_undone(guidance::left_unfinished(name, unsure), name, unsure);
         }
+        // Last, as one that has joined since ends what was just noted about it.
+        self.note_outstanding();
+        self.enrol = Enrol::default();
     }
 
     /// In Add a display, after an install: starts again for a different display, without the first one's
@@ -2654,8 +2640,8 @@ impl Model {
         let Some(p) = &self.pending_firmware else {
             return;
         };
-        let (name, unsure) = (p.name.clone(), p.unsure);
-        self.stop_setup(&name, unsure);
+        let name = p.name.clone();
+        self.stop_setup(&name, self.installed_in_doubt());
         let says = self.notice.take();
         self.open_enrol();
         self.notice = says;
@@ -2892,7 +2878,6 @@ impl Model {
             Confirm::Forget { .. } => self.start(Busy::Forgetting, Op::Forget),
             Confirm::StopSetup { name, unsure } => {
                 self.stop_setup(&name, unsure);
-                self.enrol.left = None;
                 None
             }
             Confirm::RemovePackage { id, title, .. } => {
@@ -2957,7 +2942,7 @@ impl Model {
         } else {
             self.lists_told = false;
         }
-        self.look_for_joined(&r.displays);
+        self.look_for_joined(&r.displays, r.status.now);
         self.setup_displays(&r.displays);
         self.follow_edited_pages(&r);
         self.last = Some(r);
@@ -3231,16 +3216,22 @@ impl Model {
                     Some(Busy::Sending { port, keys }) => (port, keys),
                     _ => (String::new(), None),
                 };
-                self.wait_for_it(format!("Sent to {port}"), Some(display.device.clone()), now);
+                let unsure = self.installed_in_doubt();
+                self.wait_for_it(
+                    Some(&port),
+                    format!("Sent to {port}"),
+                    Some(display.device.clone()),
+                    now,
+                );
                 // Any keys waiting from an install went with these setup details, or were left out: either
                 // way they are done with. The display they were for isn't, if this may be another.
-                let installed = self.pending_firmware.take();
-                if let Some(p) = installed.filter(|p| !same_port(&p.port, &port)) {
-                    let left = guidance::sent_elsewhere(&p.name, &p.port, &port, p.unsure);
-                    self.leave_undone(left, &p.port);
-                    // No firmware went on the one it is waiting for now.
+                let may_be_other = keys != Some(true) && !self.keys_may_go(&port);
+                if let Some(p) = self.pending_firmware.take().filter(|_| may_be_other) {
+                    let called = self.names_sent(Some(&port)).unwrap_or_default();
+                    let left = guidance::sent_elsewhere(&p.name, &p.port, &called, &port, unsure);
+                    self.leave_undone(left, &p.name, false);
+                    // As far as the app knows, no firmware went on the one it is waiting for now.
                     self.enrol.route = Route::Send;
-                    self.notice = self.enrol.left.as_ref().map(|l| l.says.clone());
                     return unreadable;
                 }
                 let keys = match keys {
@@ -3258,7 +3249,7 @@ impl Model {
                 ));
             }
             Ok(Outcome::Saved(path)) => {
-                self.wait_for_it(format!("Saved to {}", path.display()), None, now);
+                self.wait_for_it(None, format!("Saved to {}", path.display()), None, now);
                 self.notice = Some(Guidance::done(
                     "Setup file saved",
                     "It holds a one-time secret and your Wi-Fi password. Delete it once the display has checked in.",
@@ -3354,6 +3345,14 @@ impl Model {
                 next: Next::None,
             },
             Failure::Package(d) => guidance::from_package(d),
+            Failure::PortChanged => {
+                let port = match &busy {
+                    Some(Busy::Sending { port, .. }) => port.clone(),
+                    _ => String::new(),
+                };
+                self.unchoose_port();
+                guidance::port_changed(&port, guidance::Kept::Details)
+            }
             Failure::Install(e) => {
                 let port = match &busy {
                     Some(Busy::Installing { port }) => port.clone(),
@@ -3385,11 +3384,12 @@ impl Model {
         if g.next == Next::PairAgain && self.hub.is_some() {
             // The dialog that would have finished setting up a display goes too, or that says how one was
             // left.
-            if let Some(left) = &self.enrol.left {
-                g.detail = format!("{} {}. {}", g.detail, left.says.title, left.says.detail);
-            }
             if let Some(p) = &self.pending_firmware {
-                g.detail = format!("{} {}", g.detail, guidance::not_set_up(&p.name, p.unsure));
+                let (name, unsure) = (p.name.clone(), self.installed_in_doubt());
+                self.leave_undone(guidance::left_unfinished(&name, unsure), &name, unsure);
+            }
+            if let Some(left) = self.whats_left() {
+                g.detail = format!("{} {}. {}", g.detail, left.title, left.detail);
             }
             self.pair_again();
         }
