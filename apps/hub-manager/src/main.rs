@@ -14,8 +14,6 @@ mod kit;
 mod model;
 mod settings;
 mod shown;
-// Step 5 contract: removed by the lane that fills this in.
-#[allow(dead_code)]
 mod templates_store;
 mod worker;
 
@@ -125,6 +123,7 @@ fn main() {
     };
     let guide_dismissed = settings::load_guide_dismissed(&dir);
     let copied = settings::load_official_copied(&dir);
+    let imported = templates_store::load(&dir);
     let ctx = worker::Ctx::new(
         Arc::new(os_secrets::OsStore {
             service: "display-hub-manager",
@@ -136,7 +135,8 @@ fn main() {
         .with_guide_dismissed(guide_dismissed)
         // Opening the window to see that it opens must copy nothing to a hub.
         .with_bundled(firmware::bundled().filter(|_| !smoke_test))
-        .with_official_copied(copied);
+        .with_official_copied(copied)
+        .with_imported(imported);
     if problem.is_some() {
         // It says to pair again: there was a hub.
         model.start_at_pairing();

@@ -3,6 +3,7 @@
 //! token is kept separately, in the OS credential store (`secrets`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -164,17 +165,38 @@ fn write(
         official_copied,
     })
     .expect("serialises");
-    let mut opts = std::fs::OpenOptions::new();
+    write_then_rename(&owner_only(), &tmp, &path, &body).map_err(fail)
+}
+
+/// How a file only its owner may read is written.
+pub(crate) fn owner_only() -> OpenOptions {
+    let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(&tmp).map_err(fail)?;
-    f.write_all(&body).map_err(fail)?;
-    f.sync_all().map_err(fail)?;
-    std::fs::rename(&tmp, &path).map_err(fail)
+    opts
+}
+
+/// Writes `body` to `tmp`, opened with `opts`, then renames it over `path`, so that a crash or a failure
+/// leaves the old file or the new one. A temporary file that can't be finished is removed.
+pub(crate) fn write_then_rename(
+    opts: &OpenOptions,
+    tmp: &Path,
+    path: &Path,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let mut f = opts.open(tmp)?;
+    let written = f.write_all(body).and_then(|_| f.sync_all());
+    // Closed before it is renamed.
+    drop(f);
+    let written = written.and_then(|_| std::fs::rename(tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    written
 }
 
 #[cfg(test)]

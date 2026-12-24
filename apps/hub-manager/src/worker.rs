@@ -19,6 +19,7 @@ use crate::model::{
     PackageSource, PortInfo, PortNews, PortOp, Refresh, Shelf, Watch, GOES_IN,
 };
 use crate::settings::{self, SavedHub};
+use crate::templates_store;
 use os_secrets::TokenStore;
 
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -594,10 +595,36 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 .map_err(Failure::File)?;
             Ok(Outcome::Saved(out))
         }
-        // Step 5 contract: replaced by the lane that fills these in.
-        Op::ReadTemplate { .. } => Err(Failure::ReadFile("importing isn't ready yet".into())),
-        Op::SaveTemplate { .. } | Op::RemoveTemplate { .. } | Op::SaveExport { .. } => {
-            Err(Failure::File("templates can't be saved yet".into()))
+        Op::ReadTemplate { path } => {
+            // The file's name only: its folder may say who the person is.
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let file = hub_templates::quoted(&name, 40);
+            let result = blocking(move || templates_store::read_file(&path)).await;
+            Ok(Outcome::TemplateRead {
+                file,
+                result: result.map(Box::new),
+            })
+        }
+        Op::SaveTemplate { template } => {
+            let dir = ctx.settings_dir.clone();
+            blocking(move || templates_store::save(&dir, &template))
+                .await
+                .map_err(Failure::File)?;
+            Ok(Outcome::TemplateSaved)
+        }
+        Op::RemoveTemplate { id } => {
+            let (dir, gone) = (ctx.settings_dir.clone(), id.clone());
+            blocking(move || templates_store::remove(&dir, &gone))
+                .await
+                .map_err(Failure::File)?;
+            Ok(Outcome::TemplateRemoved { id })
+        }
+        Op::SaveExport { path, json } => {
+            let out = path.clone();
+            blocking(move || save_export(&path, &json))
+                .await
+                .map_err(Failure::File)?;
+            Ok(Outcome::Exported(out))
         }
         Op::Forget => {
             let hub = settings::load(&ctx.settings_dir).ok().flatten();
@@ -799,6 +826,21 @@ fn open_port(port: &str) -> Result<Box<dyn serialport::SerialPort>, UsbError> {
 
 fn send_usb(port: &str, bundle: &Bundle) -> Result<UsbDisplay, UsbError> {
     hub_client::usb::provision(&mut open_port(port)?, bundle)
+}
+
+/// Writes an exported template where the person chose. It is made to be shared, so it is an ordinary
+/// file.
+fn save_export(path: &Path, json: &str) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // A new file, so that nothing of the person's beside the target is written over.
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    settings::write_then_rename(&opts, &tmp, path, json.as_bytes())
+        .map_err(|e| format!("couldn't write {}: {e}", path.display()))
 }
 
 fn save_bundle(path: &Path, bundle: &Bundle) -> Result<(), String> {
@@ -1303,6 +1345,98 @@ mod tests {
         }
         let op = model.submit_add();
         run(model, ctx, op).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_imported_file_is_kept_and_adds_its_page_to_the_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hubd::open_hub(
+            hubd::config::Config {
+                data_dir: dir.path().join("hub"),
+                ..Default::default()
+            },
+            Arc::new(FakeClock::parse("2026-11-10T20:00:00Z")),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pairing = PairingString {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            spki_sha256: hub.identity.spki_sha256,
+            secret: hub.new_admin_pairing("test").unwrap(),
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(hubd::serve_https(hub.clone(), listener, async {
+            let _ = rx.await;
+        }));
+        let ctx = Ctx::new(Arc::new(MemoryStore::default()), dir.path().join("pc"));
+
+        let path = dir.path().join("From a friend.json");
+        std::fs::write(
+            &path,
+            r#"{"format":1,"id":"rain/1","name":"Rain","description":"Rain so far.",
+               "setup":{"help":"Run it.","command":"never-kept"},
+               "pages":[{"title":"Rain gauge","kind":"big_number","source":"manual"}]}"#,
+        )
+        .unwrap();
+        let read = execute(ctx.clone(), Op::ReadTemplate { path }).await.unwrap();
+        let Outcome::TemplateRead { file, result } = read else {
+            panic!("a template read")
+        };
+        assert_eq!(file, "From a friend.json", "the name, not the folder");
+        let imported = result.expect("the file is taken");
+        assert!(imported.had_setup);
+
+        let op = Op::SaveTemplate {
+            template: Box::new(imported.template),
+        };
+        assert!(matches!(
+            execute(ctx.clone(), op).await,
+            Ok(Outcome::TemplateSaved)
+        ));
+        // As the app starts the next time.
+        let mut m = Model::new(None, "Desk PC").with_imported(templates_store::load(&ctx.settings_dir));
+        m.pairing.set(&pairing.encode());
+        let op = m.submit_pairing();
+        run(&mut m, &ctx, op).await;
+        add_from(&mut m, &ctx, "rain/1", &[]).await;
+        assert!(
+            m.pages().iter().any(|p| p.title == "Rain gauge"),
+            "{:?}",
+            m.notice
+        );
+
+        let op = Op::RemoveTemplate { id: "rain/1".into() };
+        assert!(matches!(
+            execute(ctx.clone(), op).await,
+            Ok(Outcome::TemplateRemoved { id }) if id == "rain/1"
+        ));
+        assert!(templates_store::load(&ctx.settings_dir).templates.is_empty());
+        let _ = tx.send(());
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_export_is_written_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Arc::new(MemoryStore::default()), dir.path().join("pc"));
+        let path = dir.path().join("weather.json");
+        let save = |path: &Path, json: &str| {
+            let op = Op::SaveExport {
+                path: path.into(),
+                json: json.into(),
+            };
+            execute(ctx.clone(), op)
+        };
+        for json in ["{\"first\":1}", "{}"] {
+            assert!(matches!(save(&path, json).await, Ok(Outcome::Exported(p)) if p == path));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+        }
+        // Over a folder it fails, and leaves no temporary file.
+        let taken = dir.path().join("taken.json");
+        std::fs::create_dir(&taken).unwrap();
+        assert!(matches!(save(&taken, "{}").await, Err(Failure::File(_))));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
