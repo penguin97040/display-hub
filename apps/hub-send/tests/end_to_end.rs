@@ -212,14 +212,14 @@ async fn login_then_pages_to_allowed_other_kind_and_forbidden_feeds() {
     // Allowed feed: the text page is updated; the big number page of the same feed is left alone.
     let (out, err) = text(&ok);
     assert!(ok.status.success(), "{err}");
-    assert!(out.contains("Updated 1 page: garden-note"), "{out}");
+    assert!(out.contains("Sent to garden. Updated 1 page."), "{out}");
     assert!(out.contains("garden-count"), "skipped page is named: {out}");
     assert!(piped.status.success());
 
     // Another kind on the same feed: the big number page is updated, the text page skipped.
     let (out, err) = text(&big);
     assert!(big.status.success(), "{err}");
-    assert!(out.contains("Updated 1 page: garden-count"), "{out}");
+    assert!(out.contains("Sent to garden. Updated 1 page."), "{out}");
     assert!(out.contains("garden-note"), "the text page is skipped: {out}");
 
     // A feed it wasn't invited for is refused, with the hub's message, and exits non-zero.

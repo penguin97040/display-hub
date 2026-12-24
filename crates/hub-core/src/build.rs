@@ -1,11 +1,12 @@
 //! Turns stored pages into the snapshot a display receives.
 
 use hub_protocol::limits::MAX_PAGES;
-use hub_protocol::shapes::{classify_kind, KindClass, KIND_METER, KIND_TEXT};
+use hub_protocol::shapes::{classify_kind, KindClass, KIND_LAYOUT, KIND_METER, KIND_TEXT};
 use hub_protocol::snapshot::MESSAGE_TYPE;
 use hub_protocol::{CantShow, Page, Snapshot, Timestamp, PROTOCOL_VERSION};
 use serde_json::Value;
 
+use crate::layout::{check_design, fill};
 use crate::model::{clean_note, clean_title, Source, StoredContent, StoredPage};
 
 /// A meter item's window reset since its share was stored.
@@ -124,6 +125,26 @@ fn page(now: Timestamp, p: &StoredPage) -> Page {
             }
         }
     }
+    if p.kind == KIND_LAYOUT {
+        if let Some(figures) = data.as_mut() {
+            // The hub checked both when it stored them, so only a damaged database gets here with a
+            // pair that doesn't fit. That page says so, and the rest go out.
+            let filled = p
+                .design
+                .as_ref()
+                .and_then(|d| fill(&check_design(d).ok()?, figures).ok());
+            let Some(filled) = filled else {
+                return Page::unavailable(
+                    p.id.clone(),
+                    title,
+                    p.kind.clone(),
+                    p.stale_after_seconds,
+                    Some(INVALID_DATA_NOTE.into()),
+                );
+            };
+            *figures = filled.data;
+        }
+    }
     if let (Some(updated_at), Some(data)) = (updated_at, data) {
         return Page {
             id: p.id.clone(),
@@ -216,6 +237,91 @@ mod tests {
 
     fn bar(percent: f64) -> Value {
         json!({"items": [{"id": "a", "label": "A", "percent": percent}]})
+    }
+
+    /// A layout page whose figures are `data`.
+    fn layout(id: &str, design: Value, data: Value) -> StoredPage {
+        StoredPage {
+            source: Source::Helper,
+            design: Some(design),
+            ..stored(id, "layout", data)
+        }
+    }
+
+    #[test]
+    fn a_layout_goes_out_with_its_figures_filled_in() {
+        let design = json!({"parts": [
+            {"type": "text", "text": "Rain today", "colour": "{tint}"},
+            {"type": "bar", "percent": "{rain}"}
+        ]});
+        let mut waiting = layout("waiting", design.clone(), json!({}));
+        waiting.content = None;
+        let pages = [layout("weather", design, json!({"rain": 40, "wind": 3})), waiting];
+        let snap = build_snapshot(ts("2026-11-10T20:00:00Z"), 300, &pages);
+        assert_eq!(snap.validate(), Ok(()));
+        assert_eq!(
+            snap.pages[0].data,
+            Some(json!({"parts": [
+                {"type": "text", "text": "Rain today", "colour": null},
+                {"type": "bar", "percent": 40}
+            ]}))
+        );
+        assert_eq!(snap.pages[1].data, None);
+        assert_eq!(snap.pages[1].note.as_deref(), Some(NEVER_COLLECTED_NOTE));
+    }
+
+    #[test]
+    fn a_damaged_layout_never_hides_the_other_pages() {
+        let bar = json!({"parts": [{"type": "bar", "percent": "{rain}"}]});
+        let mut no_design = layout("none", bar.clone(), json!({"rain": 1}));
+        no_design.design = None;
+        let pages = [
+            layout("figures", bar.clone(), json!({"rain": "lots"})),
+            layout("design", json!({"parts": [{"type": "chart"}]}), json!({})),
+            no_design,
+            layout("good", bar, json!({"rain": 1})),
+        ];
+        let snap = build_snapshot(ts("2026-11-10T20:00:00Z"), 300, &pages);
+        assert_eq!(snap.validate(), Ok(()));
+        for p in &snap.pages[..3] {
+            assert_eq!(
+                (p.data.as_ref(), p.note.as_deref()),
+                (None, Some(INVALID_DATA_NOTE))
+            );
+        }
+        assert!(snap.pages[3].data.is_some());
+    }
+
+    #[test]
+    fn the_longest_title_and_note_fit_beside_the_biggest_filled_layout() {
+        use hub_protocol::limits::{MAX_LAYOUT_BYTES, MAX_NOTE_LEN, MAX_TITLE_LEN};
+        let parts: Vec<Value> = (0..8)
+            .map(|i| json!({"type": "text", "text": format!("{{f{i}}}")}))
+            .collect();
+        let design = json!({ "parts": parts });
+        let figures = |n: usize| {
+            let each = |i: usize| n / 8 + usize::from(i < n % 8);
+            Value::Object(
+                (0..8)
+                    .map(|i| (format!("f{i}"), json!("x".repeat(each(i)))))
+                    .collect(),
+            )
+        };
+        let checked = check_design(&design).unwrap();
+        let most = (8..MAX_LAYOUT_BYTES)
+            .rev()
+            .find(|n| fill(&checked, &figures(*n)).is_ok())
+            .unwrap();
+        // The widest characters there are, and the longest id a page can have.
+        let mut page = layout(&"i".repeat(48), design, figures(most));
+        page.title = "\u{1f327}".repeat(MAX_TITLE_LEN);
+        page.stale_after_seconds = 604_800;
+        page.content.as_mut().unwrap().note = Some("\u{1f327}".repeat(MAX_NOTE_LEN));
+        let snap = build_snapshot(ts("2026-11-10T20:00:00Z"), 300, &[page]);
+        assert_eq!(snap.validate(), Ok(()));
+        let sent = &snap.pages[0];
+        assert_eq!(serde_json::to_vec(&sent.data).unwrap().len(), MAX_LAYOUT_BYTES);
+        assert_eq!(sent.note.as_ref().unwrap().chars().count(), MAX_NOTE_LEN);
     }
 
     #[test]

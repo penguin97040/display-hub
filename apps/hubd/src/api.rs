@@ -8,7 +8,7 @@
 mod displays;
 mod firmware;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
@@ -29,9 +29,9 @@ use hub_core::api::*;
 use hub_core::model::{
     clean_note, clean_title, feed_rule, settings_problem, valid_feed, valid_page_id, valid_template_id,
 };
-use hub_core::{build_snapshot, Clock, Settings, Source, StoredContent, StoredPage};
+use hub_core::{build_snapshot, layout, Clock, Settings, Source, StoredContent, StoredPage};
 use hub_protocol::device::{DeviceInfo, EnrolRequest, EnrolResponse, Heartbeat};
-use hub_protocol::shapes::{classify_kind, KindClass};
+use hub_protocol::shapes::{classify_kind, KindClass, KIND_LAYOUT};
 use hub_protocol::{CantShow, DataQuality, ErrorCode, Health, Page, Timestamp};
 use serde::de::DeserializeOwned;
 use tower::ServiceBuilder;
@@ -41,7 +41,7 @@ use crate::http::{check_protocol, handle_layer_error, ApiError, MAX_CONCURRENT_R
 use crate::identity::Identity;
 use crate::ratelimit::Limiter;
 use crate::secret::{hash, new_code, new_id, new_token, Role};
-use crate::store::{CodeUse, ContentWrite, PageUpdate, Store, StoreError, MAX_STORED_PAGES};
+use crate::store::{CodeUse, PageEdit, PageUpdate, Store, StoreError, MAX_STORED_PAGES};
 
 /// One-time codes (pairing and enrolment) last this long.
 pub const CODE_LIFETIME_SECONDS: i64 = 600;
@@ -896,6 +896,42 @@ fn check_stale(stale: u32) -> Result<u32, ApiError> {
 /// Ids the admin routes use for themselves (`/v1/admin/pages/order`), so no page may have them.
 const RESERVED_PAGE_IDS: &[&str] = &["order"];
 
+fn unknown_kind() -> ApiError {
+    ApiError::bad_request(
+        "A page's kind is meter, big_number, text, list, layout or a custom kind such as nearby-flights/1.",
+    )
+}
+
+fn check_template(template: Option<&str>) -> Result<(), ApiError> {
+    if template.is_some_and(|t| !valid_template_id(t)) {
+        return Err(ApiError::bad_request(
+            "A template id is a name and a version, such as usage-limits/1.",
+        ));
+    }
+    Ok(())
+}
+
+/// A design, checked as [`layout::check_design`] says.
+fn check_design(design: &serde_json::Value) -> Result<layout::Design, ApiError> {
+    layout::check_design(design)
+        .map_err(|why| ApiError::bad_request(format!("This design can't be used. {why}")))
+}
+
+fn design_not_for_kind() -> ApiError {
+    ApiError::bad_request("Only a Custom layout page has a design.")
+}
+
+const LAYOUT_NOT_TYPED: &str =
+    "A Custom layout page takes figures from a helper or sample figures. It can't be typed in.";
+
+/// A Custom layout page's figures come from a helper or are samples.
+fn check_layout_source(source: Source) -> Result<(), ApiError> {
+    match source {
+        Source::Helper | Source::Demo => Ok(()),
+        Source::Manual | Source::None => Err(ApiError::bad_request(LAYOUT_NOT_TYPED)),
+    }
+}
+
 /// A helper page needs a feed for helpers to send to.
 fn check_helper(source: Source, feed: Option<&str>) -> Result<(), ApiError> {
     if source == Source::Helper && feed.is_none() {
@@ -966,18 +1002,21 @@ async fn add_page(
     let (_, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     let title = clean_page_title(&req.title)?;
     if classify_kind(&req.kind) == KindClass::Invalid {
-        return Err(ApiError::bad_request(
-            "A page's kind is meter, big_number, text, list or a custom kind such as nearby-flights/1.",
-        ));
+        return Err(unknown_kind());
     }
     if req.feed.as_deref().is_some_and(|f| !valid_feed(f)) {
         return Err(bad_feed());
     }
     check_helper(req.source, req.feed.as_deref())?;
-    if req.template.as_deref().is_some_and(|t| !valid_template_id(t)) {
-        return Err(ApiError::bad_request(
-            "A template id is a name and a version, such as usage-limits/1.",
-        ));
+    check_template(req.template.as_deref())?;
+    match (&req.design, req.kind == KIND_LAYOUT) {
+        (Some(design), true) => {
+            check_design(design)?;
+            check_layout_source(req.source)?;
+        }
+        (None, true) => return Err(ApiError::bad_request("A Custom layout page needs a design.")),
+        (Some(_), false) => return Err(design_not_for_kind()),
+        (None, false) => {}
     }
     let settings = check_settings(req.settings)?;
     let stale_after_seconds = check_stale(
@@ -1021,7 +1060,7 @@ async fn add_page(
         content: None,
         template: req.template,
         settings,
-        design: None,
+        design: req.design,
     };
     let (p2, now) = (page.clone(), hub.clock.now());
     db(&hub, move |s| s.add_page(&p2, now)).await?;
@@ -1037,20 +1076,58 @@ async fn change_page(
     let (_, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
     let title = req.title.as_deref().map(clean_page_title).transpose()?;
     let stale = req.stale_after_seconds.map(check_stale).transpose()?;
+    if req.template.is_some() && req.design.is_none() {
+        return Err(ApiError::bad_request(
+            "The template a page was made from changes only with its design.",
+        ));
+    }
+    check_template(req.template.as_deref())?;
+    if let Some(design) = &req.design {
+        check_design(design)?;
+    }
     // Empty settings remove them.
     let settings = req
         .settings
         .map(|s| check_settings(Some(s)).map(Option::unwrap_or_default))
         .transpose()?;
-    // The helper rule is checked in the same transaction as the change, and only when the source
-    // actually changes.
-    let (outcome, page) = db(&hub, move |s| {
-        let outcome = s.update_page(&id, title.as_deref(), req.source, stale, settings.as_ref())?;
+    let edit = PageEdit {
+        title,
+        source: req.source,
+        stale_after_seconds: stale,
+        settings,
+        design: req.design,
+        template: req.template,
+    };
+    let content = req.content;
+    apply(&hub, id, edit, move |page, now| {
+        if page.kind == KIND_LAYOUT {
+            check_layout_source(page.source)?;
+        } else if page.design.is_some() {
+            return Err(design_not_for_kind());
+        }
+        content.map(|c| app_content(page, c, now)).transpose()
+    })
+    .await
+    .map(Json)
+}
+
+/// Changes a page in one transaction, with the content that `finish` gives for the page as it is
+/// after the change, and answers with the page. The helper rule applies only when the source actually
+/// changes.
+async fn apply(
+    hub: &AppState,
+    id: String,
+    edit: PageEdit,
+    finish: impl FnOnce(&StoredPage, Timestamp) -> Result<Option<StoredContent>, ApiError> + Send + 'static,
+) -> Result<PageView, ApiError> {
+    let now = hub.clock.now();
+    let (outcome, page) = db_api(hub, move |s| {
+        let outcome = s.change_page(&id, &edit, now, |page| finish(page, now))?;
         Ok((outcome, s.page(&id)?))
     })
     .await?;
     match (outcome, page) {
-        (PageUpdate::Updated, Some(page)) => Ok(Json(page)),
+        (PageUpdate::Updated, Some(page)) => Ok(page),
         (PageUpdate::HelperNeedsFeed, _) => Err(helper_refused()),
         _ => Err(ApiError::not_found()),
     }
@@ -1092,49 +1169,58 @@ async fn set_content(
     body: SignedInJson<PageContentInput>,
 ) -> Result<Json<PageView>, ApiError> {
     let (_, req) = body.open(&hub, peer.ip(), Role::Admin).await?;
-    let id2 = id.clone();
-    let page = db(&hub, move |s| s.page(&id2))
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    let (source, quality) = match page.source {
-        Source::Manual => (Source::Manual, DataQuality::Manual),
-        Source::Demo => (Source::Demo, DataQuality::Demo),
-        Source::Helper | Source::None => return Err(not_manual()),
+    // Checked inside the write, so against the source and design the page has then.
+    apply(&hub, id, PageEdit::default(), move |page, now| {
+        app_content(page, req, now).map(Some)
+    })
+    .await
+    .map(Json)
+}
+
+/// What the app typed in, or its sample, as the page's content.
+fn app_content(page: &StoredPage, req: PageContentInput, now: Timestamp) -> Result<StoredContent, ApiError> {
+    if req.expect_source.is_some_and(|s| s != page.source) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "This page now takes its figures from somewhere else, so this wasn't saved.",
+        ));
+    }
+    let quality = match page.source {
+        Source::Manual => DataQuality::Manual,
+        Source::Demo => DataQuality::Demo,
+        Source::Helper | Source::None => return Err(not_from_app(page)),
     };
-    let now = hub.clock.now();
     let note = req.note.as_deref().and_then(clean_note);
     let data = req.data.filter(|d| !d.is_null());
     if let Some(d) = &data {
-        check_content(&page, d, &note, quality, now)?;
+        check_content(page, d, &note, quality, now)?;
     }
-    let content = StoredContent {
+    Ok(StoredContent {
         quality,
         updated_at: Some(now),
         data,
         note,
-    };
-    let c2 = content.clone();
-    // Written only while the page keeps its source, in case it changed since it was read.
-    match db(&hub, move |s| s.put_content(&id, source, &c2, now)).await? {
-        ContentWrite::Written | ContentWrite::Unchanged => Ok(Json(StoredPage {
-            content: Some(content),
-            ..page
-        })),
-        ContentWrite::SourceChanged => Err(not_manual()),
-        ContentWrite::NoPage => Err(ApiError::not_found()),
-    }
+    })
 }
 
 /// Checks content for a page as the hub checks a page before sending it, and explains a refusal.
 /// A meter with no items means "no figures yet": only that minimum is relaxed, for any meter page,
-/// and every other rule still applies.
+/// and every other rule still applies. For a Custom layout page the content is its figures, and what
+/// is checked is the page with them filled in: the answer is what became of them.
 fn check_content(
     page: &StoredPage,
     data: &serde_json::Value,
     note: &Option<String>,
     quality: DataQuality,
     now: Timestamp,
-) -> Result<(), ApiError> {
+) -> Result<Option<layout::Filled>, ApiError> {
+    let filled = match &page.design {
+        Some(design) if page.kind == KIND_LAYOUT => {
+            Some(layout::fill(&check_design(design)?, data).map_err(ApiError::bad_request)?)
+        }
+        _ => None,
+    };
     let wire = Page {
         id: page.id.clone(),
         title: clean_title(&page.title).unwrap_or_default(),
@@ -1143,10 +1229,10 @@ fn check_content(
         updated_at: Some(now),
         stale_after_seconds: page.stale_after_seconds,
         note: note.clone(),
-        data: Some(data.clone()),
+        data: Some(filled.as_ref().map_or(data, |f| &f.data).clone()),
     };
     match wire.check_allowing_empty_meter() {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(filled),
         Err(CantShow::TooLarge) => Err(ApiError::bad_request(format!(
             "This page would be {} bytes; a page may be at most {} bytes.",
             wire.size(),
@@ -1160,7 +1246,10 @@ fn check_content(
     }
 }
 
-fn not_manual() -> ApiError {
+fn not_from_app(page: &StoredPage) -> ApiError {
+    if page.kind == KIND_LAYOUT {
+        return ApiError::new(StatusCode::CONFLICT, ErrorCode::Conflict, LAYOUT_NOT_TYPED);
+    }
     ApiError::new(
         StatusCode::CONFLICT,
         ErrorCode::Conflict,
@@ -1307,9 +1396,7 @@ async fn put_feed(
         return Err(not_invited());
     }
     if classify_kind(&req.kind) == KindClass::Invalid {
-        return Err(ApiError::bad_request(
-            "A page's kind is meter, big_number, text, list or a custom kind such as nearby-flights/1.",
-        ));
+        return Err(unknown_kind());
     }
     let now = hub.clock.now();
     let collected_at = req.collected_at.unwrap_or(now);
@@ -1334,7 +1421,12 @@ async fn put_feed(
         settings: None,
         design: None,
     };
-    check_content(&stand_in, &req.data, &note, quality, now)?;
+    if req.kind == KIND_LAYOUT {
+        // What the figures are for is each page's own design, so here they are checked on their own.
+        layout::check_figures(&req.data).map_err(ApiError::bad_request)?;
+    } else {
+        check_content(&stand_in, &req.data, &note, quality, now)?;
+    }
     let content = StoredContent {
         quality,
         // Never later than the hub's own clock, so ages are never negative.
@@ -1344,19 +1436,31 @@ async fn put_feed(
     };
     let kind = req.kind;
     // The per-page check runs inside the write, so what was checked is what is replaced.
-    let written = db_api(&hub, move |s| {
+    let (written, missing, unused) = db_api(&hub, move |s| {
         let data = content.data.clone().unwrap_or_default();
         let note = content.note.clone();
-        s.put_feed_content(&feed, &kind, &content, now, |page| {
-            check_content(page, &data, &note, quality, now)
-        })
+        // A figure is missing if any page wants it, and unused only if no page does.
+        let mut missing = BTreeSet::new();
+        let mut unused: Option<BTreeSet<String>> = None;
+        let written = s.put_feed_content(&feed, &kind, &content, now, |page| {
+            if let Some(filled) = check_content(page, &data, &note, quality, now)? {
+                missing.extend(filled.missing);
+                let not_here = filled.unused.into_iter().collect();
+                unused = Some(match unused.take() {
+                    Some(so_far) => &so_far & &not_here,
+                    None => not_here,
+                });
+            }
+            Ok::<_, ApiError>(())
+        })?;
+        Ok((written, missing, unused.unwrap_or_default()))
     })
     .await?;
     Ok(Json(FeedAccepted {
         updated: written.updated,
         skipped: written.skipped,
-        missing: Vec::new(),
-        unused: Vec::new(),
+        missing: missing.into_iter().collect(),
+        unused: unused.into_iter().collect(),
     }))
 }
 

@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use hub_core::{Settings, Source, StoredContent, StoredPage};
+use hub_core::{layout, Settings, Source, StoredContent, StoredPage};
 use hub_protocol::device::DeviceInfo;
 use hub_protocol::limits::{MAX_METER_ITEMS, MAX_TITLE_LEN};
 use hub_protocol::shapes::KIND_METER;
@@ -457,18 +457,21 @@ fn store_demo_samples(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// What [`Store::put_content`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContentWrite {
-    Written,
-    /// It was already stored, so nothing was written.
-    Unchanged,
-    /// The page's source is no longer the one the content is for. Nothing was written.
-    SourceChanged,
-    NoPage,
+/// What [`Store::change_page`] is to change. What is `None` stays as it is.
+#[derive(Clone, Debug, Default)]
+pub struct PageEdit {
+    pub title: Option<String>,
+    pub source: Option<Source>,
+    pub stale_after_seconds: Option<u32>,
+    /// Empty settings remove them.
+    pub settings: Option<Settings>,
+    /// A Custom layout page's new design, already checked.
+    pub design: Option<serde_json::Value>,
+    /// The template the page is recorded as made from.
+    pub template: Option<String>,
 }
 
-/// What [`Store::update_page`] did.
+/// What [`Store::change_page`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageUpdate {
     Updated,
@@ -1164,9 +1167,7 @@ impl Store {
                 now.unix(),
                 page.template,
                 settings_column(page.settings.as_ref()),
-                page.design
-                    .as_ref()
-                    .map(|d| serde_json::to_string(d).expect("serialises")),
+                design_column(page.design.as_ref()),
             ],
         )?;
         if let Some(content) = &page.content {
@@ -1181,56 +1182,39 @@ impl Store {
         Ok(())
     }
 
-    /// Changes a page's title, source, stale time or settings, all or nothing. Changing the source
-    /// drops the stored content, which came from the old source, and resets the stale time to the
-    /// new source's default unless `stale_after_seconds` is given too. New settings replace the old;
-    /// empty ones remove them.
-    pub fn update_page(
+    /// Changes a page, all or nothing. Changing the source drops the stored content, which came from
+    /// the old source, and resets the stale time to the new source's default unless
+    /// `stale_after_seconds` is given too. A new design keeps the last figures if they fit it, and
+    /// drops them if they don't.
+    ///
+    /// `finish` then sees the page with those changes made, inside the transaction, and gives the
+    /// content to store with them, if any. If it refuses, nothing is changed and its error is
+    /// returned. Content the page already has isn't written again, to spare the SD card.
+    pub fn change_page<E: From<StoreError>>(
         &self,
         id: &str,
-        title: Option<&str>,
-        source: Option<Source>,
-        stale_after_seconds: Option<u32>,
-        settings: Option<&Settings>,
-    ) -> Result<PageUpdate, StoreError> {
+        edit: &PageEdit,
+        now: Timestamp,
+        finish: impl FnOnce(&StoredPage) -> Result<Option<StoredContent>, E>,
+    ) -> Result<PageUpdate, E> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let row: Option<(String, Option<String>)> = tx
-            .query_row("SELECT source, feed FROM pages WHERE id = ?1", params![id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
-        let Some((current, feed)) = row else {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::from)?;
+        let done = edit_page(&tx, id, edit)?;
+        if done != PageUpdate::Updated {
+            return Ok(done);
+        }
+        // None for a page this build can't read, such as one with a source it doesn't know.
+        let Some(page) = read_pages(&tx, &ONE_PAGE_SQL, params![id])?.pop() else {
             return Ok(PageUpdate::NoPage);
         };
-        let new_source = source.filter(|s| s.slug() != current);
-        if new_source == Some(Source::Helper) && feed.is_none() {
-            return Ok(PageUpdate::HelperNeedsFeed);
+        if let Some(content) = finish(&page)? {
+            if page.content.as_ref().map(content_columns) != Some(content_columns(&content)) {
+                write_content(&tx, id, &content, now).map_err(StoreError::from)?;
+            }
         }
-        if let Some(t) = title {
-            tx.execute("UPDATE pages SET title = ?1 WHERE id = ?2", params![t, id])?;
-        }
-        if let Some(s) = new_source {
-            tx.execute(
-                "UPDATE pages SET source = ?1, stale_after_seconds = ?2, quality = NULL, updated_at = NULL,
-                                  data = NULL, note = NULL, stored_at = NULL
-                 WHERE id = ?3",
-                params![s.slug(), s.stale_after_seconds(), id],
-            )?;
-        }
-        if let Some(stale) = stale_after_seconds {
-            tx.execute(
-                "UPDATE pages SET stale_after_seconds = ?1 WHERE id = ?2",
-                params![stale, id],
-            )?;
-        }
-        if let Some(settings) = settings {
-            tx.execute(
-                "UPDATE pages SET settings = ?1 WHERE id = ?2",
-                params![settings_column(Some(settings)), id],
-            )?;
-        }
-        tx.commit()?;
+        tx.commit().map_err(StoreError::from)?;
         Ok(PageUpdate::Updated)
     }
 
@@ -1266,39 +1250,6 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
-    }
-
-    /// Stores a page's content, replacing what was there, but only while its source is `source`:
-    /// the check and the write are one transaction. A write that changes nothing is skipped, to
-    /// spare the SD card.
-    pub fn put_content(
-        &self,
-        id: &str,
-        source: Source,
-        content: &StoredContent,
-        now: Timestamp,
-    ) -> Result<ContentWrite, StoreError> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<(String, ContentColumns)> = tx
-            .query_row(
-                "SELECT source, quality, updated_at, data, note FROM pages WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))),
-            )
-            .optional()?;
-        let Some((stored_source, stored)) = row else {
-            return Ok(ContentWrite::NoPage);
-        };
-        if stored_source != source.slug() {
-            return Ok(ContentWrite::SourceChanged);
-        }
-        if stored == content_columns(content) {
-            return Ok(ContentWrite::Unchanged);
-        }
-        write_content(&tx, id, content, now)?;
-        tx.commit()?;
-        Ok(ContentWrite::Written)
     }
 
     /// Writes a helper's content to every page of `feed` whose source is `helper` and whose kind is
@@ -1536,6 +1487,11 @@ fn settings_column(settings: Option<&Settings>) -> Option<String> {
         .map(|s| serde_json::to_string(s).expect("settings serialise"))
 }
 
+/// A design as its column: JSON text, or null when there is none.
+fn design_column(design: Option<&serde_json::Value>) -> Option<String> {
+    design.map(|d| serde_json::to_string(d).expect("serialises"))
+}
+
 /// `2026-11-11T01-02-03Z`: a timestamp that is also a valid file name everywhere.
 pub(crate) fn file_stamp(t: Timestamp) -> String {
     t.to_string().replace(':', "-")
@@ -1560,6 +1516,72 @@ fn write_content(conn: &Connection, id: &str, c: &StoredContent, now: Timestamp)
     conn.execute(
         "UPDATE pages SET quality = ?2, updated_at = ?3, data = ?4, note = ?5, stored_at = ?6 WHERE id = ?1",
         params![id, quality, updated_at, data, note, now.unix()],
+    )
+}
+
+/// Makes a page's changes in the caller's transaction ([`Store::change_page`]).
+fn edit_page(conn: &Connection, id: &str, edit: &PageEdit) -> Result<PageUpdate, StoreError> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row("SELECT source, feed FROM pages WHERE id = ?1", params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let Some((current, feed)) = row else {
+        return Ok(PageUpdate::NoPage);
+    };
+    let new_source = edit.source.filter(|s| s.slug() != current);
+    if new_source == Some(Source::Helper) && feed.is_none() {
+        return Ok(PageUpdate::HelperNeedsFeed);
+    }
+    if let Some(t) = &edit.title {
+        conn.execute("UPDATE pages SET title = ?1 WHERE id = ?2", params![t, id])?;
+    }
+    if let Some(s) = new_source {
+        clear_content(conn, id)?;
+        conn.execute(
+            "UPDATE pages SET source = ?1, stale_after_seconds = ?2 WHERE id = ?3",
+            params![s.slug(), s.stale_after_seconds(), id],
+        )?;
+    }
+    if let Some(stale) = edit.stale_after_seconds {
+        conn.execute(
+            "UPDATE pages SET stale_after_seconds = ?1 WHERE id = ?2",
+            params![stale, id],
+        )?;
+    }
+    if let Some(settings) = &edit.settings {
+        conn.execute(
+            "UPDATE pages SET settings = ?1 WHERE id = ?2",
+            params![settings_column(Some(settings)), id],
+        )?;
+    }
+    if let Some(template) = &edit.template {
+        conn.execute(
+            "UPDATE pages SET template = ?1 WHERE id = ?2",
+            params![template, id],
+        )?;
+    }
+    if let Some(design) = &edit.design {
+        conn.execute(
+            "UPDATE pages SET design = ?1 WHERE id = ?2",
+            params![design_column(Some(design)), id],
+        )?;
+        let page = read_pages(conn, &ONE_PAGE_SQL, params![id])?.pop();
+        let figures = page.and_then(|p| p.content).and_then(|c| c.data);
+        let fits = |figures: &serde_json::Value| layout::fill(&layout::check_design(design)?, figures);
+        if figures.is_some_and(|f| fits(&f).is_err()) {
+            clear_content(conn, id)?;
+        }
+    }
+    Ok(PageUpdate::Updated)
+}
+
+/// Forgets what was last stored for a page.
+fn clear_content(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE pages SET quality = NULL, updated_at = NULL, data = NULL, note = NULL, stored_at = NULL
+         WHERE id = ?1",
+        params![id],
     )
 }
 
@@ -1976,29 +1998,50 @@ mod tests {
         store.add_page(&page, now).unwrap();
         assert_eq!(store.pages().unwrap(), vec![page.clone()]);
         let content = page.content.clone().unwrap();
-        assert_eq!(
+        let stored_at = || -> i64 {
             store
-                .put_content("flights", Source::Manual, &content, now)
-                .unwrap(),
-            ContentWrite::Unchanged
+                .conn()
+                .query_row("SELECT stored_at FROM pages WHERE id = 'flights'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        // The same again isn't written.
+        let later = now.plus_seconds(60);
+        assert_eq!(
+            put_content(&store, "flights", &content, later),
+            PageUpdate::Updated
         );
+        assert_eq!(stored_at(), now.unix());
         let changed = StoredContent {
             data: Some(json!({"flights": []})),
             ..content
         };
         assert_eq!(
-            store
-                .put_content("flights", Source::Manual, &changed, now)
-                .unwrap(),
-            ContentWrite::Written
+            put_content(&store, "flights", &changed, later),
+            PageUpdate::Updated
         );
-        assert_eq!(store.page("flights").unwrap().unwrap().content, Some(changed));
+        assert_eq!(stored_at(), later.unix());
         assert_eq!(
-            store
-                .put_content("nope", Source::Manual, &page.content.clone().unwrap(), now)
-                .unwrap(),
-            ContentWrite::NoPage
+            store.page("flights").unwrap().unwrap().content,
+            Some(changed.clone())
         );
+        assert_eq!(put_content(&store, "nope", &changed, now), PageUpdate::NoPage);
+    }
+
+    /// Stores content whatever the page's source.
+    fn put_content(store: &Store, id: &str, content: &StoredContent, now: Timestamp) -> PageUpdate {
+        store
+            .change_page(id, &PageEdit::default(), now, |_| {
+                Ok::<_, StoreError>(Some(content.clone()))
+            })
+            .unwrap()
+    }
+
+    fn change(store: &Store, id: &str, edit: PageEdit) -> PageUpdate {
+        store
+            .change_page(id, &edit, ts(NOW), |_| Ok::<_, StoreError>(None))
+            .unwrap()
     }
 
     fn text_page(id: &str) -> StoredPage {
@@ -2194,7 +2237,7 @@ mod tests {
     }
 
     #[test]
-    fn content_is_written_only_while_the_page_keeps_its_source() {
+    fn a_change_that_is_refused_at_the_end_changes_nothing() {
         let store = Store::in_memory().unwrap();
         let now = ts(NOW);
         store.add_page(&text_page("a"), now).unwrap();
@@ -2204,20 +2247,80 @@ mod tests {
             data: Some(json!({"text": "Hello"})),
             note: None,
         };
+        put_content(&store, "a", &content, now);
+        let before = store.page("a").unwrap().unwrap();
+        let edit = PageEdit {
+            title: Some("Changed".into()),
+            source: Some(Source::Demo),
+            ..PageEdit::default()
+        };
+        let mut seen = None;
+        let refused = store.change_page("a", &edit, now, |p| {
+            seen = Some(p.clone());
+            Err::<Option<StoredContent>, _>(StoreError::Invalid("no".into()))
+        });
+        assert!(refused.is_err());
+        // It saw the page as it would have been: the old source's content is gone.
+        let seen = seen.unwrap();
         assert_eq!(
-            store.put_content("a", Source::Manual, &content, now).unwrap(),
-            ContentWrite::Written
+            (seen.title.as_str(), seen.source, seen.content),
+            ("Changed", Source::Demo, None)
         );
-        // Its source changed since the caller looked: the write is refused, and nothing changes.
-        store
-            .update_page("a", None, Some(Source::Demo), None, None)
-            .unwrap();
-        assert_eq!(
-            store.put_content("a", Source::Manual, &content, now).unwrap(),
-            ContentWrite::SourceChanged
-        );
-        assert_eq!(store.page("a").unwrap().unwrap().content, None);
+        assert_eq!(store.page("a").unwrap().unwrap(), before);
         assert_eq!(store.page("nope").unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_design_keeps_figures_that_fit_it_and_drops_ones_that_dont() {
+        let store = Store::in_memory().unwrap();
+        let now = ts(NOW);
+        let page = StoredPage {
+            kind: "layout".into(),
+            source: Source::Helper,
+            feed: Some("weather".into()),
+            template: Some("weather/1".into()),
+            settings: json!({"town": "Napier"}).as_object().cloned(),
+            design: Some(json!({"parts": [{"type": "bar", "percent": "{rain}"}]})),
+            ..text_page("weather")
+        };
+        store.add_page(&page, now).unwrap();
+        assert_eq!(store.page("weather").unwrap().unwrap(), page);
+        let figures = StoredContent {
+            quality: DataQuality::ProviderReported,
+            updated_at: Some(now),
+            data: Some(json!({"rain": 40, "sky": "Fine"})),
+            note: Some("Forecast".into()),
+        };
+        put_content(&store, "weather", &figures, now);
+        let replace = |design: &serde_json::Value, template: &str| {
+            let edit = PageEdit {
+                design: Some(design.clone()),
+                template: Some(template.into()),
+                ..PageEdit::default()
+            };
+            assert_eq!(change(&store, "weather", edit), PageUpdate::Updated);
+            store.page("weather").unwrap().unwrap()
+        };
+        // It uses a figure the old one didn't, and wants one that was never sent.
+        let words = json!({"parts": [{"type": "text", "text": "{sky}, {rain}%, {wind} km/h"}]});
+        let after = replace(&words, "weather/2");
+        assert_eq!(
+            after,
+            StoredPage {
+                design: Some(words),
+                template: Some("weather/2".into()),
+                content: Some(figures),
+                ..page.clone()
+            }
+        );
+        let sky_as_a_bar = json!({"parts": [{"type": "bar", "percent": "{sky}"}]});
+        let after = replace(&sky_as_a_bar, "weather/3");
+        assert_eq!(after.content, None);
+        assert_eq!(after.design, Some(sky_as_a_bar));
+        assert_eq!(
+            (after.title, after.feed, after.settings),
+            (page.title, page.feed, page.settings)
+        );
     }
 
     #[test]
@@ -2317,9 +2420,13 @@ mod tests {
         store.add_page(&text_page("bare"), now).unwrap();
         store.add_page(&fed, now).unwrap();
         let to_helper = |id: &str| {
-            store
-                .update_page(id, Some("Changed"), Some(Source::Helper), Some(900), None)
-                .unwrap()
+            let edit = PageEdit {
+                title: Some("Changed".into()),
+                source: Some(Source::Helper),
+                stale_after_seconds: Some(900),
+                ..PageEdit::default()
+            };
+            change(&store, id, edit)
         };
         assert_eq!(to_helper("bare"), PageUpdate::HelperNeedsFeed);
         let p = store.page("bare").unwrap().unwrap();
@@ -2551,12 +2658,11 @@ mod tests {
             CodeUse::Accepted
         );
         let settings = json!({"title": "Pi status"}).as_object().unwrap().clone();
-        assert_eq!(
-            store
-                .update_page("pi-status", None, None, None, Some(&settings))
-                .unwrap(),
-            PageUpdate::Updated
-        );
+        let edit = PageEdit {
+            settings: Some(settings.clone()),
+            ..PageEdit::default()
+        };
+        assert_eq!(change(&store, "pi-status", edit), PageUpdate::Updated);
         assert_eq!(store.page("pi-status").unwrap().unwrap().settings, Some(settings));
     }
 
@@ -2602,19 +2708,24 @@ mod tests {
 
         // New settings replace the old; empty ones remove them; none leaves them be.
         let other = json!({"service": "chatgpt-plus"}).as_object().unwrap().clone();
-        store
-            .update_page("claude-max", Some("Renamed"), None, None, Some(&other))
-            .unwrap();
+        let edit = PageEdit {
+            title: Some("Renamed".into()),
+            settings: Some(other.clone()),
+            ..PageEdit::default()
+        };
+        change(&store, "claude-max", edit);
         let changed = store.page("claude-max").unwrap().unwrap();
         assert_eq!(
             (changed.title.as_str(), changed.settings),
             ("Renamed", Some(other.clone()))
         );
-        store.update_page("claude-max", None, None, None, None).unwrap();
+        change(&store, "claude-max", PageEdit::default());
         assert_eq!(store.page("claude-max").unwrap().unwrap().settings, Some(other));
-        store
-            .update_page("claude-max", None, None, None, Some(&Settings::new()))
-            .unwrap();
+        let edit = PageEdit {
+            settings: Some(Settings::new()),
+            ..PageEdit::default()
+        };
+        change(&store, "claude-max", edit);
         let cleared = store.page("claude-max").unwrap().unwrap();
         assert_eq!(cleared.settings, None);
         assert_eq!(cleared.template.as_deref(), Some("usage-limits/1"));
@@ -2693,6 +2804,92 @@ mod tests {
             .is_err());
         assert!(store.firmware_packages().unwrap().is_empty());
         assert!(store.latest_offers(ts(NOW)).unwrap().is_empty());
+    }
+
+    /// Representative data in the layout schema 6 used.
+    const SCHEMA_6_DATA: &str = include_str!("../tests/fixtures/schema-6-data.sql");
+
+    #[test]
+    fn upgrading_schema_6_keeps_every_row_and_makes_room_for_designs() {
+        /// The columns that only schema 6 and later have, as text.
+        fn firmware_rows(conn: &Connection) -> Vec<String> {
+            let mut out = Vec::new();
+            for sql in [
+                "SELECT id, template, settings FROM pages ORDER BY id",
+                "SELECT id, auto_update FROM devices ORDER BY id",
+                "SELECT * FROM firmware_packages ORDER BY id",
+                "SELECT * FROM firmware_signers ORDER BY key_id",
+                "SELECT id, device_id, package_id, firmware_version, from_version, made_at, made_by, expires_at,
+                        state, reason, reported_version, updated_at, ended_at FROM firmware_offers ORDER BY id",
+            ] {
+                let mut st = conn.prepare(sql).unwrap();
+                let n = st.column_count();
+                let rows = st
+                    .query_map([], |r| {
+                        let cols: Vec<String> = (0..n).map(|i| format!("{:?}", r.get_ref(i).unwrap())).collect();
+                        Ok(cols.join(", "))
+                    })
+                    .unwrap();
+                out.extend(rows.map(Result::unwrap));
+            }
+            out
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.db");
+        let before = {
+            let conn = Connection::open(&path).unwrap();
+            create_at_schema(&conn, 6).unwrap();
+            conn.execute_batch(SCHEMA_6_DATA).unwrap();
+            (untouched_tables(&conn), page_rows(&conn), firmware_rows(&conn))
+        };
+        assert_eq!(before.2.len(), 5 + 3 + 2 + 1 + 3);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let saved = copies(dir.path());
+        assert_eq!(saved.len(), 1);
+        let name = saved[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("hub-before-upgrade-schema-6-"), "{name}");
+        assert_eq!(Store::inspect(&saved[0]).unwrap(), (6, 5, 3));
+        {
+            let conn = store.conn();
+            let after = (untouched_tables(&conn), page_rows(&conn), firmware_rows(&conn));
+            assert_eq!(after, before);
+        }
+
+        // No page has a design, and every page still reads.
+        let pages = store.pages().unwrap();
+        assert_eq!(pages.len(), 5);
+        assert!(pages.iter().all(|p| p.design.is_none()));
+        assert_eq!(pages[0].template.as_deref(), Some("pi-status/1"));
+        let shown = store.display_pages("d-desk").unwrap().unwrap();
+        assert_eq!(shown.len(), 3);
+
+        // The open offer is still open, and the packages and the maker's name still read.
+        assert_eq!(store.firmware_packages().unwrap().len(), 2);
+        let offers = store.latest_offers(ts(NOW)).unwrap();
+        assert!(!offers.is_empty());
+
+        // A setup code from before the upgrade still sets up a display, and tokens keep working.
+        let publisher = crate::secret::hash("dhp_test_maker");
+        assert_eq!(
+            store.credential(&publisher).unwrap().unwrap().role,
+            Role::Publisher
+        );
+        let code = crate::secret::hash("enrol-before-upgrade");
+        assert_eq!(
+            store.use_code(&code, "device-enrol", ts(NOW)).unwrap().0,
+            CodeUse::Accepted
+        );
+
+        // And there is room for a layout page.
+        let weather = StoredPage {
+            kind: "layout".into(),
+            source: Source::Demo,
+            design: Some(json!({"parts": [{"type": "text", "text": "{sky}"}]})),
+            ..text_page("weather")
+        };
+        store.add_page(&weather, ts(NOW)).unwrap();
+        assert_eq!(store.page("weather").unwrap().unwrap(), weather);
     }
 
     fn package(id: &str, device_type: &str, version: &str) -> firmware::PackageRow {

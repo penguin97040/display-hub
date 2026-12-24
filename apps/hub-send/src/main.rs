@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use hub_core::{Clock, SystemClock};
 use hub_protocol::Timestamp;
-use hub_send::{FeedContent, Profile, StoreKind};
+use hub_send::{FeedAccepted, FeedContent, Profile, StoreKind};
 use zeroize::Zeroize;
 
 const TOOL: &str = "hub-send";
@@ -53,7 +53,9 @@ enum Cmd {
     Page {
         /// The feed to send to, as named in the app.
         feed: String,
-        /// The kind of page the data is for: `meter`, `big_number`, `text`, `list` or a custom kind.
+        /// The kind of page the data is for: `meter`, `big_number`, `text`, `list`, `layout` or a custom
+        /// kind. For `layout`, a Custom layout page, the data is a flat list of the figures its design
+        /// names, such as {"rain": 40, "sky": "Fine"}.
         #[arg(long)]
         kind: String,
         /// A file holding the page's data as JSON, or `-` to read it from standard input.
@@ -244,14 +246,30 @@ fn page(
             Err(e) => format!("{feed}: {e}"),
         },
     );
-    let accepted = result?;
+    Ok(sent(feed, kind, &result?))
+}
+
+/// What became of a page body the hub took.
+fn sent(feed: &str, kind: &str, accepted: &FeedAccepted) -> String {
     let mut lines = Vec::new();
     if !accepted.updated.is_empty() {
         lines.push(format!(
-            "Updated {}: {}",
-            plural(accepted.updated.len()),
-            accepted.updated.join(", ")
+            "Sent to {feed}. Updated {}.",
+            plural(accepted.updated.len())
         ));
+    }
+    if !accepted.missing.is_empty() {
+        let shows = match accepted.missing.len() {
+            1 => "It shows a dash",
+            _ => "They show a dash",
+        };
+        lines.push(format!(
+            "The design also wants: {}. {shows}.",
+            accepted.missing.join(", ")
+        ));
+    }
+    if !accepted.unused.is_empty() {
+        lines.push(format!("Not used by the design: {}.", accepted.unused.join(", ")));
     }
     if !accepted.skipped.is_empty() {
         lines.push(format!(
@@ -264,7 +282,7 @@ fn page(
             "The hub accepted it, but no page takes the {feed} feed from a helper yet. See \"Pages for a helper\" in docs/helpers.md."
         ));
     }
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
 fn settings(p: &Profile, feed: &str) -> Result<String, String> {
@@ -326,6 +344,30 @@ mod tests {
             assert!(e.starts_with("the data can't be sent: "), "{e}");
             assert!(e.contains("isn't allowed"), "{e}");
         }
+    }
+
+    #[test]
+    fn it_says_what_the_design_wants_and_doesnt_use() {
+        let mut accepted = FeedAccepted {
+            updated: vec!["weather".into()],
+            skipped: Vec::new(),
+            missing: vec!["wind".into()],
+            unused: vec!["humidity".into()],
+        };
+        assert_eq!(
+            sent("weather", "layout", &accepted),
+            "Sent to weather. Updated 1 page.\nThe design also wants: wind. It shows a dash.\n\
+             Not used by the design: humidity."
+        );
+        accepted.missing.push("sky".into());
+        accepted.unused.clear();
+        accepted.updated.push("weather-2".into());
+        accepted.skipped.push("rain".into());
+        assert_eq!(
+            sent("weather", "layout", &accepted),
+            "Sent to weather. Updated 2 pages.\nThe design also wants: wind, sky. They show a dash.\n\
+             Left alone because they take another kind of page than layout: rain"
+        );
     }
 
     #[test]

@@ -1942,3 +1942,469 @@ async fn template_settings_are_kept_with_pages_and_only_their_helper_reads_them(
     assert_eq!(read.pages.len(), 1);
     r.stop().await;
 }
+
+/// A Custom layout page: words and a colour a helper can choose, a number and a bar.
+fn weather(source: Source) -> NewPage {
+    NewPage {
+        title: "Weather".into(),
+        kind: "layout".into(),
+        source,
+        feed: Some("weather".into()),
+        id: None,
+        stale_after_seconds: None,
+        template: Some("weather/1".into()),
+        settings: None,
+        design: Some(json!({"parts": [
+            {"type": "text", "text": "{sky} in {town}", "colour": "{tint}"},
+            {"type": "number", "value": "{now}", "unit": "°"},
+            {"type": "bar", "percent": "{rain}"}
+        ]})),
+    }
+}
+
+fn figures(data: Value) -> FeedContent {
+    FeedContent {
+        kind: "layout".into(),
+        data,
+        collected_at: None,
+        note: None,
+    }
+}
+
+/// The message of a refusal with this code.
+fn refusal<T: std::fmt::Debug>(r: Result<T, ClientError>, wanted: ErrorCode) -> String {
+    let e = r.unwrap_err();
+    assert_eq!(e.code(), Some(wanted), "{e}");
+    e.to_string()
+}
+
+#[tokio::test]
+async fn a_helper_fills_a_layout_and_every_display_gets_it_drawn_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let c = r.client();
+    let admin = r.admin().await;
+    let (_, display) = enrolled(&r, &admin, "Desk").await;
+    let helper = paired_helper(&r, &admin, "weather").await;
+    let page = c.add_page(&admin, &weather(Source::Helper)).await.unwrap();
+    assert_eq!(page.design, weather(Source::Helper).design);
+
+    let waiting = c.device_snapshot(Some(&display)).await.unwrap();
+    assert_eq!(waiting.pages[0].data, None);
+
+    let sent = json!({"sky": "Fine", "town": "Napier", "now": 18.5, "humidity": 70});
+    let accepted = c
+        .put_feed(&helper, "weather", &figures(sent.clone()))
+        .await
+        .unwrap();
+    assert_eq!(accepted.updated, ["weather"]);
+    assert_eq!(accepted.missing, ["rain"], "not the colour");
+    assert_eq!(accepted.unused, ["humidity"]);
+    let snap = c.device_snapshot(Some(&display)).await.unwrap();
+    assert_eq!(
+        snap.pages[0].data,
+        Some(json!({"parts": [
+            {"type": "text", "text": "Fine in Napier", "colour": null},
+            {"type": "number", "value": 18.5, "unit": "°"},
+            {"type": "bar", "percent": null}
+        ]}))
+    );
+    // The app gets the figures and the design, apart.
+    let stored = c.pages(&admin).await.unwrap().remove(0);
+    assert_eq!(stored.content.unwrap().data, Some(sent.clone()));
+
+    // One bad figure refuses the report, and the page keeps its last figures.
+    let bad = json!({"sky": "Fine", "town": "Napier", "now": 18.5, "rain": 140});
+    let e = refusal(
+        c.put_feed(&helper, "weather", &figures(bad)).await,
+        ErrorCode::BadRequest,
+    );
+    assert!(
+        e.contains("rain: a bar needs a number from 0 to 100, or null."),
+        "{e}"
+    );
+    let tint = json!({"tint": "red"});
+    let e = refusal(
+        c.put_feed(&helper, "weather", &figures(tint)).await,
+        ErrorCode::BadRequest,
+    );
+    assert!(e.contains("tint: use text, quiet, good, warning or bad."), "{e}");
+    assert_eq!(c.device_snapshot(Some(&display)).await.unwrap().pages, snap.pages);
+
+    // A second page of the feed: a figure either uses isn't unused, and if the report breaks either
+    // of them, neither changes.
+    let second = NewPage {
+        design: Some(json!({"parts": [{"type": "bar", "percent": "{humidity}"}]})),
+        ..weather(Source::Helper)
+    };
+    c.add_page(&admin, &second).await.unwrap();
+    let accepted = c
+        .put_feed(&helper, "weather", &figures(sent.clone()))
+        .await
+        .unwrap();
+    assert_eq!(accepted.updated, ["weather", "weather-2"]);
+    assert_eq!((accepted.missing.len(), accepted.unused.len()), (1, 0));
+    let before = c.pages(&admin).await.unwrap();
+    let mut wet = sent;
+    wet["humidity"] = json!("wet");
+    wet["sky"] = json!("Rain");
+    refusal(
+        c.put_feed(&helper, "weather", &figures(wet)).await,
+        ErrorCode::BadRequest,
+    );
+    assert_eq!(c.pages(&admin).await.unwrap(), before);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_helper_cant_send_a_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let c = r.client();
+    let admin = r.admin().await;
+    let helper = paired_helper(&r, &admin, "weather").await;
+    let page = c.add_page(&admin, &weather(Source::Helper)).await.unwrap();
+    let own = json!({"parts": [{"type": "text", "text": "Mine"}]});
+    let e = refusal(
+        c.put_feed(&helper, "weather", &figures(own.clone())).await,
+        ErrorCode::BadRequest,
+    );
+    assert!(e.contains("parts: a list can't be used here."), "{e}");
+    // Nor beside its figures, where the hub doesn't look, nor through the app's own route.
+    let (raw, base) = raw_client(&r);
+    let resp = raw
+        .put(format!("{base}/v1/helper/feeds/weather"))
+        .bearer_auth(&helper)
+        .json(&json!({"kind": "layout", "data": {"now": 1}, "design": own}))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+    let change = PageChange {
+        design: Some(own),
+        ..PageChange::default()
+    };
+    refusal(
+        c.change_page(&helper, "weather", &change).await,
+        ErrorCode::Forbidden,
+    );
+    assert_eq!(c.pages(&admin).await.unwrap()[0].design, page.design);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn a_layout_page_keeps_its_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let c = r.client();
+    let admin = r.admin().await;
+    let typed = "It can't be typed in.";
+
+    // Adding one: it needs a design that holds, a helper or samples, and nothing else has one.
+    let demo = weather(Source::Demo);
+    for (page, why) in [
+        (
+            NewPage {
+                design: None,
+                ..demo.clone()
+            },
+            "A Custom layout page needs a design.",
+        ),
+        (
+            NewPage {
+                kind: "text".into(),
+                ..demo.clone()
+            },
+            "Only a Custom layout page has a design.",
+        ),
+        (
+            NewPage {
+                design: Some(json!({"parts": [{"type": "bar", "percent": 101}]})),
+                ..demo.clone()
+            },
+            "This design can't be used. parts[0].percent: a bar needs a number from 0 to 100, or null.",
+        ),
+        (weather(Source::Manual), typed),
+        (weather(Source::None), typed),
+    ] {
+        let e = refusal(c.add_page(&admin, &page).await, ErrorCode::BadRequest);
+        assert!(e.contains(why), "{e}");
+    }
+    assert!(c.pages(&admin).await.unwrap().is_empty());
+
+    // Sample figures come from the app, checked against the design, and never go stale.
+    let id = c.add_page(&admin, &demo).await.unwrap().id;
+    let good = json!({"sky": "Fine", "rain": 40});
+    let page = c
+        .set_page_content(&admin, &id, &content(good.clone()))
+        .await
+        .unwrap();
+    assert_eq!(page.content.unwrap().data, Some(good));
+    let e = refusal(
+        c.set_page_content(&admin, &id, &content(json!({"rain": "lots"})))
+            .await,
+        ErrorCode::BadRequest,
+    );
+    assert!(e.contains("rain: a bar needs"), "{e}");
+
+    // It never becomes a typed-in page, and a helper's isn't typed into.
+    let to = |source| PageChange {
+        source: Some(source),
+        ..PageChange::default()
+    };
+    for source in [Source::Manual, Source::None] {
+        let e = refusal(
+            c.change_page(&admin, &id, &to(source)).await,
+            ErrorCode::BadRequest,
+        );
+        assert!(e.contains(typed), "{e}");
+    }
+    assert!(c.pages(&admin).await.unwrap()[0].content.is_some());
+    c.change_page(&admin, &id, &to(Source::Helper)).await.unwrap();
+    let e = refusal(
+        c.set_page_content(&admin, &id, &content(json!({"rain": 1})))
+            .await,
+        ErrorCode::Conflict,
+    );
+    assert!(e.contains(typed), "{e}");
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn replacing_a_design_keeps_the_page_and_the_figures_that_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let c = r.client();
+    let admin = r.admin().await;
+    let helper = paired_helper(&r, &admin, "weather").await;
+    let before = c.add_page(&admin, &weather(Source::Helper)).await.unwrap();
+    let sent = json!({"sky": "Fine", "rain": 40});
+    c.put_feed(&helper, "weather", &figures(sent.clone()))
+        .await
+        .unwrap();
+    let change = |design: Value, template: Option<&str>| PageChange {
+        design: Some(design),
+        template: template.map(Into::into),
+        ..PageChange::default()
+    };
+
+    let fits = json!({"parts": [{"type": "text", "text": "{sky}, {wind}"}]});
+    let page = c
+        .change_page(&admin, "weather", &change(fits.clone(), Some("weather/2")))
+        .await
+        .unwrap();
+    assert_eq!(
+        (page.design.as_ref(), page.template.as_deref()),
+        (Some(&fits), Some("weather/2"))
+    );
+    assert_eq!((&page.title, &page.feed), (&before.title, &before.feed));
+    assert_eq!(page.content.unwrap().data, Some(sent));
+
+    // The last figures don't fit this one, so the page waits for the next report.
+    let doesnt = json!({"parts": [{"type": "number", "value": "{sky}"}]});
+    let page = c
+        .change_page(&admin, "weather", &change(doesnt.clone(), Some("weather/3")))
+        .await
+        .unwrap();
+    assert_eq!((page.content, page.design.as_ref()), (None, Some(&doesnt)));
+
+    // A refused change changes nothing.
+    let before = c.pages(&admin).await.unwrap();
+    for (change, why) in [
+        (change(json!({"parts": []}), None), "This design can't be used."),
+        (change(fits.clone(), Some("nope")), "A template id is"),
+        (
+            PageChange {
+                template: Some("weather/4".into()),
+                ..PageChange::default()
+            },
+            "changes only with its design",
+        ),
+    ] {
+        let e = refusal(
+            c.change_page(&admin, "weather", &change).await,
+            ErrorCode::BadRequest,
+        );
+        assert!(e.contains(why), "{e}");
+    }
+    assert_eq!(c.pages(&admin).await.unwrap(), before);
+    add_meter(&c, &admin, "claude-max", Source::Demo).await;
+    let e = refusal(
+        c.change_page(&admin, "claude-max", &change(fits, None)).await,
+        ErrorCode::BadRequest,
+    );
+    assert!(e.contains("Only a Custom layout page has a design."), "{e}");
+    r.stop().await;
+}
+
+/// The hub's own limits on a design and on what it fills in, over the wire.
+#[tokio::test]
+async fn a_design_or_a_filled_page_too_big_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let c = r.client();
+    let admin = r.admin().await;
+    let helper = paired_helper(&r, &admin, "weather").await;
+    let words = |words: String| json!({"type": "text", "text": words});
+    let big = NewPage {
+        design: Some(json!({"parts": vec![words("x".repeat(280)); 7]})),
+        ..weather(Source::Helper)
+    };
+    let e = refusal(c.add_page(&admin, &big).await, ErrorCode::BadRequest);
+    assert!(e.contains("; the most is 2,048."), "{e}");
+
+    let page = NewPage {
+        design: Some(json!({"parts": (0..8).map(|i| words(format!("{{f{i}}}"))).collect::<Vec<_>>()})),
+        ..weather(Source::Helper)
+    };
+    c.add_page(&admin, &page).await.unwrap();
+    let all = |n: usize| {
+        let each = (0..8).map(|i| (format!("f{i}"), json!("x".repeat(n))));
+        figures(Value::Object(each.collect()))
+    };
+    let e = refusal(
+        c.put_feed(&helper, "weather", &all(280)).await,
+        ErrorCode::BadRequest,
+    );
+    assert!(e.contains("With these figures the page is 2,"), "{e}");
+    assert!(e.contains("; the most is 2,200."), "{e}");
+    c.put_feed(&helper, "weather", &all(200)).await.unwrap();
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn private_names_are_refused_in_designs_and_figures() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let c = r.client();
+    let admin = r.admin().await;
+    let helper = paired_helper(&r, &admin, "weather").await;
+    c.add_page(&admin, &weather(Source::Helper)).await.unwrap();
+    let before = c.pages(&admin).await.unwrap();
+    let (raw, base) = raw_client(&r);
+    let private = r#"{"$serde_json::private::RawValue":"{\"type\":\"text\",\"text\":\"Hi\"}"}"#;
+    let design = format!(r#"{{"parts":[{private}]}}"#);
+    for (token, method, path, body) in [
+        (
+            &admin,
+            reqwest::Method::POST,
+            "/v1/admin/pages",
+            format!(r#"{{"title":"New","kind":"layout","source":"demo","design":{design}}}"#),
+        ),
+        (
+            &admin,
+            reqwest::Method::PATCH,
+            "/v1/admin/pages/weather",
+            format!(r#"{{"design":{design}}}"#),
+        ),
+        (
+            &admin,
+            reqwest::Method::PATCH,
+            "/v1/admin/pages/weather",
+            format!(r#"{{"source":"demo","content":{{"data":{private}}}}}"#),
+        ),
+        (
+            &helper,
+            reqwest::Method::PUT,
+            "/v1/helper/feeds/weather",
+            format!(r#"{{"kind":"layout","data":{private}}}"#),
+        ),
+    ] {
+        let resp = raw
+            .request(method, format!("{base}{path}"))
+            .header("content-type", "application/json")
+            .bearer_auth(token)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400, "{path}");
+        let e: hub_protocol::ErrorBody = resp.json().await.unwrap();
+        assert!(
+            e.error.message.contains("a member name starts with"),
+            "{}",
+            e.error.message
+        );
+    }
+    assert_eq!(c.pages(&admin).await.unwrap(), before);
+    r.stop().await;
+}
+
+/// The page editor saves a page's source and content in one request, and a save meant for another
+/// source changes nothing.
+#[tokio::test]
+async fn a_source_and_its_content_are_saved_together_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::parse(NOW);
+    let r = Running::start(dir.path(), &clock).await;
+    let c = r.client();
+    let admin = r.admin().await;
+    add_meter(&c, &admin, "claude-max", Source::Helper).await;
+    let change = |source: Source, c: PageContentInput| PageChange {
+        title: Some("Claude".into()),
+        source: Some(source),
+        content: Some(c),
+        ..PageChange::default()
+    };
+
+    // Content that doesn't fit takes the whole change with it.
+    let before = c.pages(&admin).await.unwrap();
+    let bad = change(Source::Manual, content(json!({"text": "Hi"})));
+    refusal(
+        c.change_page(&admin, "claude-max", &bad).await,
+        ErrorCode::BadRequest,
+    );
+    // So does content for a page that takes none from the app.
+    let helper = change(Source::Helper, content(bar(1.0)));
+    refusal(
+        c.change_page(&admin, "claude-max", &helper).await,
+        ErrorCode::Conflict,
+    );
+    assert_eq!(c.pages(&admin).await.unwrap(), before);
+
+    let good = change(Source::Manual, content(bar(12.0)));
+    let page = c.change_page(&admin, "claude-max", &good).await.unwrap();
+    assert_eq!((page.title.as_str(), page.source), ("Claude", Source::Manual));
+    let stored = page.content.unwrap();
+    assert_eq!(
+        (stored.quality, stored.data),
+        (DataQuality::Manual, Some(bar(12.0)))
+    );
+
+    // Another computer made it a sample page since: what was typed in for it isn't saved as one.
+    let sample = PageChange {
+        source: Some(Source::Demo),
+        ..PageChange::default()
+    };
+    c.change_page(&admin, "claude-max", &sample).await.unwrap();
+    let typed = PageContentInput {
+        expect_source: Some(Source::Manual),
+        ..content(bar(50.0))
+    };
+    let before = c.pages(&admin).await.unwrap();
+    let e = refusal(
+        c.set_page_content(&admin, "claude-max", &typed).await,
+        ErrorCode::Conflict,
+    );
+    assert!(
+        e.contains("This page now takes its figures from somewhere else, so this wasn't saved."),
+        "{e}"
+    );
+    assert_eq!(c.pages(&admin).await.unwrap(), before);
+    let as_sample = PageContentInput {
+        expect_source: Some(Source::Demo),
+        ..typed
+    };
+    let page = c
+        .set_page_content(&admin, "claude-max", &as_sample)
+        .await
+        .unwrap();
+    assert_eq!(page.content.unwrap().quality, DataQuality::Demo);
+    r.stop().await;
+}

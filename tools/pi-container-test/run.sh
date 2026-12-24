@@ -215,7 +215,7 @@ box display-hub-helper run-now pi-status >/dev/null || bad "helper: run-now"
 check "helper: run-now updates the page" test "$before" != "$(page_field pi-status caption)"
 check "helper: list shows it" listed '^pi-status +5min +pi-status +worked'
 check "helper: update replaces its program" box sh -c 'display-hub-helper update pi-status --run /usr/local/share/display-hub/helpers/pi-status >/dev/null && cmp -s /usr/local/share/display-hub/helpers/pi-status /usr/local/lib/display-hub/helpers/pi-status'
-check "helper: logs shows its runs" logged pi-status 'Updated 1 page: pi-status'
+check "helper: logs shows its runs" logged pi-status 'Sent to pi-status\. Updated 1 page\.'
 check "helper: it reaches the hub on loopback" box grep -q '"host": "127.0.0.1"' "$pistate/connection.json"
 token=$(box stat -c '%a %u' "$pistate/token")
 folder=$(box stat -c '%a %u' "$pistate")
