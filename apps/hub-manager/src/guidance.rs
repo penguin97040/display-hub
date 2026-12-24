@@ -7,7 +7,10 @@ use hub_protocol::firmware::ReportReason;
 use hub_protocol::pairing::PairingError;
 use hub_protocol::ErrorCode;
 
-use crate::firmware::{BoardError, InstallError, Phase, Progress, Retry, Signer, SignerKind, Step};
+use crate::firmware::{
+    official_title, BoardError, CheckingIn, DisplayFirmware, InstallError, Phase, Progress, Retry, Signer,
+    SignerKind, Step, UnderWay, LONG_UPDATE_MINUTES,
+};
 use crate::model::{OfficialRoom, OfficialState, PairingHelp, SHELF_KEEPS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -807,11 +810,41 @@ pub fn paused_words(name: &str) -> String {
 }
 
 /// What a display card says beside "Stop waiting" (`Model::update_overdue`).
-pub fn overdue_words(name: &str) -> String {
+pub fn overdue_words(name: &str, at: CheckingIn) -> String {
+    let why = match at {
+        CheckingIn::Silent => format!("{name} may be off or out of Wi-Fi range."),
+        _ => format!("{name} is still checking in, but hasn't said that it finished."),
+    };
     format!(
-        "This is taking longer than usual. {name} may be off or out of Wi-Fi range. If you stop waiting, the \
-         update may still finish."
+        "This has taken more than {LONG_UPDATE_MINUTES} minutes. {why} If you stop waiting, the update may still \
+         finish."
     )
+}
+
+/// A display card's quiet line while an update could be under way (`DisplayFirmware::under_way`) and the
+/// amber "Don't unplug" isn't there to say so. `known` is whether the hub is answering.
+pub fn leave_plugged_in(name: &str, fw: &DisplayFirmware, known: bool) -> Option<String> {
+    let until = "leave it plugged in until it shows its pages again or its card here changes.";
+    let phase = fw.offer.as_ref().map(|(_, phase)| phase)?;
+    Some(match (phase, fw.under_way) {
+        (_, UnderWay::No) | (Phase::Downloading, _) => return None,
+        (Phase::Waiting, _) if !known => {
+            format!("{name} may have started the update since then, so leave it plugged in.")
+        }
+        (Phase::Waiting, _) if fw.checks_in == CheckingIn::Silent => format!(
+            "Check that {name} is switched on and in range of its Wi-Fi, and leave it plugged in. The hub calls \
+             the update off if it isn't finished within 24 hours."
+        ),
+        (Phase::Waiting, _) if fw.paused => {
+            format!("Leave {name} plugged in: the update starts by itself once it can try again.")
+        }
+        (Phase::Waiting, _) => format!("Leave {name} plugged in: the update starts at its next check-in."),
+        (Phase::Going(_), _) => format!("{name} may be part way through, so {until}"),
+        (_, UnderWay::Started) => format!("{name} had started the update, so it may still finish: {until}"),
+        (_, UnderWay::Maybe) => {
+            format!("{name} may have started the update, and then it may still finish: {until}")
+        }
+    })
 }
 
 /// The first sentence of some words, and the rest, for where the first is set apart.
@@ -849,6 +882,15 @@ fn try_again(retry: Option<&Retry>) -> String {
 /// Why an update over Wi-Fi can't be started for now (`Model::can_start_update`).
 pub const UPDATE_NEEDS_HUB: &str = "Updates over Wi-Fi need the hub, which can't be reached.";
 
+/// The same, said when someone had already agreed to one.
+pub fn update_needs_hub() -> Guidance {
+    Guidance::problem(
+        "The update wasn't started",
+        format!("{UPDATE_NEEDS_HUB} Try again when it answers."),
+        Next::None,
+    )
+}
+
 /// The line on a display card for its open or last update, and a sentence under it. `poll` is how soon its
 /// next check-in is due, for a display that is checking in, and `retry` the card's button for the same
 /// package, if it shows one.
@@ -872,7 +914,9 @@ pub fn offer_words(
         ),
         Phase::Downloading => (
             format!("Downloading and installing firmware {v}"),
-            "If it takes longer than 15 minutes, you can stop waiting for it here.".into(),
+            format!(
+                "If it takes longer than {LONG_UPDATE_MINUTES} minutes, you can stop waiting for it here."
+            ),
         ),
         Phase::Installed => (format!("Updated to {v}"), String::new()),
         Phase::RolledBack => {
@@ -882,10 +926,12 @@ pub fn offer_words(
                 .or(running)
                 .unwrap_or("its previous version");
             (
-                "The update didn't work".into(),
+                format!("The update to {v} didn't work"),
                 format!(
                     "This display went back to {back}, with its pages and settings kept. That happens when new \
-                     firmware doesn't start properly or can't reach the hub."
+                     firmware doesn't start properly or can't reach the hub. {} Or leave it: it is working on \
+                     {back}.",
+                    try_again(retry)
                 ),
             )
         }
@@ -952,6 +998,10 @@ pub fn offer_words(
                 "It wasn't finished within 24 hours, so the hub called it off. {}",
                 try_again(retry)
             ),
+        ),
+        Phase::Going(_) => (
+            format!("Updating to firmware {v}"),
+            "The hub gives a step this app doesn't know. Update the app to see it here.".into(),
         ),
         Phase::Unknown(state) => (
             format!("Updating to {v} failed"),
@@ -1039,7 +1089,7 @@ pub fn official_there(version: &str, gone: &[String]) -> Guidance {
 }
 
 fn copied_title(version: &str) -> String {
-    format!("Copied official Display firmware {version} to the hub")
+    format!("Copied {} to the hub", official_title(version))
 }
 
 fn no_longer(gone: &[String]) -> String {
@@ -1051,27 +1101,10 @@ fn no_longer(gone: &[String]) -> String {
 
 fn official_done(title: String, more: String) -> Guidance {
     let detail = format!(
-        "It came with this app.{more} {INSTALLS_NOTHING} A display gets it when you start an update there."
+        "It came with this app.{more} {INSTALLS_NOTHING} A display gets it when you start an update on the \
+         Displays page."
     );
     Guidance::done(title, detail)
-}
-
-/// The app hasn't copied it, as making room for it isn't the app's to decide, or can't be done.
-pub fn official_no_room(version: &str, room: &OfficialRoom) -> Guidance {
-    let next = if *room == OfficialRoom::AllOnOffer {
-        "Then you can copy it in Settings, Advanced."
-    } else {
-        "The app leaves that to you: to copy it, go to Settings, Advanced."
-    };
-    Guidance {
-        tone: Tone::Problem,
-        title: format!("Official Display firmware {version} isn't on the hub yet"),
-        detail: format!(
-            "It came with this app. {} {next} {INSTALLS_NOTHING}",
-            room_words(room)
-        ),
-        next: Next::None,
-    }
 }
 
 /// What copying it does to the other packages on the hub.
@@ -1096,13 +1129,14 @@ pub fn official_hint(state: &OfficialState, room: &OfficialRoom) -> Option<Strin
         OfficialState::Settled => return None,
         OfficialState::CopiedBefore => {
             "This version came with the app. Firmware that has been removed from the hub stays off it, so the app \
-             won't copy this there by itself. You can copy it here."
+             won't copy it back by itself. You can copy it with this button."
         }
         OfficialState::NoRoom if *room == OfficialRoom::AllOnOffer => "This version came with the app.",
         OfficialState::NoRoom => "This version came with the app, which leaves copying it to you.",
+        OfficialState::Copying => "This version came with the app, which is copying it to the hub now.",
         OfficialState::GaveUp => {
-            "This version came with the app, which tried twice to copy it and couldn't. You can copy it here, or the \
-             app tries again after it is next started."
+            "This version came with the app, which tried twice to copy it and couldn't. You can copy it with this \
+             button, or the app tries again after it is next started."
         }
         OfficialState::Waiting | OfficialState::Now => {
             "This version came with the app, which copies it to the hub by itself when nothing else is going on."
@@ -1117,13 +1151,25 @@ pub fn official_hint(state: &OfficialState, room: &OfficialRoom) -> Option<Strin
 pub fn official_trouble(why: &Guidance, state: &OfficialState) -> String {
     let again = matches!(state, OfficialState::Waiting | OfficialState::Now);
     let next = if again {
-        " It tries once more by itself."
+        " The app tries once more by itself."
     } else {
         ""
     };
-    format!(
-        "The app's last try didn't work. {}. {}{next}",
-        why.title, why.detail
+    // Once it has given up, the words before this say so.
+    let first = if *state == OfficialState::GaveUp {
+        ""
+    } else {
+        "The app's last try didn't work. "
+    };
+    format!("{first}{}. {}{next}", why.title, why.detail)
+}
+
+/// The hub went quiet while the app's own copy was being sent.
+pub fn copy_cut_short() -> Guidance {
+    Guidance::problem(
+        "The hub stopped answering part way",
+        "The connection may have dropped, or the hub may have been busy.",
+        Next::None,
     )
 }
 
@@ -1138,7 +1184,7 @@ pub fn official_not_saved(why: &str) -> Guidance {
         "Couldn't save on this PC",
         format!(
             "The app couldn't note that this hub has had its official Display firmware. If you remove that from the hub, \
-             the app may copy it again after it is next started. {why}"
+             the app may copy it again after it is next started. Nothing was installed on a display. {why}"
         ),
         Next::None,
     )

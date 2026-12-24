@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use hub_client::usb::{UsbDisplay, UsbError};
 use hub_client::ClientError;
-use hub_core::api::{FirmwarePackageView, PublisherInvite, PublisherView, SignerView};
+use hub_core::api::{DisplayView, FirmwarePackageView, PublisherInvite, PublisherView, SignerView};
 use hub_core::model::clean_title;
 use hub_protocol::firmware::BundleFirmware;
 use hub_protocol::provisioning::{Bundle, Wifi};
@@ -17,8 +17,8 @@ use zeroize::Zeroizing;
 use super::{minutes, Busy, Confirm, EnrolStage, Model, Op, PackageSays, Refresh, Replaced, Route, Watch};
 use crate::field::{Field, FieldId};
 use crate::firmware::{
-    self, bundle_firmware, display_firmware, friendly_title, Bundled, DisplayFirmware, Loaded, Phase, Plan,
-    Progress, ProgressCell, Signer, SignerKind,
+    self, bundle_firmware, display_firmware, friendly_title, title_in_sentence, Bundled, CheckingIn,
+    DisplayFirmware, Loaded, Phase, Plan, Progress, ProgressCell, Signer, SignerKind,
 };
 use crate::forms::FormError;
 use crate::guidance::{self, signer_phrase, Guidance, Next, Tone};
@@ -26,9 +26,9 @@ use crate::guidance::{self, signer_phrase, Guidance, Next, Tone};
 /// How often the open app checks the hub while a display has an update on offer.
 pub const FIRMWARE_WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// How long a display spends on a download before it gives up and says so (`firmware/main/update.h`). One
-/// that has been at an update for longer without a word may have lost its power or its Wi-Fi.
-const DOWNLOAD_LIMIT_SECONDS: i64 = 15 * 60;
+/// How late a check-in may be before the app stops saying when the next is due: the hub is asked only now and
+/// then, and a check-in takes a moment itself.
+const CHECK_IN_SLACK_SECONDS: i64 = 60;
 
 /// The firmware lists from the hub. `None` in [`Refresh`] when the hub doesn't have them (an older
 /// hub, without signed updates).
@@ -205,10 +205,15 @@ pub struct PackageRow {
 }
 
 impl PackageRow {
-    /// "Official Display Hub firmware 0.1.1", or for another maker's the device type it gives, quoted
+    /// "Official Display firmware 0.1.1", or for another maker's the device type it gives, quoted
     /// as everywhere: a package can't name itself.
     pub fn title(&self) -> String {
         friendly_title(&self.signer, &self.device_type, &self.version)
+    }
+
+    /// The same inside a sentence.
+    pub fn title_in_sentence(&self) -> String {
+        title_in_sentence(&self.signer, &self.device_type, &self.version)
     }
 
     /// Whether the app offers it for an install over USB.
@@ -341,8 +346,21 @@ impl Model {
             d,
             self.shelf().map(|s| s.packages.as_slice()),
             self.signer_labels(),
-            self.check_in(d, now).online,
+            self.checking_in(d, now),
         ))
+    }
+
+    /// The one place that works out how lately a display checked in, for its updates. "Online" allows for
+    /// several missed check-ins; saying when the next is due allows for none.
+    fn checking_in(&self, d: &DisplayView, now: Instant) -> CheckingIn {
+        if !self.check_in(d, now).online {
+            return CheckingIn::Silent;
+        }
+        let due = i64::from(self.poll_seconds()) + CHECK_IN_SLACK_SECONDS;
+        match d.last_seen_at.zip(self.hub_now(now)) {
+            Some((at, now)) if at.seconds_until(now) <= due => CheckingIn::OnTime,
+            _ => CheckingIn::Late,
+        }
     }
 
     /// How many displays have an update waiting for someone to start it.
@@ -350,7 +368,7 @@ impl Model {
         self.displays()
             .iter()
             .filter_map(|d| self.display_firmware(&d.id, now))
-            .filter(|fw| fw.available.is_some() && !fw.updating())
+            .filter(|fw| fw.offerable().is_some())
             .count()
     }
 
@@ -382,7 +400,8 @@ impl Model {
             b.loaded.checked.manifest.device_type == info.device_type
                 && firmware::compare_versions(b.version(), running) == Some(std::cmp::Ordering::Greater)
         });
-        fw.signed_by.is_some() && fw.available.is_none() && !fw.updating() && !newer_here
+        let newer_there = fw.available.is_some() || fw.refused_newer;
+        fw.signed_by.is_some() && !newer_there && fw.can_be_offered() && !newer_here
     }
 
     /// Whether the app should check the hub more often: an update is on offer.
@@ -466,7 +485,7 @@ impl Model {
         }
         self.confirm = Some(Confirm::RemovePackage {
             id: id.to_string(),
-            title: p.title(),
+            title: p.title_in_sentence(),
             detail,
         });
     }
@@ -489,12 +508,12 @@ impl Model {
     /// when it last answered. Not while the hub can't be reached: how it is going isn't known then, and
     /// nothing can be stopped.
     pub fn update_overdue(&self, fw: &DisplayFirmware) -> bool {
-        let (true, Some(r), Some((offer, Phase::Downloading))) =
+        let (true, Some(r), Some((offer, Phase::Downloading | Phase::Going(_)))) =
             (self.can_start_update(), &self.last, &fw.offer)
         else {
             return false;
         };
-        offer.updated_at.seconds_until(r.status.now) > DOWNLOAD_LIMIT_SECONDS
+        offer.updated_at.seconds_until(r.status.now) > firmware::LONG_UPDATE_MINUTES * 60
     }
 
     /// When an update started now would begin on a display.
@@ -504,7 +523,7 @@ impl Model {
                 "{name} has used up its update attempts for now, so it waits about 4 hours switched on \
                  before it installs it."
             )
-        } else if fw.checks_in {
+        } else if fw.checks_in == CheckingIn::OnTime {
             format!(
                 "The update starts at {name}'s next check-in, within {}.",
                 self.poll_text()
@@ -522,7 +541,10 @@ impl Model {
         if !self.can_start_update() {
             return;
         }
-        let Some(fw) = self.display_firmware(display, now) else {
+        let Some(fw) = self
+            .display_firmware(display, now)
+            .filter(DisplayFirmware::can_be_offered)
+        else {
             return;
         };
         let Some(choice) = fw
@@ -540,10 +562,9 @@ impl Model {
             .clone()
             .unwrap_or_else(|| "the version it has now".into());
         let official = choice.signer.kind == SignerKind::Official;
-        let mut detail = self.update_begins(&name, &fw);
-        if official {
-            detail.push_str("\n\nIt's official Display Hub firmware, signed with the project's own key.");
-        }
+        let begins = self.update_begins(&name, &fw);
+        let vouched = official
+            .then(|| "It's official Display firmware, signed with the project's own key.".to_string());
         let fallback = format!("If the update doesn't work, {name} goes back to {current} by itself.");
         let signed = (!official).then(|| {
             format!(
@@ -594,7 +615,8 @@ impl Model {
             display: display.to_string(),
             package: package.to_string(),
             title,
-            detail,
+            begins,
+            vouched,
             fallback,
             signed,
             says: PackageSays {
@@ -607,13 +629,19 @@ impl Model {
 
     pub fn cancel_offer(&mut self, display: &str) -> Option<Op> {
         let name = self.display_name(display);
+        let d = self.displays().iter().find(|d| d.id == display);
+        let offer = d.and_then(|d| d.firmware.as_ref()?.offer.as_ref());
+        let done = if offer.is_some_and(|o| firmware::phase(o) != Phase::Waiting) {
+            format!(
+                "Stopped waiting for {name}. It had started, so it may still finish: leave it plugged in until it \
+                 shows its pages again."
+            )
+        } else {
+            // It may have started since the hub last answered, and then the hub can't stop it.
+            format!("Cancelled the update for {name}. If {name} had already started it, it may still finish.")
+        };
         self.start(
-            Busy::Saving {
-                // It may have started since the hub last answered, and then the hub can't stop it.
-                done: format!(
-                    "Cancelled the update for {name}. If {name} had already started it, it may still finish."
-                ),
-            },
+            Busy::Saving { done },
             Op::CancelOffer {
                 display: display.to_string(),
             },
@@ -628,6 +656,9 @@ impl Model {
         package: String,
         second: Option<(String, String)>,
     ) -> Option<Op> {
+        if !self.can_start_update() {
+            return self.problem(guidance::update_needs_hub());
+        }
         if let Some((title, detail)) = second {
             self.confirm = Some(Confirm::UpdateAgain {
                 display,
@@ -641,6 +672,9 @@ impl Model {
     }
 
     pub(super) fn offer(&mut self, display: String, package: String) -> Option<Op> {
+        if !self.can_start_update() {
+            return self.problem(guidance::update_needs_hub());
+        }
         let name = self.display_name(&display);
         let version = self
             .firmware_packages()
@@ -1243,9 +1277,9 @@ impl Model {
         }
     }
 
-    pub(super) fn uploaded(&mut self, p: &FirmwarePackageView, new: bool) {
+    pub(super) fn uploaded(&mut self, p: &FirmwarePackageView, new: bool, gone: Option<String>) {
         let signer = self.signer(&p.signer_key_id);
-        let title = friendly_title(&signer, &p.device_type, &p.firmware_version);
+        let title = title_in_sentence(&signer, &p.device_type, &p.firmware_version);
         let mut detail = format!(
             "Signed by {}. {}",
             signer_phrase(&signer),
@@ -1257,11 +1291,8 @@ impl Model {
         );
         detail.push(' ');
         detail.push_str(guidance::INSTALLS_NOTHING);
-        if let Some(gone) = &p.evicted {
-            detail.push_str(&format!(
-                " To make room, the hub removed {}.",
-                firmware::package_title(&gone.device_type, &gone.firmware_version)
-            ));
+        if let Some(gone) = gone {
+            detail.push_str(&format!(" To make room, the hub removed {gone}."));
         }
         self.notice = Some(Guidance::done(
             if new {
@@ -1297,6 +1328,7 @@ pub(super) mod tests {
     use super::super::tests::{connected, page, ts};
     use super::*;
     use crate::firmware::tests::usb_package;
+    use crate::firmware::UnderWay;
     use crate::firmware::{BoardError, InstallError, Step};
     use crate::model::{Failure, Outcome, PortNews, Section, SettingsTab};
     use hub_core::api::{DisplayFirmware as HubFirmware, DisplayView, FirmwareOfferView};
@@ -1478,7 +1510,12 @@ pub(super) mod tests {
             .iter()
             .filter(|r| !r.damaged)
             .all(PackageRow::for_usb_install));
-        let f = firmware::display_firmware(&m.displays()[0], Some(m.firmware_packages()), &[], false);
+        let f = firmware::display_firmware(
+            &m.displays()[0],
+            Some(m.firmware_packages()),
+            &[],
+            firmware::CheckingIn::Silent,
+        );
         assert!(f.available.is_none());
         let others: Vec<&str> = f.others.iter().map(|o| o.version.as_str()).collect();
         assert_eq!(others, ["1.1.0"]);
@@ -1542,7 +1579,13 @@ pub(super) mod tests {
         let signed = |m: &mut Model| {
             m.ask_update("d", &"a".repeat(64), now);
             match m.confirm.take() {
-                Some(Confirm::Update { signed, detail, .. }) => (signed, detail),
+                Some(c @ Confirm::Update { .. }) => {
+                    let detail = c.question().1;
+                    let Confirm::Update { signed, .. } = c else {
+                        unreachable!()
+                    };
+                    (signed, detail)
+                }
                 other => panic!("{other:?}"),
             }
         };
@@ -1559,7 +1602,7 @@ pub(super) mod tests {
         let (warning, detail) = signed(&mut m);
         assert_eq!(warning, None);
         assert!(
-            detail.ends_with("It's official Display Hub firmware, signed with the project's own key."),
+            detail.ends_with("It's official Display firmware, signed with the project's own key."),
             "{detail}"
         );
     }
@@ -1633,18 +1676,19 @@ pub(super) mod tests {
         let o = offer("rolled_back", None);
         let (title, detail) =
             crate::guidance::offer_words(&Phase::RolledBack, &o, Some("1.2.0"), Some("5 minutes"), None);
-        assert_eq!(title, "The update didn't work");
+        assert_eq!(title, "The update to 1.3.0-beta.1 didn't work");
         assert_eq!(
             detail,
             "This display went back to 1.2.0, with its pages and settings kept. That happens when new firmware \
-             doesn't start properly or can't reach the hub."
+             doesn't start properly or can't reach the hub. To try again, add its package to the hub again. Or \
+             leave it: it is working on 1.2.0."
         );
         let words = |p: Phase| crate::guidance::offer_words(&p, &o, Some("1.2.0"), Some("5 minutes"), None);
         assert_eq!(
             words(Phase::Waiting).0,
             "Waiting for its next check-in, within 5 minutes"
         );
-        let minutes = format!("longer than {} minutes", DOWNLOAD_LIMIT_SECONDS / 60);
+        let minutes = format!("longer than {} minutes", firmware::LONG_UPDATE_MINUTES);
         assert!(words(Phase::Downloading).1.contains(&minutes));
         // For a display that isn't checking in, no time is given.
         let (title, _) = crate::guidance::offer_words(&Phase::Waiting, &o, Some("1.2.0"), None, None);
@@ -1758,6 +1802,7 @@ pub(super) mod tests {
         m.begin_label(&"k".repeat(64));
         for bad in [
             "Official Display Hub firmware",
+            "official display firmware",
             "official-display hub",
             "The OFFICIAL Display-Hub build",
         ] {
@@ -1878,7 +1923,7 @@ pub(super) mod tests {
         let n = m.notice.as_ref().unwrap();
         assert_eq!(n.title, "Added \"desk\" 1.4.0 to the hub");
         assert!(
-            n.detail.contains("To make room, the hub removed \"desk\" 1.1.0."),
+            n.detail.contains("To make room, the hub removed \"desk\" 1.1.0 (signed by the key the hub calls \"Kea Displays\")."),
             "{}",
             n.detail
         );
@@ -2968,8 +3013,12 @@ pub(super) mod tests {
             assert!(!(m.update_overdue(&fw) && fw.can_cancel()), "one or the other");
             m.update_overdue(&fw)
         };
-        assert!(!at(&mut m, "downloading", "2026-11-10T19:45:00Z"), "15 minutes");
-        assert!(at(&mut m, "downloading", "2026-11-10T19:44:59Z"), "and longer");
+        assert!(!at(&mut m, "downloading", "2026-11-10T19:40:00Z"), "20 minutes");
+        assert!(at(&mut m, "downloading", "2026-11-10T19:39:59Z"), "and longer");
+        assert!(
+            at(&mut m, "verifying", "2026-11-10T19:39:59Z"),
+            "a later hub's step"
+        );
         assert!(!at(&mut m, "offered", "2026-11-10T19:00:00Z"), "still waiting");
         assert!(!at(&mut m, "installed", "2026-11-10T19:00:00Z"));
         m.online = Some(false);
@@ -3002,6 +3051,243 @@ pub(super) mod tests {
         m.online = Some(true);
         m.ask_update("d", &"c".repeat(64), now);
         assert!(m.confirm.is_some());
+    }
+
+    /// An offer that ended at 19:58, a minute before the display's last check-in.
+    fn ended(version: &str, state: &str, reason: Option<&str>) -> FirmwareOfferView {
+        FirmwareOfferView {
+            package_id: "c".repeat(64),
+            reason: reason.map(Into::into),
+            ended_at: Some(ts("2026-11-10T19:58:00Z")),
+            ..offered(version, state)
+        }
+    }
+
+    #[test]
+    fn a_package_the_display_refused_isnt_offered_to_it_again() {
+        let (mut m, now) = with_firmware();
+        for reason in hub_protocol::firmware::ReportReason::ALL {
+            let refused = reason.is_refusal();
+            let state = if refused { "refused" } else { "failed" };
+            let said = serde_json::to_value(reason).unwrap();
+            give_offer(&mut m, ended("1.3.0-beta.1", state, said.as_str()));
+            let fw = m.display_firmware("d", now).unwrap();
+            assert_eq!(fw.offerable().is_none(), refused, "{reason:?}");
+            assert_eq!(m.updates_waiting(now), usize::from(!refused), "{reason:?}");
+            let listed: Vec<&str> = fw.others.iter().map(|o| o.version.as_str()).collect();
+            assert_eq!(listed, ["1.1.0"], "nor is it under the other versions");
+            m.ask_update("d", &"c".repeat(64), now);
+            assert_eq!(m.confirm.take().is_none(), refused, "{reason:?}");
+            assert!(!m.up_to_date("d", now), "a newer one exists all the same");
+        }
+        // The one it refused only: another package is offered as ever.
+        give_offer(&mut m, ended("1.3.0-beta.1", "refused", Some("bad_signature")));
+        let shelf = m.last.as_mut().unwrap().firmware.as_mut().unwrap();
+        shelf.packages.push(package("e", "1.4.0", "k"));
+        let fw = m.display_firmware("d", now).unwrap();
+        assert_eq!(fw.offerable().unwrap().version, "1.4.0");
+        // Other firmware put on over USB since may well take it.
+        m.last.as_mut().unwrap().firmware.as_mut().unwrap().packages.pop();
+        let mut o = ended("1.3.0-beta.1", "refused", Some("bad_signature"));
+        o.reported_version = Some("1.1.0".into());
+        give_offer(&mut m, o);
+        assert!(m.display_firmware("d", now).unwrap().offerable().is_some());
+    }
+
+    #[test]
+    fn an_update_could_be_under_way_until_the_display_checks_in_after_it_was_called_off() {
+        let (mut m, now) = with_firmware();
+        let at = |m: &mut Model, o: FirmwareOfferView, seen: Option<&str>| {
+            give_offer(m, o);
+            m.last.as_mut().unwrap().displays[0].last_seen_at = seen.map(ts);
+            let fw = m.display_firmware("d", now).unwrap();
+            (fw.under_way, fw.offerable().is_some())
+        };
+        let (before, after) = (Some("2026-11-10T19:55:00Z"), Some("2026-11-10T19:59:00Z"));
+        let v = "1.3.0-beta.1";
+        assert_eq!(
+            at(&mut m, offered(v, "offered"), before),
+            (UnderWay::Maybe, false)
+        );
+        assert_eq!(
+            at(&mut m, offered(v, "downloading"), before),
+            (UnderWay::Started, false)
+        );
+        assert_eq!(
+            at(&mut m, offered(v, "verifying"), before),
+            (UnderWay::Started, false)
+        );
+        // Called off before the display said anything, and after it said that it was starting: only that
+        // report gives its version.
+        let mut o = ended(v, "cancelled", Some("by_admin"));
+        assert_eq!(at(&mut m, o.clone(), before), (UnderWay::Maybe, true));
+        assert_eq!(at(&mut m, o.clone(), None), (UnderWay::Maybe, true));
+        assert_eq!(at(&mut m, o.clone(), after), (UnderWay::No, true));
+        o.reported_version = Some("1.2.0".into());
+        assert_eq!(at(&mut m, o.clone(), before), (UnderWay::Started, false));
+        assert_eq!(m.updates_waiting(now), 0);
+        m.ask_update("d", &"c".repeat(64), now);
+        assert!(m.confirm.is_none());
+        // A display doesn't check in while it downloads, so once it does, that is over.
+        assert_eq!(at(&mut m, o, after), (UnderWay::No, true));
+        for state in [
+            "installed",
+            "failed",
+            "refused",
+            "rolled_back",
+            "expired",
+            "exploded",
+        ] {
+            assert_eq!(
+                at(&mut m, ended(v, state, None), before).0,
+                UnderWay::No,
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_state_from_a_later_hub_is_an_update_going_on_not_a_failure() {
+        let (mut m, now) = with_firmware();
+        give_offer(&mut m, offered("1.3.0-beta.1", "verifying"));
+        let fw = m.display_firmware("d", now).unwrap();
+        assert!(fw.updating() && fw.offerable().is_none() && !fw.can_cancel());
+        assert_eq!((m.updates_waiting(now), m.updates_under_way(now)), (0, 1));
+        let (offer, phase) = fw.offer.as_ref().unwrap();
+        let (title, _) = guidance::offer_words(phase, offer, None, None, None);
+        assert_eq!(title, "Updating to firmware 1.3.0-beta.1");
+        assert!(guidance::leave_plugged_in("D", &fw, true)
+            .unwrap()
+            .contains("plugged in"));
+    }
+
+    #[test]
+    fn the_card_says_to_leave_a_display_plugged_in_whenever_it_may_be_updating() {
+        let (mut m, now) = with_firmware();
+        let mut words = |o: FirmwareOfferView, seen: &str, known| {
+            give_offer(&mut m, o);
+            m.last.as_mut().unwrap().displays[0].last_seen_at = Some(ts(seen));
+            let fw = m.display_firmware("d", now).unwrap();
+            guidance::leave_plugged_in("D", &fw, known).unwrap_or_default()
+        };
+        let waiting = || offered("1.3.0-beta.1", "offered");
+        assert_eq!(
+            words(waiting(), "2026-11-10T19:59:00Z", true),
+            "Leave D plugged in: the update starts at its next check-in."
+        );
+        // It may have checked in since the hub was last heard from.
+        assert_eq!(
+            words(waiting(), "2026-11-10T19:59:00Z", false),
+            "D may have started the update since then, so leave it plugged in."
+        );
+        let silent = words(waiting(), "2026-11-10T17:00:00Z", true);
+        assert!(
+            silent.contains("switched on and in range of its Wi-Fi") && silent.contains("24 hours"),
+            "{silent}"
+        );
+        let mut off = ended("1.3.0-beta.1", "cancelled", Some("by_admin"));
+        let until = "leave it plugged in until it shows its pages again or its card here changes.";
+        let maybe = words(off.clone(), "2026-11-10T19:57:00Z", true);
+        assert!(
+            maybe.contains("may have started") && maybe.ends_with(until),
+            "{maybe}"
+        );
+        off.reported_version = Some("1.2.0".into());
+        let started = words(off.clone(), "2026-11-10T19:57:00Z", true);
+        assert!(
+            started.contains("had started") && started.ends_with(until),
+            "{started}"
+        );
+        assert_eq!(words(off, "2026-11-10T19:59:00Z", true), "", "it is over");
+        // The amber warning has this one.
+        assert_eq!(
+            words(
+                offered("1.3.0-beta.1", "downloading"),
+                "2026-11-10T19:55:00Z",
+                true
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_long_update_says_out_of_range_only_of_a_display_that_is_silent() {
+        let silent = guidance::overdue_words("D", CheckingIn::Silent);
+        assert!(silent.contains("off or out of Wi-Fi range"), "{silent}");
+        for at in [CheckingIn::OnTime, CheckingIn::Late] {
+            let words = guidance::overdue_words("D", at);
+            assert!(
+                words.contains("still checking in") && !words.contains("out of"),
+                "{words}"
+            );
+            assert!(
+                words.starts_with("This has taken more than 20 minutes."),
+                "{words}"
+            );
+        }
+    }
+
+    #[test]
+    fn stopping_a_wait_calls_the_offer_off_and_says_it_had_started() {
+        let (mut m, _) = with_firmware();
+        give_offer(&mut m, offered("1.3.0-beta.1", "downloading"));
+        assert!(matches!(m.cancel_offer("d"), Some(Op::CancelOffer { display }) if display == "d"));
+        let Some(Busy::Saving { done }) = &m.busy else {
+            panic!("{:?}", m.busy)
+        };
+        assert_eq!(
+            done,
+            "Stopped waiting for D. It had started, so it may still finish: leave it plugged in until it shows \
+             its pages again."
+        );
+    }
+
+    #[test]
+    fn a_display_that_missed_a_check_in_is_online_but_given_no_time() {
+        let (mut m, now) = with_firmware();
+        let mut at = |seen: &str| {
+            m.last.as_mut().unwrap().displays[0].last_seen_at = Some(ts(seen));
+            let online = m.check_in(&m.displays()[0], now).online;
+            m.ask_update("d", &"c".repeat(64), now);
+            let words = m.confirm.take().unwrap().question().1;
+            let on_time = m.display_firmware("d", now).unwrap().checks_in;
+            (online, words.contains("within 5 minutes"), on_time)
+        };
+        assert_eq!(at("2026-11-10T19:54:30Z"), (true, true, CheckingIn::OnTime));
+        assert_eq!(at("2026-11-10T19:53:00Z"), (true, false, CheckingIn::Late));
+        assert_eq!(at("2026-11-10T19:44:00Z"), (false, false, CheckingIn::Silent));
+    }
+
+    #[test]
+    fn the_done_notice_gives_a_silent_display_no_time() {
+        let (mut m, now) = with_firmware();
+        m.last.as_mut().unwrap().displays[0].last_seen_at = Some(ts("2026-11-10T18:00:00Z"));
+        m.ask_update("d", &"c".repeat(64), now);
+        m.confirm_yes();
+        assert!(matches!(m.confirm_yes(), Some(Op::OfferFirmware { .. })));
+        let Some(Busy::Offering { done }) = &m.busy else {
+            panic!("{:?}", m.busy)
+        };
+        assert!(
+            done.contains("hasn't heard from D lately") && !done.contains("within 5 minutes"),
+            "{done}"
+        );
+    }
+
+    #[test]
+    fn an_update_agreed_to_after_the_hub_went_away_isnt_started_and_says_why() {
+        for yeses in [1, 2] {
+            let (mut m, now) = with_firmware();
+            m.ask_update("d", &"c".repeat(64), now);
+            if yeses == 2 {
+                m.confirm_yes();
+            }
+            m.online = Some(false);
+            assert!(m.confirm_yes().is_none());
+            assert!(m.busy.is_none() && m.confirm.is_none());
+            let n = m.notice.as_ref().expect("why");
+            assert!(n.detail.contains("can't be reached"), "{n:?}");
+        }
     }
 
     #[test]

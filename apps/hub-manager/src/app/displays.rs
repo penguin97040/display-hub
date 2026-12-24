@@ -8,7 +8,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 use hub_core::api::DisplayView;
 
 use super::{nz_date, Manager, Over};
-use crate::firmware::{DisplayFirmware, Phase, Trust};
+use crate::firmware::{CheckingIn, DisplayFirmware, Phase, Trust};
 use crate::guidance;
 use crate::kit::icon::Icon;
 use crate::kit::preview::{preview, size_at, Place, Screen, Showing, Status};
@@ -419,7 +419,8 @@ impl Manager {
         if fw.updating() {
             return self.updating_band(d, fw, window, cx);
         }
-        let state = if fw.available.is_some() {
+        let offerable = fw.offerable();
+        let state = if offerable.is_some() {
             Some(pill(Tone::Warn, "Update available"))
         } else if self.model.up_to_date(&d.id, Instant::now()) {
             Some(pill(Tone::Good, "Up to date"))
@@ -434,13 +435,13 @@ impl Manager {
         };
         // Each on one line, so a version is never left alone on the next.
         let mut facts = vec![format!("Installed {version}.")];
-        if let Some(a) = &fw.available {
+        if let Some(a) = offerable {
             facts.push(format!("Available {}.", a.version));
         } else if let Some(at) = fw.updated_over_wifi() {
             facts.push(format!("Updated {} over Wi-Fi.", nz_date(at)));
         }
         let facts = facts.into_iter().map(|f| text::muted(f).whitespace_nowrap());
-        let update = fw.available.as_ref().map(|a| {
+        let update = offerable.map(|a| {
             let (display, package) = (d.id.clone(), a.package_id.clone());
             Button::main(format!("update-{}", d.id), "Update over Wi-Fi")
                 .icon(Icon::Wifi)
@@ -467,10 +468,12 @@ impl Manager {
                 )
                 .children(update),
         );
-        if fw.available.is_some() && !self.model.can_start_update() {
+        if offerable.is_some() && !self.model.can_start_update() {
             out = out.child(text::small(guidance::UPDATE_NEEDS_HUB).pt(px(8.0)));
         }
         out = out.children(self.firmware_ended(d, fw));
+        let plugged = guidance::leave_plugged_in(&d.name, fw, self.model.online != Some(false));
+        out = out.children(plugged.map(|words| text::small(words).pt(px(8.0))));
         if fw.pause_matters() {
             out = out.child(paused(&d.name).pt(px(8.0)));
         }
@@ -532,9 +535,11 @@ impl Manager {
             return div();
         };
         let waiting = *phase == Phase::Waiting;
-        let step = usize::from(!waiting);
+        let downloading = *phase == Phase::Downloading;
+        // A step this app doesn't know is no part of its strip.
+        let step = (waiting || downloading).then(|| usize::from(!waiting));
         let known = self.model.online != Some(false);
-        let poll = fw.checks_in.then(|| self.model.poll_text());
+        let poll = (fw.checks_in == CheckingIn::OnTime).then(|| self.model.poll_text());
         let (title, detail) = if known {
             guidance::offer_words(phase, offer, fw.version.as_deref(), poll.as_deref(), None)
         } else {
@@ -546,34 +551,42 @@ impl Manager {
         } else {
             title
         };
-        let at = format!("step {} of {UPDATE_STEPS}", step + 1);
+        let at = step.map_or(String::new(), |step| {
+            format!(", step {} of {UPDATE_STEPS}", step + 1)
+        });
         let out = band(
             FIRMWARE,
             Some(aside(if known {
-                format!("Updating, {at}")
+                format!("Updating{at}")
             } else {
-                format!("Was updating, {at}")
+                format!("Was updating{at}")
             })),
         )
-        .child(text::body(title))
-        .child(step_strip(UPDATE_STEPS, step).mt(px(8.0)).mb(px(12.0)));
+        .child(text::body(title).when(step.is_none(), |d| d.pb(px(8.0))))
+        .children(step.map(|step| step_strip(UPDATE_STEPS, step).mt(px(8.0)).mb(px(12.0))));
         let warning = Notice::warning(
             format!("Don't unplug {} or turn it off.", d.name),
             "It restarts by itself when it's done.",
         );
-        let out = out.when(!waiting, |out| {
-            out.child(warning.draw(format!("updating-{}", d.id)))
-        });
+        let plugged = guidance::leave_plugged_in(&d.name, fw, known);
+        let out = out
+            .when(downloading, |out| {
+                out.child(warning.draw(format!("updating-{}", d.id)))
+            })
+            .children(plugged.map(|words| text::small(words).pb(px(8.0))));
         if !known {
             // Nor can it be cancelled without the hub.
             return out.child(
                 text::small("How it is going now isn't known until the hub answers.")
-                    .when(!waiting, |d| d.pt(px(10.0))),
+                    .when(downloading, |d| d.pt(px(10.0))),
             );
         }
         let overdue = self.model.update_overdue(fw);
         if !fw.can_cancel() && !overdue {
-            return out.child(text::small(format!("You can close this app. {detail}")).pt(px(10.0)));
+            return out.child(
+                text::small(format!("You can close this app. {detail}"))
+                    .when(downloading, |d| d.pt(px(10.0))),
+            );
         }
         let display = d.id.clone();
         let cancel = Button::secondary(
@@ -588,7 +601,7 @@ impl Manager {
         })
         .draw(self, window, cx);
         let words = if overdue {
-            text::small(guidance::overdue_words(&d.name))
+            text::small(guidance::overdue_words(&d.name, fw.checks_in))
         } else if fw.paused {
             paused(&d.name)
         } else {
@@ -601,7 +614,7 @@ impl Manager {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .when(!waiting, |d| d.pt(px(10.0)))
+                .when(downloading, |d| d.pt(px(10.0)))
                 .child(words.flex_1().min_w_0())
                 .child(cancel),
         )

@@ -29,6 +29,7 @@ use hub_templates::Template;
 use usage::{clean_percent, Service};
 
 use crate::field::{Field, FieldId};
+use crate::firmware::official_title;
 use crate::forms::{FormError, HelperPageForm, TemplateForm};
 use crate::guidance::{self, Doing, Guidance, Next, Tone};
 use crate::settings::SavedHub;
@@ -483,13 +484,20 @@ pub enum Confirm {
         title: String,
         detail: String,
     },
+    /// Copy the official firmware to a hub that removes `gone` to make room.
+    CopyOfficial {
+        version: String,
+        gone: String,
+    },
     /// Update a display. `second` is the further question for an older version or a pre-release.
     Update {
         display: String,
         package: String,
         title: String,
-        /// When it starts, and that it is official firmware if it is.
-        detail: String,
+        /// When it starts.
+        begins: String,
+        /// That it is official firmware, if it is.
+        vouched: Option<String>,
         /// What happens if it goes wrong.
         fallback: String,
         /// Who signed it, by name and then fingerprint, unless it is official firmware.
@@ -634,7 +642,28 @@ impl Confirm {
             Confirm::RemovePackage { title, detail, .. } => {
                 (format!("Remove {title}?"), detail.clone(), "Remove package")
             }
-            Confirm::Update { title, detail, .. } => (title.clone(), detail.clone(), "Update display"),
+            Confirm::Update {
+                title,
+                begins,
+                vouched,
+                ..
+            } => {
+                let words: Vec<&str> = [Some(begins), vouched.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect();
+                (title.clone(), words.join("\n\n"), "Update display")
+            }
+            Confirm::CopyOfficial { version, gone } => (
+                format!("Copy {} to the hub?", official_title(version)),
+                format!(
+                    "The hub keeps {SHELF_KEEPS} versions for each kind of display, so it removes {gone} to make \
+                     room for this one. Displays already running that keep it. {}",
+                    guidance::INSTALLS_NOTHING
+                ),
+                "Copy and remove",
+            ),
             Confirm::UpdateAgain { title, detail, .. } => (title.clone(), detail.clone(), "Install anyway"),
             Confirm::RevokePublisher { label, .. } => (
                 format!("Remove the publisher {label}?"),
@@ -2890,6 +2919,7 @@ impl Model {
                 self.stop_setup(&name, unsure);
                 None
             }
+            Confirm::CopyOfficial { .. } => self.upload_bundled(),
             Confirm::RemovePackage { id, title, .. } => {
                 let done = format!("Removed {title} from the hub.");
                 self.start(Busy::Saving { done }, Op::RemoveFirmware { id })
@@ -3309,11 +3339,13 @@ impl Model {
                 new,
                 refresh,
             }) => {
+                // Named by the shelf from before it went.
+                let gone = package.evicted.as_ref().map(|gone| self.named_gone(gone));
                 unreadable = self.take_refresh_opt(refresh, now);
                 if busy == Some(Busy::CopyingOfficial) {
                     self.official_copied(&package, new);
                 } else {
-                    self.uploaded(&package, new);
+                    self.uploaded(&package, new, gone);
                 }
             }
             Ok(Outcome::PublisherInvite { invite, refresh }) => {

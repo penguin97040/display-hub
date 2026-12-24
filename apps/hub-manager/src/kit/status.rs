@@ -236,17 +236,16 @@ fn step(id: &SharedString, i: usize, name: &str, now: usize, circle: f32) -> Sta
 /// The strip of `steps` parts above or below an update's current step, counted from 0. The words
 /// beside it say which step it is.
 pub fn step_strip(steps: usize, now: usize) -> Div {
-    div().flex().gap(px(4.0)).children((0..steps).map(|i| {
+    let part = |colour| {
         div()
-            .flex_1()
             .h(px(SIZE_STEP_STRIP))
             .rounded(px(SIZE_STEP_STRIP / 2.0))
-            .bg(c(if i < now {
-                GOOD_SOLID
-            } else if i == now {
-                MAIN_FILL
-            } else {
-                SURFACE_RAISED
-            }))
+            .bg(c(colour))
+    };
+    div().flex().gap(px(4.0)).children((0..steps).map(move |i| {
+        part(if i < now { GOOD_SOLID } else { SURFACE_RAISED })
+            .flex_1()
+            // Half filled, so that the last step doesn't read as finished while it is going on.
+            .when(i == now, |d| d.child(part(MAIN_FILL).w(relative(0.5))))
     }))
 }

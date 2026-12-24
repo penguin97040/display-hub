@@ -7,7 +7,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 
 use super::dialogs::{column, maker_note, signed_by};
 use super::{nz_date, FieldId, Manager};
-use crate::firmware::{hardware_words, SignerKind};
+use crate::firmware::{self, hardware_words, SignerKind};
 use crate::guidance::{self, size_text};
 use crate::kit::icon::Icon;
 use crate::kit::tokens::*;
@@ -15,7 +15,7 @@ use crate::kit::{
     card, card_body, field_key, heading, list_row, pill, section_head, text, Button, Dialog, TextField, Tone,
     Width,
 };
-use crate::model::{KeyRow, OfficialRoom, PackageRow, Picked};
+use crate::model::{KeyRow, OfficialRoom, PackageRow, Picked, SHELF_KEEPS};
 
 impl Manager {
     /// Opens the system's file picker, then hands the chosen file to the model.
@@ -102,7 +102,7 @@ impl Manager {
         for (i, p) in rows.into_iter().enumerate() {
             let id = p.id.clone();
             let remove = Button::secondary(format!("fw-remove-{id}"), "Remove")
-                .spoken(format!("Remove {}", p.title()))
+                .spoken(format!("Remove {}", p.title_in_sentence()))
                 .small()
                 .enabled(idle)
                 .on_click(move |this: &mut Self, _, _| this.model.ask_remove_package(&id))
@@ -132,13 +132,13 @@ impl Manager {
         let official = official.map(|b| b.version().to_string()).map(|version| {
             Button::secondary(
                 "fw-add-official",
-                format!("Copy official firmware {version} to the hub"),
+                format!("Copy {} to the hub", firmware::official_title(&version)),
             )
             .icon(Icon::Plus)
             // The hub would refuse it.
             .enabled(idle && room != OfficialRoom::AllOnOffer)
             .on_click(|this: &mut Self, _, cx| {
-                let op = this.model.upload_bundled();
+                let op = this.model.ask_copy_official();
                 this.run(op, cx);
             })
             .draw(self, window, cx)
@@ -147,12 +147,12 @@ impl Manager {
             div()
                 .flex()
                 .flex_col()
-                .child(text::small(
-                    "The hub keeps a copy of each display firmware version, so displays can update over Wi-Fi. The app \
-                     checks a file before it goes to the hub, and each display checks it again with its own keys. \
-                     Nothing installs until you start an update on a \
-                     display.",
-                ))
+                .child(text::small(format!(
+                    "The hub keeps up to {SHELF_KEEPS} versions of the firmware for each kind of display, so \
+                     displays can update over Wi-Fi. The app checks a file before it goes to the hub, and each \
+                     display checks it again with its own keys. Nothing installs until you start an update on a \
+                     display."
+                )))
                 .child(list)
                 .child(
                     div()

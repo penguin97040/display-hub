@@ -8,9 +8,10 @@
 
 use std::cmp::Ordering;
 
-use hub_core::api::FirmwarePackageView;
+use hub_client::ClientError;
+use hub_core::api::{EvictedPackage, FirmwarePackageView};
 
-use super::{Busy, EnrolStage, Failure, Model, Op};
+use super::{Busy, Confirm, EnrolStage, Failure, Model, Op};
 use crate::firmware::{self, SignerKind};
 use crate::guidance::{self, Doing, Guidance};
 use crate::settings::OfficialCopied;
@@ -33,8 +34,6 @@ pub struct Official {
     failures: u8,
     /// Why the last try failed.
     trouble: Option<Guidance>,
-    /// The owner has been told, in this run, that there is no room for it.
-    told_full: bool,
     /// What the hub held as the app's own copy set off, to see what went to make room.
     before: Vec<FirmwarePackageView>,
     /// Said once nothing else needs the notice's place.
@@ -52,6 +51,8 @@ pub enum OfficialState {
     NoRoom,
     /// Trying failed too often in this run.
     GaveUp,
+    /// The app is copying it now.
+    Copying,
     /// The app copies it once nothing else is going on.
     Waiting,
     /// The app may copy it now.
@@ -94,6 +95,9 @@ impl Model {
         }
         if self.official_copied_before() {
             return OfficialState::CopiedBefore;
+        }
+        if self.busy == Some(Busy::CopyingOfficial) {
+            return OfficialState::Copying;
         }
         if matches!(
             self.official_room(),
@@ -166,11 +170,21 @@ impl Model {
 
     /// A package as a sentence about the official firmware names it.
     fn named(&self, p: &FirmwarePackageView) -> String {
-        if self.signer(&p.signer_key_id).kind == SignerKind::Official {
-            format!("official {}", p.firmware_version)
-        } else {
-            let title = firmware::package_title(&p.device_type, &p.firmware_version);
-            format!("{title} from another maker")
+        let signer = self.signer(&p.signer_key_id);
+        let title = firmware::title_in_sentence(&signer, &p.device_type, &p.firmware_version);
+        match signer.kind {
+            SignerKind::Official => title,
+            // Its maker picks the device type, which can look like the project's own.
+            _ => format!("{title} (signed by {})", guidance::signer_words(&signer)),
+        }
+    }
+
+    /// The same for one the hub has just removed, from the shelf as the app last saw it.
+    pub(super) fn named_gone(&self, gone: &EvictedPackage) -> String {
+        let shelf = self.firmware_packages();
+        match shelf.iter().find(|p| p.package_id == gone.package_id) {
+            Some(p) => self.named(p),
+            None => firmware::package_title(&gone.device_type, &gone.firmware_version),
         }
     }
 
@@ -179,6 +193,8 @@ impl Model {
         self.setup_step().is_none()
             && self.confirm.is_none()
             && !self.form_in_dialog()
+            && self.fw.label_edit.is_none()
+            && self.changed_pages().is_empty()
             && self.pending_firmware.is_none()
             && !matches!(self.enrol.stage, EnrolStage::Installing { .. })
     }
@@ -209,6 +225,20 @@ impl Model {
         );
         self.fw.official.unsaved = false;
         self.start(Busy::SavingOfficial, Op::SaveOfficial { hub, package })
+    }
+
+    /// The button that copies it: asks first if the hub would remove something to make room.
+    pub fn ask_copy_official(&mut self) -> Option<Op> {
+        match self.official_room() {
+            OfficialRoom::Free => self.upload_bundled(),
+            OfficialRoom::Replaces(gone) | OfficialRoom::PushesOut(gone) => {
+                let version = self.bundled()?.version().to_string();
+                self.confirm = Some(Confirm::CopyOfficial { version, gone });
+                None
+            }
+            // The hub would refuse it, and the words beside the button say why.
+            OfficialRoom::AllOnOffer => None,
+        }
     }
 
     /// The person is adding it: what the app's own tries came to is over.
@@ -274,6 +304,8 @@ impl Model {
         o.failures += 1;
         self.refreshed_at = None;
         self.fw.official.trouble = Some(match f {
+            // Whether the hub can be reached is the top bar's to say, and it may well answer again by now.
+            Failure::Client(ClientError::Unreachable(_) | ClientError::Timeout) => guidance::copy_cut_short(),
             Failure::Client(e) => guidance::from_client(e, Doing::Uploading, &self.address()),
             Failure::Store(d) => guidance::from_store(d, Doing::Uploading),
             other => guidance::not_copied(words_of(other)),
@@ -293,26 +325,12 @@ impl Model {
         };
     }
 
-    /// Says what the app has done by itself, or why it hasn't, once nothing needs the notice's place.
+    /// Says what the app has done by itself, once nothing needs the notice's place. That it hasn't, for want of
+    /// room, is said only beside the button: nobody asked for it, and it would come back at every start.
     pub(super) fn tell_official(&mut self) {
-        if self.notice.is_some() || !self.nothing_open() {
-            return;
+        if self.notice.is_none() && self.nothing_open() {
+            self.notice = self.fw.official.to_say.take();
         }
-        if let Some(said) = self.fw.official.to_say.take() {
-            self.notice = Some(said);
-            return;
-        }
-        if self.fw.official.told_full || !self.fw.official.shelf_read {
-            return;
-        }
-        if self.official_state() != OfficialState::NoRoom {
-            return;
-        }
-        let room = self.official_room();
-        self.fw.official.told_full = true;
-        self.notice = self
-            .bundled()
-            .map(|b| guidance::official_no_room(b.version(), &room));
     }
 }
 
@@ -328,9 +346,9 @@ fn words_of(f: &Failure) -> &str {
 mod tests {
     use std::time::Instant;
 
-    use hub_client::ClientError;
-    use hub_core::api::EvictedPackage;
+    use hub_core::model::Source;
 
+    use super::super::tests::{connected, page};
     use super::super::updates::tests::{package, with_firmware};
     use super::*;
     use crate::firmware::tests::usb_package;
@@ -401,6 +419,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(m.copy_official_due().is_none(), "one at a time");
+        assert_eq!(m.official_state(), OfficialState::Copying);
+        let hint = guidance::official_hint(&m.official_state(), &m.official_room()).unwrap();
+        assert!(hint.contains("is copying it to the hub now"), "{hint}");
         copied(&mut m, &hub, None);
         let n = m.notice.clone().unwrap();
         assert_eq!(n.title, "Copied official Display firmware 1.0.0 to the hub");
@@ -533,10 +554,44 @@ mod tests {
         m.open_publisher();
         waits(&mut m, "a form");
         m.close_publisher();
+        m.begin_label(&"k".repeat(64));
+        waits(&mut m, "a key's name being typed");
+        m.cancel_label();
         m.needs_pairing = true;
         assert!(m.copy_official_due().is_none(), "pairing again");
         m.needs_pairing = false;
         assert_eq!(m.official_state(), OfficialState::Now);
+    }
+
+    #[test]
+    fn nothing_is_copied_while_a_page_has_changes_that_arent_saved() {
+        let (mut m, hub) = app(vec![]);
+        let page = connected(vec![page("note", Source::Manual)]).0;
+        let mut hub = hub;
+        hub.pages = page.last.unwrap().pages;
+        see(&mut m, &hub);
+        m.begin_edit("note", Instant::now());
+        assert_eq!(m.official_state(), OfficialState::Now, "nothing typed yet");
+        m.edit.as_mut().unwrap().title.set("Half a new na");
+        assert_eq!(m.official_state(), OfficialState::Waiting);
+        assert!(m.copy_official_due().is_none());
+    }
+
+    #[test]
+    fn copying_by_hand_asks_only_if_something_goes() {
+        let (mut m, hub) = app(vec![]);
+        see(&mut m, &hub);
+        assert!(matches!(m.ask_copy_official(), Some(Op::UploadLoaded { .. })));
+        assert!(m.confirm.is_none());
+        // Even an older official one is named first.
+        let (mut m, hub) = app(full(older_official("a", "0.7.0")));
+        see(&mut m, &hub);
+        assert!(m.ask_copy_official().is_none());
+        let (_, detail, _) = m.confirm.as_ref().unwrap().question();
+        assert!(
+            detail.contains("removes official Display firmware 0.7.0"),
+            "{detail}"
+        );
     }
 
     /// Three packages for the display the official firmware is for, and one for another. `lowest` is the one
@@ -568,7 +623,10 @@ mod tests {
         let old = older_official("a", "0.7.0");
         let (mut m, mut hub) = app(full(old.clone()));
         see(&mut m, &hub);
-        assert_eq!(m.official_room(), OfficialRoom::Replaces("official 0.7.0".into()));
+        assert_eq!(
+            m.official_room(),
+            OfficialRoom::Replaces("official Display firmware 0.7.0".into())
+        );
         assert_eq!(m.official_state(), OfficialState::Now);
         assert!(m.notice.is_none() && m.copy_official_due().is_some());
         hub.firmware.as_mut().unwrap().packages.remove(1);
@@ -577,7 +635,7 @@ mod tests {
         assert_eq!(n.title, "Copied official Display firmware 1.0.0 to the hub");
         assert!(
             n.detail
-                .contains("It replaced official 0.7.0, which no display was being offered."),
+                .contains("It replaced official Display firmware 0.7.0, which no display was being offered."),
             "{n:?}"
         );
     }
@@ -587,19 +645,27 @@ mod tests {
         let theirs = package("a", "0.7.0", "k");
         let (mut m, hub) = app(full(theirs.clone()));
         see(&mut m, &hub);
-        let name = "\"desk\" 0.7.0 from another maker";
+        let name = "\"desk\" 0.7.0 (signed by the key the hub calls \"Kea Displays\")";
         assert_eq!(m.official_room(), OfficialRoom::PushesOut(name.into()));
         assert_eq!(m.official_state(), OfficialState::NoRoom);
         assert!(m.copy_official_due().is_none());
-        let n = m.notice.take().unwrap();
-        assert!(
-            n.detail.contains(name) && n.detail.contains("Settings, Advanced"),
-            "{n:?}"
-        );
+        // Nobody asked for it, so only the words beside the button say so, at first and later.
+        assert!(m.notice.is_none(), "{:?}", m.notice);
         see(&mut m, &hub);
-        assert!(m.notice.is_none(), "said once");
-        // By hand it goes, and the hub's answer says what went.
-        assert!(m.upload_bundled().is_some());
+        assert!(m.notice.is_none(), "{:?}", m.notice);
+        let hint = guidance::official_hint(&m.official_state(), &m.official_room()).unwrap();
+        assert!(
+            hint.contains(name) && hint.contains("leaves copying it to you"),
+            "{hint}"
+        );
+        // By hand it goes, once the owner has agreed to what goes with it.
+        assert!(m.ask_copy_official().is_none(), "asks first");
+        let (title, detail, action) = m.confirm.as_ref().unwrap().question();
+        assert_eq!(title, "Copy official Display firmware 1.0.0 to the hub?");
+        assert!(detail.contains(&format!("removes {name}")), "{detail}");
+        assert!(detail.contains("installs nothing"), "{detail}");
+        assert_eq!(action, "Copy and remove");
+        assert!(matches!(m.confirm_yes(), Some(Op::UploadLoaded { .. })));
         copied(&mut m, &hub, evicted(&theirs));
         assert!(m.notice.take().unwrap().detail.contains("removed \"desk\" 0.7.0"));
 
@@ -612,7 +678,10 @@ mod tests {
         // Nor is one it can't tell to be older the app's to replace.
         let (mut m, hub) = app(full(older_official("a", "")));
         see(&mut m, &hub);
-        assert_eq!(m.official_room(), OfficialRoom::PushesOut("official ".into()));
+        assert_eq!(
+            m.official_room(),
+            OfficialRoom::PushesOut("official Display firmware ".into())
+        );
         assert!(m.copy_official_due().is_none());
     }
 
@@ -628,7 +697,10 @@ mod tests {
         // Or an official one, which may go.
         hub.firmware.as_mut().unwrap().packages[2] = older_official("c", "0.8.0");
         see(&mut m, &hub);
-        assert_eq!(m.official_room(), OfficialRoom::Replaces("official 0.8.0".into()));
+        assert_eq!(
+            m.official_room(),
+            OfficialRoom::Replaces("official Display firmware 0.8.0".into())
+        );
         for p in &mut hub.firmware.as_mut().unwrap().packages {
             p.offered_to = vec!["d".into()];
         }
@@ -647,10 +719,10 @@ mod tests {
         for (answered, words) in [
             (
                 true,
-                "It replaced \"desk\" 0.8.0 from another maker, which no display was being offered.",
+                "It replaced \"desk\" 0.8.0 (signed by the key the hub calls \"Kea Displays\"), which no display was being offered.",
             ),
             // The hub's answer names nothing, but its shelf has one fewer.
-            (false, "The hub no longer has \"desk\" 0.8.0 from another maker."),
+            (false, "The hub no longer has \"desk\" 0.8.0 (signed by the key the hub calls \"Kea Displays\")."),
         ] {
             let (mut m, mut hub) = app(full(older_official("a", "0.7.0")));
             see(&mut m, &hub);
@@ -678,7 +750,8 @@ mod tests {
         see(&mut m, &with);
         let n = m.notice.unwrap();
         assert!(
-            n.detail.contains("The hub no longer has official 0.7.0."),
+            n.detail
+                .contains("The hub no longer has official Display firmware 0.7.0."),
             "{n:?}"
         );
     }
@@ -712,7 +785,8 @@ mod tests {
                 Some(true),
                 "the next check says whether the hub is there"
             );
-            assert_eq!(m.official_trouble().unwrap().title, "Can't reach the hub");
+            let why = m.official_trouble().unwrap();
+            assert!(!why.title.contains("reach"), "the hub is there: {why:?}");
             assert!(m.copy_official_due().is_none(), "never straight away");
             assert!(m.save_official_due().is_none(), "not recorded as done");
             assert_eq!(m.official_state() == OfficialState::GaveUp, left == 0);
@@ -790,7 +864,9 @@ mod tests {
         m.finish(Err(Failure::Settings("disk full".into())), Instant::now());
         let n = m.notice.take().unwrap();
         assert!(
-            n.detail.contains("disk full") && n.detail.contains("copy it again"),
+            n.detail.contains("disk full")
+                && n.detail.contains("copy it again")
+                && n.detail.contains("Nothing was installed on a display"),
             "{n:?}"
         );
         see(&mut m, &with);

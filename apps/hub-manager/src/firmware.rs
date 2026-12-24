@@ -44,6 +44,7 @@ pub struct Signer {
     pub kind: SignerKind,
 }
 
+/// What the app calls the keys built into it. The packages they sign are [`friendly_title`]'s.
 pub const OFFICIAL_NAME: &str = "Official Display Hub firmware";
 pub const UNKNOWN_NAME: &str = "Unknown maker";
 
@@ -72,8 +73,13 @@ pub fn fingerprint(key_id: &str) -> String {
         .join("-")
 }
 
-/// Whether the owner may not call a key this, as the hub compares it (the hub refuses it too).
-pub use firmware_package::label::reserved_label;
+/// Whether the owner may not call a key this: what the hub refuses, and the name the app gives official
+/// packages ([`friendly_title`]).
+pub fn reserved_label(label: &str) -> bool {
+    let letters = label.chars().filter(|c| c.is_alphanumeric());
+    let plain: String = letters.flat_map(char::to_lowercase).collect();
+    firmware_package::label::reserved_label(label) || plain.contains("officialdisplayfirmware")
+}
 
 /// Names a key: official keys first, then the owner's label, then "Unknown maker".
 pub fn signer(key_id: &str, labels: &[SignerView]) -> Signer {
@@ -330,14 +336,16 @@ pub enum Phase {
     /// `package_missing`).
     Cancelled(String),
     Expired,
-    /// A state this app doesn't know, which counts as a failure.
+    /// A state this app doesn't know, which hasn't ended: a later hub may have more steps than this one.
+    Going(String),
+    /// A state this app doesn't know that has ended, which counts as a failure.
     Unknown(String),
 }
 
 impl Phase {
     /// Whether the offer is still open, so it can be cancelled and the app keeps checking.
     pub fn is_open(&self) -> bool {
-        matches!(self, Phase::Waiting | Phase::Downloading)
+        matches!(self, Phase::Waiting | Phase::Downloading | Phase::Going(_))
     }
 
     pub fn is_problem(&self) -> bool {
@@ -365,8 +373,35 @@ pub fn phase(offer: &FirmwareOfferView) -> Phase {
         "rolled_back" => Phase::RolledBack,
         "cancelled" => Phase::Cancelled(offer.reason.clone().unwrap_or_default()),
         "expired" => Phase::Expired,
+        other if offer.ended_at.is_none() => Phase::Going(other.to_string()),
         other => Phase::Unknown(other.to_string()),
     }
+}
+
+/// How long after a display says it is starting an update someone may stop waiting for it. One that goes well
+/// can take about 20 minutes: up to 15 for the download (`firmware/main/update.h`), then a restart and up to
+/// 5 more (`DH_FW_TRIAL_SECONDS`) before the new firmware reports. Sooner would call a healthy one late.
+pub const LONG_UPDATE_MINUTES: i64 = 20;
+
+/// How lately a display checked in, for what the app says about its updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckingIn {
+    /// As often as it should, so when its next check-in is due can be said.
+    OnTime,
+    /// It has missed one, though the app still calls it online.
+    Late,
+    /// The app doesn't call it online: it has missed several, or the hub can't be reached.
+    Silent,
+}
+
+/// Whether an update could be going on in a display, by its open or last offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnderWay {
+    No,
+    /// It may have started since the hub last heard from it.
+    Maybe,
+    /// It said that it was starting, and nothing since says it is over.
+    Started,
 }
 
 /// Everything a display card says about firmware.
@@ -387,11 +422,15 @@ pub struct DisplayFirmware {
     pub offer: Option<(FirmwareOfferView, Phase)>,
     /// The hub doesn't do signed updates (an older hub).
     pub hub_unaware: bool,
+    /// Whether it could be updating now. The card's words about leaving it plugged in, and whether it is
+    /// offered another update, go by this.
+    pub under_way: UnderWay,
+    /// It has refused a version newer than the one it runs, so it isn't up to date.
+    pub refused_newer: bool,
     /// The display has used up its update attempts for now (`attempts_left` is 0). It tries again
     /// by itself after a few hours switched on. Offers are still allowed; they wait.
     pub paused: bool,
-    /// It is checking in as often as it should, so when its next check-in is due can be said.
-    pub checks_in: bool,
+    pub checks_in: CheckingIn,
 }
 
 /// Which button on a display card would try an offer's package again.
@@ -409,6 +448,17 @@ impl DisplayFirmware {
         self.offer.as_ref().is_some_and(|(_, phase)| phase.is_open())
     }
 
+    /// Whether an update may be offered to it now: none is on its way, and none it had started could still be
+    /// going on.
+    pub fn can_be_offered(&self) -> bool {
+        !self.updating() && self.under_way != UnderWay::Started
+    }
+
+    /// The update to offer now, if there is one.
+    pub fn offerable(&self) -> Option<&Choice> {
+        self.available.as_ref().filter(|_| self.can_be_offered())
+    }
+
     /// The display itself has started on the update, and says so on its screen. An offer that only
     /// waits is something it hasn't heard of yet.
     pub fn started(&self) -> bool {
@@ -417,7 +467,7 @@ impl DisplayFirmware {
 
     /// Whether it matters that updates are paused: one is waiting to start, or could be started.
     pub fn pause_matters(&self) -> bool {
-        self.paused && (self.available.is_some() || self.updating())
+        self.paused && (self.offerable().is_some() || self.updating())
     }
 
     /// Whether calling the update off is worth offering: only before the display says it has started. After
@@ -468,6 +518,42 @@ pub fn accepts(d: &DisplayView, p: &FirmwarePackageView) -> bool {
         && p.image_size <= fw.slot_bytes
 }
 
+/// Whether a package is worth offering to a display: it passes the checks above, and this display hasn't
+/// already refused that very package, which it would only do again. (A refusal is about what the package is.
+/// A download that failed isn't one.) The card, its menu's list of versions and the question all get their
+/// choices from here. Firmware put on over USB since then may take what the last one refused.
+pub fn worth_offering(d: &DisplayView, p: &FirmwarePackageView) -> bool {
+    let offer = d.firmware.as_ref().and_then(|f| f.offer.as_ref());
+    let refused = offer.is_some_and(|o| o.package_id == p.package_id && refused_by_this_firmware(d, o));
+    accepts(d, p) && !refused
+}
+
+/// Whether what the display runs now refused this offer, for a reason that trying again can't change.
+fn refused_by_this_firmware(d: &DisplayView, offer: &FirmwareOfferView) -> bool {
+    let runs = d.device.as_ref().map(|i| &i.firmware_version);
+    let same = offer.reported_version.as_ref().is_none_or(|v| Some(v) == runs);
+    same && matches!(phase(offer), Phase::Refused(r) if r.is_refusal())
+}
+
+/// Whether an update could be going on in a display. It doesn't check in while it downloads and installs one,
+/// so once it has checked in after an offer was called off, that is over.
+fn under_way(offer: &FirmwareOfferView, last_seen: Option<Timestamp>) -> UnderWay {
+    match phase(offer) {
+        Phase::Waiting => UnderWay::Maybe,
+        Phase::Downloading | Phase::Going(_) => UnderWay::Started,
+        Phase::Cancelled(_) => {
+            let seen_since = offer.ended_at.zip(last_seen).is_some_and(|(end, at)| at > end);
+            match (seen_since, &offer.reported_version) {
+                (true, _) => UnderWay::No,
+                // It gives its version with its first report, that it is starting.
+                (false, Some(_)) => UnderWay::Started,
+                (false, None) => UnderWay::Maybe,
+            }
+        }
+        _ => UnderWay::No,
+    }
+}
+
 /// The update a card shows first, from the packages newer than what the display runs: the newest
 /// full release, unless the display already runs a pre-release or there is no newer full release,
 /// when the newest of them all.
@@ -492,7 +578,7 @@ pub fn display_firmware(
     d: &DisplayView,
     packages: Option<&[FirmwarePackageView]>,
     labels: &[SignerView],
-    checks_in: bool,
+    checks_in: CheckingIn,
 ) -> DisplayFirmware {
     let info = d.device.as_ref();
     let version = info.map(|i| i.firmware_version.clone());
@@ -511,7 +597,10 @@ pub fn display_firmware(
         .iter()
         .find(|p| accepts(d, p) && same(p))
         .map(|p| signer(&p.signer_key_id, labels));
-    let usable: Vec<&FirmwarePackageView> = packages.iter().filter(|p| accepts(d, p) && !same(p)).collect();
+    let usable: Vec<&FirmwarePackageView> = packages
+        .iter()
+        .filter(|p| worth_offering(d, p) && !same(p))
+        .collect();
     // Chosen here rather than taken from the hub, so a pre-release isn't put first over a newer
     // full release.
     let available = running.and_then(|r| {
@@ -528,6 +617,7 @@ pub fn display_firmware(
         .collect();
     others.sort_by(|a, b| order_versions(&b.firmware_version, &a.firmware_version));
     let fw = d.firmware.as_ref();
+    let offer = fw.and_then(|f| f.offer.as_ref());
     DisplayFirmware {
         version: version.clone(),
         signed_by,
@@ -537,10 +627,13 @@ pub fn display_firmware(
             .into_iter()
             .map(|p| Choice::of(p, running, labels))
             .collect(),
-        offer: fw.and_then(|f| f.offer.clone()).map(|o| {
-            let ph = phase(&o);
-            (o, ph)
+        under_way: offer.map_or(UnderWay::No, |o| under_way(o, d.last_seen_at)),
+        refused_newer: offer.is_some_and(|o| {
+            refused_by_this_firmware(d, o)
+                && running
+                    .is_some_and(|r| compare_versions(&o.firmware_version, r) == Some(Ordering::Greater))
         }),
+        offer: offer.map(|o| (o.clone(), phase(o))),
         hub_unaware: fw.is_none(),
         paused: reported.is_some_and(|f| f.attempts_left == Some(0)),
         checks_in,
@@ -618,14 +711,28 @@ pub fn package_title(device_type: &str, version: &str) -> String {
     format!("\"{device_type}\" {version}")
 }
 
-/// "Official Display Hub firmware 0.1.1", or for another maker's the device type it gives, quoted: a
-/// package can't name itself.
+/// "Official Display firmware 0.1.1", or for another maker's the device type it gives, quoted: a package
+/// can't name itself.
 pub fn friendly_title(signer: &Signer, device_type: &str, version: &str) -> String {
     if signer.kind == SignerKind::Official {
-        format!("{OFFICIAL_NAME} {version}")
+        format!("Official Display firmware {version}")
     } else {
         package_title(device_type, version)
     }
+}
+
+/// The same inside a sentence: "official Display firmware 0.1.1".
+pub fn title_in_sentence(signer: &Signer, device_type: &str, version: &str) -> String {
+    if signer.kind == SignerKind::Official {
+        official_title(version)
+    } else {
+        package_title(device_type, version)
+    }
+}
+
+/// What a sentence calls the project's own firmware for displays.
+pub fn official_title(version: &str) -> String {
+    format!("official Display firmware {version}")
 }
 
 /// The bundle's `firmware` section after a first install from this package: its `key_set` if it
@@ -1257,7 +1364,7 @@ pub(crate) mod tests {
             package("e", "1.4.0", "x"),
         ];
         let d = display(Some(vec!["k"]), "1.2.0", Some("c"));
-        let fw = display_firmware(&d, Some(&packages), &[], false);
+        let fw = display_firmware(&d, Some(&packages), &[], CheckingIn::Silent);
         let up = fw.available.unwrap();
         assert_eq!(
             (up.version.as_str(), up.pre_release, up.older),
@@ -1275,13 +1382,18 @@ pub(crate) mod tests {
         // The hub's choice signed by an untrusted key is not shown (the hub would never choose it,
         // but the app chooses for itself).
         let d = display(Some(vec!["k"]), "1.2.0", Some("e"));
-        let fw = display_firmware(&d, Some(&packages), &[], false);
+        let fw = display_firmware(&d, Some(&packages), &[], CheckingIn::Silent);
         assert_ne!(fw.available.unwrap().package_id, "e".repeat(64));
         assert!(fw.others.iter().all(|o| o.package_id != "e".repeat(64)));
         // Below the floor isn't offered either.
         let mut low = package("f", "9.0.0", "k");
         low.security_counter = 1;
-        let fw = display_firmware(&display(Some(vec!["k"]), "1.2.0", None), Some(&[low]), &[], false);
+        let fw = display_firmware(
+            &display(Some(vec!["k"]), "1.2.0", None),
+            Some(&[low]),
+            &[],
+            CheckingIn::Silent,
+        );
         assert!(fw.others.is_empty());
     }
 
@@ -1302,7 +1414,7 @@ pub(crate) mod tests {
                 &display(Some(vec!["k"]), running, None),
                 Some(&packages),
                 &[],
-                false,
+                CheckingIn::Silent,
             )
         };
         // A full release first, the pre-release under the others.
@@ -1329,7 +1441,7 @@ pub(crate) mod tests {
             &display(Some(vec!["k"]), "dev build", None),
             Some(&packages),
             &[],
-            false,
+            CheckingIn::Silent,
         );
         assert!(f.available.is_none());
         let o = &f.others[0];
@@ -1346,7 +1458,7 @@ pub(crate) mod tests {
         let d = display(Some(vec!["k"]), "1.2.0", None);
         assert!(accepts(&d, &fits));
         assert!(!accepts(&d, &too_big));
-        let f = display_firmware(&d, Some(&[fits, too_big]), &[], false);
+        let f = display_firmware(&d, Some(&[fits, too_big]), &[], CheckingIn::Silent);
         assert_eq!(f.available.unwrap().version, "1.3.0");
         assert!(f.others.is_empty());
     }
@@ -1360,11 +1472,11 @@ pub(crate) mod tests {
         damaged.damaged = true;
         assert!(accepts(&d, &fine));
         assert!(!accepts(&d, &damaged));
-        let f = display_firmware(&d, Some(&[fine, damaged.clone()]), &[], false);
+        let f = display_firmware(&d, Some(&[fine, damaged.clone()]), &[], CheckingIn::Silent);
         assert_eq!(f.available.unwrap().version, "1.3.0");
         assert!(f.others.is_empty());
         // Nor the only choice.
-        let f = display_firmware(&d, Some(&[damaged]), &[], false);
+        let f = display_firmware(&d, Some(&[damaged]), &[], CheckingIn::Silent);
         assert!(f.available.is_none() && f.others.is_empty());
     }
 
@@ -1385,7 +1497,7 @@ pub(crate) mod tests {
             "an older release at the same counter that drops j"
         );
         assert!(accepts(&d, &raised));
-        let f = display_firmware(&d, Some(&[keeps, drops, raised]), &[], false);
+        let f = display_firmware(&d, Some(&[keeps, drops, raised]), &[], CheckingIn::Silent);
         assert_eq!(f.available.unwrap().version, "1.5.0");
         let others: Vec<_> = f.others.iter().map(|o| o.version.as_str()).collect();
         assert_eq!(others, ["1.3.0"]);
@@ -1401,7 +1513,7 @@ pub(crate) mod tests {
     #[test]
     fn a_display_out_of_attempts_is_paused() {
         let mut d = display(Some(vec!["k"]), "1.2.0", None);
-        let f = display_firmware(&d, Some(&[]), &[], false);
+        let f = display_firmware(&d, Some(&[]), &[], CheckingIn::Silent);
         assert!(!f.paused, "not reported means not paused");
         d.device
             .as_mut()
@@ -1410,7 +1522,7 @@ pub(crate) mod tests {
             .as_mut()
             .unwrap()
             .attempts_left = Some(0);
-        assert!(display_firmware(&d, Some(&[]), &[], false).paused);
+        assert!(display_firmware(&d, Some(&[]), &[], CheckingIn::Silent).paused);
     }
 
     #[test]
@@ -1422,13 +1534,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_display_with_no_keys_or_old_firmware_says_so() {
-        let fw = display_firmware(&display(Some(vec![]), "1.0.0", None), Some(&[]), &[], false);
+        let fw = display_firmware(
+            &display(Some(vec![]), "1.0.0", None),
+            Some(&[]),
+            &[],
+            CheckingIn::Silent,
+        );
         assert_eq!(fw.trust, Trust::NoKeys);
-        let fw = display_firmware(&display(None, "1.0.0", None), Some(&[]), &[], false);
+        let fw = display_firmware(&display(None, "1.0.0", None), Some(&[]), &[], CheckingIn::Silent);
         assert_eq!(fw.trust, Trust::NotReported);
         let mut d = display(Some(vec!["k"]), "1.0.0", None);
         d.firmware = None;
-        assert!(display_firmware(&d, None, &[], false).hub_unaware);
+        assert!(display_firmware(&d, None, &[], CheckingIn::Silent).hub_unaware);
     }
 
     fn offer(state: &str, reason: Option<&str>, updated: &str) -> FirmwareOfferView {
@@ -1470,10 +1587,12 @@ pub(crate) mod tests {
             Phase::Cancelled("by_admin".into())
         );
         assert_eq!(p("expired", None, "2026-11-17T09:05:00Z"), Phase::Expired);
-        assert_eq!(
-            p("exploded", None, "2026-11-17T09:05:00Z"),
-            Phase::Unknown("exploded".into())
-        );
+        // A state from a later hub is still going on until the hub says that it has ended.
+        let mut later = offer("exploded", None, "2026-11-17T09:05:00Z");
+        assert_eq!(phase(&later), Phase::Going("exploded".into()));
+        assert!(phase(&later).is_open() && !phase(&later).is_problem());
+        later.ended_at = Some(ts("2026-11-17T09:06:00Z"));
+        assert_eq!(phase(&later), Phase::Unknown("exploded".into()));
         assert!(Phase::Downloading.is_open() && !Phase::Installed.is_open());
         assert!(Phase::Unknown("x".into()).is_problem() && !Phase::Cancelled(String::new()).is_problem());
 

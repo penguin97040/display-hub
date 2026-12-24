@@ -385,9 +385,67 @@ pub fn downloading(_: &mut Window, cx: &mut App) -> AnyView {
     updating("downloading", MINUTE, None, cx)
 }
 
-/// Two hours after it said it started: longer than an update takes, so waiting can be stopped.
+/// Two hours after it said it started, and silent since: longer than an update takes, so waiting can be
+/// stopped.
 pub fn downloading_long(_: &mut Window, cx: &mut App) -> AnyView {
-    updating("downloading", 2 * HOUR, None, cx)
+    long_update(2 * HOUR, cx)
+}
+
+/// The same for one that is checking in again, but never said how it ended.
+pub fn downloading_long_heard(_: &mut Window, cx: &mut App) -> AnyView {
+    long_update(MINUTE, cx)
+}
+
+fn long_update(seen: i64, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| {
+            behind(displays);
+            give(&mut displays[0], offer(NEW, "downloading", 2 * HOUR));
+            displays[0].view.last_seen_at = Some(now().plus_seconds(-seen));
+        },
+        cx,
+    )
+}
+
+/// "Stop waiting" was just pressed on an update the display had started.
+pub fn stopped(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, displays| {
+            behind(displays);
+            let mut o = offer(NEW, "downloading", 25 * MINUTE);
+            o.reported_version = Some(OLD.into());
+            give(&mut displays[0], o);
+            displays[0].view.last_seen_at = Some(now().plus_seconds(-25 * MINUTE));
+        },
+        cancelled,
+        cx,
+    )
+}
+
+/// A later hub gives a step this app doesn't know.
+pub fn going(_: &mut Window, cx: &mut App) -> AnyView {
+    scene(
+        |_, displays| {
+            behind(displays);
+            let mut o = offer(NEW, "verifying", MINUTE);
+            o.ended_at = None;
+            give(&mut displays[0], o);
+        },
+        cx,
+    )
+}
+
+/// The hub went away just before the answer to the question.
+pub fn not_started(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            m.ask_update("kitchen", &"b".repeat(64), Instant::now());
+            m.online = Some(false);
+            m.confirm_yes();
+        },
+        cx,
+    )
 }
 
 /// Waiting for a display that hasn't checked in for hours.
@@ -429,19 +487,22 @@ pub fn called_off(_: &mut Window, cx: &mut App) -> AnyView {
             behind(displays);
             give(&mut displays[0], offer(NEW, "offered", MINUTE));
         },
-        |m| {
-            m.cancel_offer("desk");
-            let mut answer = m.last.clone().expect("the hub's answer");
-            let desk = answer.displays[0].firmware.as_mut();
-            if let Some(o) = desk.and_then(|f| f.offer.as_mut()) {
-                o.state = "cancelled".into();
-                o.reason = Some("by_admin".into());
-                o.ended_at = Some(now());
-            }
-            m.finish(Ok(Outcome::Refreshed(Some(answer))), Instant::now());
-        },
+        cancelled,
         cx,
     )
+}
+
+/// The owner calls Desk's update off, and the hub answers.
+fn cancelled(m: &mut Model) {
+    m.cancel_offer("desk");
+    let mut answer = m.last.clone().expect("the hub's answer");
+    let desk = answer.displays[0].firmware.as_mut();
+    if let Some(o) = desk.and_then(|f| f.offer.as_mut()) {
+        o.state = "cancelled".into();
+        o.reason = Some("by_admin".into());
+        o.ended_at = Some(now());
+    }
+    m.finish(Ok(Outcome::Refreshed(Some(answer))), Instant::now());
 }
 
 /// Desk runs the newest firmware, but its last offer was for another version: it wasn't put on over Wi-Fi.
@@ -676,7 +737,10 @@ pub fn versions_updating(_: &mut Window, cx: &mut App) -> AnyView {
 
 /// The same once that has taken too long.
 pub fn versions_long(_: &mut Window, cx: &mut App) -> AnyView {
-    let model = model(|_, displays| give(&mut displays[1], offer(NEW, "downloading", 2 * HOUR)));
+    let model = model(|_, displays| {
+        give(&mut displays[1], offer(NEW, "downloading", 2 * HOUR));
+        displays[1].view.last_seen_at = Some(now().plus_seconds(-2 * HOUR));
+    });
     versions_of(model, cx)
 }
 
@@ -1179,7 +1243,12 @@ pub fn reinstall(_: &mut Window, cx: &mut App) -> AnyView {
             m.fw.bundled = Some(bundled());
             on_the_hub(m);
             m.open_reinstall("kitchen");
-            plug(m, vec![("COM5", true, Some(on_usb(true)))]);
+            // Kitchen itself, so with what its card says it runs.
+            let mut kitchen = on_usb(true);
+            if let Ok(said) = &mut kitchen {
+                said.device.firmware_version = OLD.into();
+            }
+            plug(m, vec![("COM5", true, Some(kitchen))]);
         },
         cx,
     )

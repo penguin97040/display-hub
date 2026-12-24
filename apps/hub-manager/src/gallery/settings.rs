@@ -7,7 +7,9 @@ use hub_client::ClientError;
 use hub_core::api::{EvictedPackage, FirmwarePackageView, PublisherView, SignerView};
 use zeroize::Zeroizing;
 
-use super::displays::{after, another_makers, bundled, model, package, Hub, Shown, NEW, OLD, OTHER_KEY};
+use super::displays::{
+    after, another_makers, bundled, display, model, package, Hub, Shown, NEW, OLD, OTHER_KEY,
+};
 use super::hub::ONE_TIME;
 use super::sample::{now, DAY};
 use crate::app::Manager;
@@ -217,27 +219,67 @@ pub fn official_replaced(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 /// The lowest is another maker's, so the app leaves it to the owner.
+fn full(m: &mut Model) {
+    three(m, |packages| {
+        packages[2].signer_key_id = OTHER_KEY.into();
+        packages[2].signer_fingerprint = fingerprint(OTHER_KEY);
+    });
+}
+
 pub fn official_full(_: &mut Window, cx: &mut App) -> AnyView {
+    on(SettingsTab::Advanced, |_, _| {}, full, cx)
+}
+
+/// The button names what goes before anything is sent.
+pub fn official_ask(_: &mut Window, cx: &mut App) -> AnyView {
     on(
         SettingsTab::Advanced,
         |_, _| {},
         |m| {
-            three(m, |packages| {
-                packages[2].signer_key_id = OTHER_KEY.into();
-                packages[2].signer_fingerprint = fingerprint(OTHER_KEY);
-            })
+            full(m);
+            m.ask_copy_official();
         },
         cx,
     )
 }
 
+/// The app's own copy going on, seen from Displays with an update to look at.
+pub fn official_copying_displays(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, copying_with_update, cx)
+}
+
+/// The same with a dialog opened meanwhile.
+pub fn official_copying_dialog(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            copying_with_update(m);
+            m.open_enrol();
+        },
+        cx,
+    )
+}
+
+/// Another official release, between the two the displays run, leaves Kitchen with an update.
+fn copying_with_update(m: &mut Model) {
+    m.fw.bundled = Some(bundled());
+    holds(m, vec![package('a', OLD, None), package('d', "0.1.1-rc.1", None)]);
+    m.copy_official_due();
+}
+
 pub fn official_all_on_offer(_: &mut Window, cx: &mut App) -> AnyView {
+    // A display is on offer one at a time.
     let offer = |packages: &mut [FirmwarePackageView]| {
-        for p in packages {
-            p.offered_to = vec!["kitchen".into()];
+        for (p, display) in packages.iter_mut().zip(["kitchen", "desk", "hall"]) {
+            p.offered_to = vec![display.into()];
         }
     };
-    on(SettingsTab::Advanced, |_, _| {}, |m| three(m, offer), cx)
+    on(
+        SettingsTab::Advanced,
+        |_, displays| displays.push(display("hall", "Hall", NEW, 60, &[])),
+        |m| three(m, offer),
+        cx,
+    )
 }
 
 /// The app's own tries failed: once, or twice.

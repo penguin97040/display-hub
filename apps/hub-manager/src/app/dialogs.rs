@@ -7,7 +7,7 @@ use gpui::accesskit::Role;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 
 use super::{nz_date, Manager, Over};
-use crate::firmware::{known_board, Signer, SignerKind, Trust, OFFICIAL_NAME};
+use crate::firmware::{known_board, Signer, SignerKind, Trust, LONG_UPDATE_MINUTES, OFFICIAL_NAME};
 use crate::guidance::{self, Tone as Said};
 use crate::kit::tokens::*;
 use crate::kit::{fact, fact_mono, fact_under, heading, list_row, text, Button, Dialog, Notice, Width};
@@ -108,7 +108,7 @@ impl Manager {
         };
         let name = self.model.display_name(&id);
         let mut choices = Vec::new();
-        if !fw.updating() {
+        if fw.can_be_offered() {
             choices.extend(fw.available.iter().cloned());
             choices.extend(fw.others.iter().cloned());
         }
@@ -118,12 +118,19 @@ impl Manager {
             if fw.can_cancel() {
                 "An update is already on its way to it. Cancel that on its card first, or wait for it to finish."
             } else if self.model.update_overdue(&fw) {
-                "Its last update is taking longer than usual. Wait for it to finish, or press Stop waiting on its \
-                 card first."
+                &format!(
+                    "Its last update has taken more than {LONG_UPDATE_MINUTES} minutes. Wait for it to finish, or \
+                     press Stop waiting on its card first."
+                )
             } else {
-                "It is installing an update now. Wait for that to finish. If it takes longer than 15 minutes, \
-                 you can stop waiting for it on its card."
+                &format!(
+                    "It is installing an update now. Wait for that to finish. If it takes longer than \
+                     {LONG_UPDATE_MINUTES} minutes, you can stop waiting for it on its card."
+                )
             }
+        } else if !fw.can_be_offered() {
+            "It had started its last update, which may still finish. Wait until it shows its pages again or its card \
+             here changes."
         } else if fw.hub_unaware {
             "Update the hub software to update displays over Wi-Fi."
         } else if choices.is_empty() {
@@ -131,6 +138,13 @@ impl Manager {
              Settings, Advanced."
         } else {
             "These are on the hub, made for this display's hardware and signed with a key it trusts."
+        };
+        let words = words.to_string();
+        // Cancel is for a dialog with something to choose.
+        let leave = if choices.is_empty() || !self.model.can_start_update() {
+            "Close"
+        } else {
+            "Cancel"
         };
         Some(
             Dialog::new("versions", format!("Install another version on {name}"))
@@ -170,7 +184,7 @@ impl Manager {
                     }
                     column().child(text::muted(words)).child(list)
                 })
-                .buttons(|this, window, cx| vec![this.over_button("Cancel", window, cx)]),
+                .buttons(move |this, window, cx| vec![this.over_button(leave, window, cx)]),
         )
     }
 
@@ -399,6 +413,11 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
         Confirm::Update { fallback, signed, .. } => (Some(fallback.clone()), signed.clone()),
         _ => (None, None),
     };
+    // Nothing starts while the hub is away, so when it would is left out then.
+    let detail_away = match &confirm {
+        Confirm::Update { vouched, .. } => vouched.clone().unwrap_or_default(),
+        _ => detail.clone(),
+    };
     let says = confirm.package_says().cloned();
     let commands = confirm.commands();
     Dialog::new(id, title)
@@ -430,7 +449,12 @@ fn question(confirm: Confirm) -> Dialog<Manager> {
                     let (lead, rest) = guidance::first_sentence(&words);
                     Notice::warning(lead.to_string(), rest.to_string()).draw("wrong-hardware")
                 }))
-                .children(detail.split("\n\n").map(|p| text::muted(p.to_string())))
+                .children(
+                    if away.is_some() { &detail_away } else { &detail }
+                        .split("\n\n")
+                        .filter(|p| !p.is_empty())
+                        .map(|p| text::muted(p.to_string())),
+                )
                 .children(signed.map(|words| {
                     let (lead, rest) = guidance::first_sentence(&words);
                     Notice::warning(lead.to_string(), rest.to_string()).draw("not-official")

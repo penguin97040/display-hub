@@ -638,16 +638,19 @@ impl Manager {
         });
         let has_official = official.is_some();
         if let Some((version, board, fits)) = official {
-            let button = Button::main("install-official", format!("Use official firmware {version}"))
-                .enabled(idle)
-                .on_click(|this: &mut Self, _, _| {
-                    this.model.use_bundled();
-                    this.start_details();
-                })
-                .draw(self, window, cx);
+            let button = Button::main(
+                "install-official",
+                format!("Use official Display firmware {version}"),
+            )
+            .enabled(idle)
+            .on_click(|this: &mut Self, _, _| {
+                this.model.use_bundled();
+                this.start_details();
+            })
+            .draw(self, window, cx);
             out = out
                 .child(text::body(format!(
-                    "Official firmware {version} came with the app. It is for {board}."
+                    "Official Display firmware {version} came with the app. It is for {board}."
                 )))
                 .children(made_for(fits))
                 .child(div().flex().child(button))
@@ -686,7 +689,8 @@ impl Manager {
             let id = p.id.clone();
             let title = p.title();
             if p.came_with_app {
-                let same = text::small("The same official firmware as above. The hub has a copy of it.");
+                let same =
+                    text::small("The same official Display firmware as above. The hub has a copy of it.");
                 list = list.child(list_row(
                     i == 0,
                     text::body(title),
