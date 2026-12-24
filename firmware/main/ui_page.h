@@ -1,6 +1,7 @@
-// One page of a snapshot, drawn with LVGL: the four ready-made shapes, the "can't show this"
-// card, and an unavailable page (docs/firmware-handoff.md, "Pages" and "On screen"). The words
-// and figures come from ui_text.h; this file only lays them out.
+// One page of a snapshot, drawn with LVGL: the four ready-made shapes, a Custom layout page (its
+// parts are drawn by ui_layout.h), the "can't show this" card, and an unavailable page
+// (docs/firmware-handoff.md, "Pages" and "On screen"). The words and figures come from ui_text.h;
+// this file only lays them out.
 //
 // Every function here must be called while holding the LVGL lock.
 

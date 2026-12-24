@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -43,6 +44,10 @@ extern const int32_t ui_big_sizes[UI_BIG_SIZE_COUNT];
 void ui_fonts_start(void);
 
 const ui_fonts_t *ui_fonts(void);
+
+// The font of a Custom layout page's words: regular 16, 20 or 24 px, or semibold 16, 20, 26 or one
+// of ui_big_sizes[]. For any other size, the largest there is below it, or 16 px.
+const lv_font_t *ui_font_at(int32_t size, bool semibold);
 
 #ifdef __cplusplus
 }

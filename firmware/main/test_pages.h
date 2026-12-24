@@ -1,6 +1,11 @@
 // TEST ONLY: built-in pages, for timing how long a page takes to draw and seeing how it looks on
 // a real board. It is in the build only with -DDH_TEST_PAGES=ON, which the top-level
 // CMakeLists.txt refuses without DH_TEST_VERSION, so it can never be built as a release.
+//
+// Storage starts before this, as on any start. So on a board that has been set up, a test build
+// can finish a factory reset that was cut short, or settle an update record that was waiting. The
+// pages themselves write nothing. Nothing reads the USB port, so the app gets no answer from a
+// board that runs this.
 
 #pragma once
 

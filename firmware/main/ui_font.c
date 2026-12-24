@@ -57,6 +57,19 @@ const ui_fonts_t *ui_fonts(void)
     return &s_fonts;
 }
 
+const lv_font_t *ui_font_at(int32_t size, bool semibold)
+{
+    if (!semibold) {
+        return size >= 24 ? s_fonts.text : size >= 20 ? s_fonts.body : s_fonts.small;
+    }
+    for (size_t i = 0; i < UI_BIG_SIZE_COUNT; i++) {
+        if (size >= ui_big_sizes[i]) {
+            return s_fonts.big[i];
+        }
+    }
+    return size >= 26 ? s_fonts.title : size >= 20 ? s_fonts.body_bold : s_fonts.small_bold;
+}
+
 // ---- LVGL's memory (LV_USE_CUSTOM_MALLOC) ----
 //
 // PSRAM first, then any memory. LVGL's own draw buffers for the screen don't come from here:
