@@ -72,7 +72,7 @@ static efuse_report_t s_efuse;
 static QueueHandle_t s_events;
 // What the hub task last had to show.
 static hub_status_t s_hub;
-// The screen's copy of the pages (about 38 KB, in PSRAM). The screen draws from it whenever it
+// The screen's copy of the pages (about 44 KB, in PSRAM). The screen draws from it whenever it
 // likes, so it is only ever changed while holding the LVGL lock. NULL if there was no memory.
 static hub_pages_t *s_pages;
 // The factory reset countdown is on the screen: nothing else may draw over it.

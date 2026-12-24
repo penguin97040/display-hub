@@ -130,7 +130,7 @@ A `provision` whose bundle is of the wrong shape gets no answer, from the refere
 
 ## Memory
 
-A `dh_snapshot` is about 38 KB and a `dh_text_scratch` about 4.5 KB; keep them in static memory or PSRAM, not on a task's stack. Reading uses about 1 KB of stack of its own (measured with `-fstack-usage` for the ESP32-S3), plus whatever the C library's `strtod` and `snprintf` take. Read into a spare snapshot and swap it in on `DH_OUTCOME_SHOW`, so the last good one survives a refusal.
+A `dh_snapshot` is about 44 KB and a `dh_text_scratch` about 4.5 KB; keep them in static memory or PSRAM, not on a task's stack. Reading uses about 1 KB of stack of its own (measured with `-fstack-usage` for the ESP32-S3), plus whatever the C library's `strtod` and `snprintf` take. Read into a spare snapshot and swap it in on `DH_OUTCOME_SHOW`, so the last good one survives a refusal.
 
 A request body needs `DH_HUB_REQUEST_MAX` (1024) bytes, and a `dh_device` is under 200. `dh_snapshot_bodies_match()` parses both bodies in place and copies nothing.
 

@@ -371,7 +371,7 @@ If the page was added but the app couldn't save its copy of the template, it say
 
 A Custom layout page's menu has **Replace the design…**, which takes a template file. The app uses the file's layout page with the same feed, or its only layout page; with several it asks, "This file has 3 Custom layout pages. Which one do you want?" With none it says "This file has no Custom layout page, so it can't replace this design."
 
-It then asks "Replace the design of Weather?" and says "Its title, feed and displays stay the same.", with **Cancel** and **Replace design**. If the new design names a figure the old one didn't, it says so: "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash." The hub fills the new design with the last figures. If they no longer fit, it drops them, and the app says "The last figures don't fit the new design, so the page waits for the next report."
+It then asks "Replace the design of Weather?" and says "Its title, feed and displays stay the same.", with **Cancel** and **Replace design**. For a page a helper fills, if the new design would show a dash or an empty bar for a figure that the old design didn't name and the helper doesn't already send, it says so: "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash." The hub fills the new design with the last figures. If they no longer fit, it drops them, and the app says "The last figures don't fit the new design, so the page waits for the next report."
 
 The helper keeps running unchanged unless the new design needs a new figure.
 

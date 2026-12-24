@@ -89,7 +89,7 @@ typedef struct {
     uint32_t fw_seq;
 } hub_status_t;
 
-// A copy of the pages held, for the screen to draw. It is about 38 KB, so keep it off the stack.
+// A copy of the pages held, for the screen to draw. It is about 44 KB, so keep it off the stack.
 typedef struct {
     uint32_t seq;         // changes with every new snapshot (so ages use its generated_at) and
                           // when the pages are dropped

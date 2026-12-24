@@ -127,7 +127,7 @@ A download that sends nothing for 30 seconds, or takes 15 minutes in all, is giv
 - **Long messages scroll.** The status screen scrolls up and down when its words don't fit, with the same thin, dim scroll bar as the pages: it shows only when it is needed, and the text is then 10 px narrower to leave it room.
 - **The font** is Geist, as in the desktop app: its Regular and SemiBold TrueType files are built into the app and drawn at any size by LVGL's built-in Tiny TTF (stb_truetype); each glyph is drawn once and kept in a cache. Titles, labels and notes can hold any Unicode: Geist covers Latin with its accents (macrons included) and basic Cyrillic, and anything it lacks is drawn as a hollow box without upsetting the rest of the line. LVGL takes its memory from PSRAM first ([main/ui_font.c](main/ui_font.c)), so the widgets and glyph caches leave the internal memory to Wi-Fi and TLS.
 - **Burn-in care.** Everything is white or grey on black (a black AMOLED pixel is off), and every 3 minutes the whole picture moves a few pixels, round a small square and back, so nothing stays lit in one place. Everything is laid out far enough in from the edges that this never cuts anything off.
-- **Threads.** The hub task never draws. It keeps a copy of its pages for the screen, and the main task copies them (about 38 KB, into PSRAM) only when they have changed, while holding the LVGL lock. Swipes and the 30-second refresh run in LVGL's own task, which holds the same lock.
+- **Threads.** The hub task never draws. It keeps a copy of its pages for the screen, and the main task copies them (about 44 KB, into PSRAM) only when they have changed, while holding the LVGL lock. Swipes and the 30-second refresh run in LVGL's own task, which holds the same lock.
 
 ## Storage
 

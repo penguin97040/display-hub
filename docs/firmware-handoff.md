@@ -170,9 +170,9 @@ An error with no JSON body, such as a captive portal's page, counts as `unavaila
 The official firmware 0.2.0 also:
 
 - shows a full **Updating** screen: "Don't unplug or turn off this display.", then "This can take up to 20 minutes. It restarts by itself.";
-- on its trial boot, shows **Finishing the update**, again saying not to unplug or turn off the display (with nothing to go back to, it shows its pages as usual);
+- on its trial boot, shows **Finishing the update**, again saying not to unplug or turn off the display (if it has nothing to go back to, it gives that screen up for its pages after the five minutes);
 - after a rollback, says "Update didn't work. This display went back to 0.1.1. Nothing was lost." (naming the version it is running) on its status screen, and "Update didn't work" at the foot of each page for 10 minutes after each start;
-- gives storage problems a code (K1 to K16), listed in [firmware/README.md](../firmware/README.md), and shows a scroll bar on a status screen too long to fit.
+- gives problems with its storage key a code (K1 to K16), listed in [firmware/README.md](../firmware/README.md), and shows a scroll bar on a status screen too long to fit.
 
 ## Signed firmware updates: the display's side
 
