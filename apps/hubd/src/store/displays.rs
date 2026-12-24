@@ -171,7 +171,12 @@ impl Store {
     ///
     /// A code made to replace a display acts on it here and nowhere else, in the same transaction:
     /// the new display takes the old one's name and ticks as they are now, and the old one is removed.
-    /// If the old one was removed meanwhile, the new display joins as any other does.
+    /// If the old one was removed meanwhile, or has checked in since the code was made, it is left as
+    /// it is and the new display joins as any other does: a display whose firmware was installed again
+    /// has lost its access, so one that checks in is another board, still in use.
+    ///
+    /// This knows only the check-ins in the database, which are written now and then:
+    /// [`enrol_device_seen`](Self::enrol_device_seen) takes the hub's latest too.
     pub fn enrol_device(
         &self,
         code_hash: &[u8; 32],
@@ -181,17 +186,52 @@ impl Store {
         from: std::net::IpAddr,
         now: Timestamp,
     ) -> Result<(CodeUse, Option<String>), StoreError> {
+        self.enrol_device_seen(code_hash, id, token_hash, info, from, now, |_| None)
+    }
+
+    /// [`enrol_device`](Self::enrol_device), where `last_seen` gives a display's last check-in that
+    /// may not be in the database yet. It is asked inside the transaction, and must not use the store.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enrol_device_seen(
+        &self,
+        code_hash: &[u8; 32],
+        id: &str,
+        token_hash: &[u8; 32],
+        info: &DeviceInfo,
+        from: std::net::IpAddr,
+        now: Timestamp,
+        last_seen: impl FnOnce(&str) -> Option<Timestamp>,
+    ) -> Result<(CodeUse, Option<String>), StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (outcome, label) = take_code(&tx, code_hash, "device-enrol", now)?;
         if outcome == CodeUse::Accepted {
-            let replaces: Option<String> = tx.query_row(
-                "SELECT replaces FROM one_time_codes WHERE code_hash = ?1",
-                params![&code_hash[..]],
-                |r| r.get(0),
-            )?;
-            let old = match replaces {
-                Some(old) => active_name(&tx, &old)?.map(|name| (old, name)),
+            // The display to replace, if it is still on the hub, with its name and last stored check-in.
+            let old: Option<(String, String, Option<i64>, i64)> = tx
+                .query_row(
+                    "SELECT d.id, d.name, d.last_seen_at, c.created_at FROM one_time_codes c \
+                     JOIN devices d ON d.id = c.replaces AND d.revoked_at IS NULL WHERE c.code_hash = ?1",
+                    params![&code_hash[..]],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let old = match old {
+                Some((old, name, stored, made)) => {
+                    let seen = last_seen(&old).map(|t| t.unix()).max(stored);
+                    // Times are whole seconds. A check-in in the second the code was made counts as
+                    // since: keeping a display too many does no harm, and removing one in use does.
+                    if seen.is_some_and(|t| t >= made) {
+                        insert_audit(
+                            &tx,
+                            now,
+                            "device_kept",
+                            &format!("{old} still checks in, so {id} joins beside it"),
+                        )?;
+                        None
+                    } else {
+                        Some((old, name))
+                    }
+                }
                 None => None,
             };
             let name = match &old {

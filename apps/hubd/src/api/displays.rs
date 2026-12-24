@@ -19,7 +19,12 @@ impl Hub {
     ) -> Result<Enrolment, StoreError> {
         let mut grace = self.enrol_grace();
         grace.retain(|_, g| within_window(g.first_used, now));
-        match s.enrol_device(code, id, token_hash, info, ip, now)?.0 {
+        // Check-ins reach the database only now and then, so the latest are in memory.
+        let last_seen = |display: &str| self.seen().get(display).map(|seen| seen.at);
+        match s
+            .enrol_device_seen(code, id, token_hash, info, ip, now, last_seen)?
+            .0
+        {
             CodeUse::Accepted => {
                 grace.insert(
                     *code,
@@ -359,7 +364,8 @@ mod tests {
     #[tokio::test]
     async fn a_replaced_display_goes_only_when_the_new_one_joins() {
         let dir = tempfile::tempdir().unwrap();
-        let r = Running::start(dir.path(), &FakeClock::parse(NOW)).await;
+        let clock = FakeClock::parse(NOW);
+        let r = Running::start(dir.path(), &clock).await;
         let c = &r.client;
         let (a, b) = (add_page(&r, "A").await, add_page(&r, "B").await);
         let (old, old_token) = r.display("Desk", &info()).await;
@@ -368,9 +374,12 @@ mod tests {
             .await
             .unwrap();
 
-        let grant = c.new_enrolment(&r.admin, "Whatever", Some(&old)).await.unwrap();
-        // Nothing happens to it yet: it shows its page, and can still be changed.
+        // Its last check-in, before its firmware is installed again.
         assert_eq!(c.device_snapshot(Some(&old_token)).await.unwrap().pages.len(), 1);
+        clock.advance(1);
+        let grant = c.new_enrolment(&r.admin, "Whatever", Some(&old)).await.unwrap();
+        // Nothing happens to it yet, and it can still be changed. The code is used in the same second.
+        assert_eq!(names(&r).await.len(), 2);
         c.rename_display(&r.admin, &old, "Study").await.unwrap();
 
         let new = c.enrol(&grant.secret, info()).await.unwrap();
@@ -400,6 +409,57 @@ mod tests {
         assert_eq!(again.device_id, new.device_id);
         assert_eq!(names(&r).await.len(), 2);
         r.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_display_that_checked_in_since_the_code_was_made_is_kept() {
+        // When it checked in after the code was made (at once, or later), and whether that check-in
+        // had been written to the database by the time the code was used.
+        for (after, written) in [(0, false), (0, true), (20, false), (20, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = FakeClock::parse(NOW);
+            let r = Running::start(dir.path(), &clock).await;
+            let c = &r.client;
+            let (a, b) = (add_page(&r, "A").await, add_page(&r, "B").await);
+            let (old, token) = r.display("Desk", &info()).await;
+            c.set_display_pages(&r.admin, &old, vec![b.clone()])
+                .await
+                .unwrap();
+            clock.advance(60);
+            let grant = c.new_enrolment(&r.admin, "New", Some(&old)).await.unwrap();
+            clock.advance(after);
+            c.device_snapshot(Some(&token)).await.unwrap();
+            if written {
+                r.hub.flush_seen().unwrap();
+            }
+
+            let new = c.enrol(&grant.secret, info()).await.unwrap();
+            let mut shown = names(&r).await;
+            shown.sort_by(|x, y| x.1.cmp(&y.1));
+            assert_eq!(
+                shown,
+                [
+                    (old.clone(), "Desk".to_string()),
+                    (new.device_id.clone(), "New".to_string())
+                ],
+                "{after} s after, written: {written}"
+            );
+            assert_eq!(
+                c.device_snapshot(Some(&token)).await.unwrap().pages.len(),
+                1,
+                "it keeps its access and its page"
+            );
+            assert_eq!(
+                c.display_pages(&r.admin, &old).await.unwrap(),
+                std::slice::from_ref(&b)
+            );
+            assert_eq!(c.display_pages(&r.admin, &new.device_id).await.unwrap(), [a, b]);
+            let used = c.enrolment(&r.admin, &grant.id.unwrap()).await.unwrap().used_by;
+            assert_eq!(used, Some(new.device_id));
+            assert!(audited(&r, "device_replaced").is_empty());
+            assert_eq!(audited(&r, "device_kept").len(), 1);
+            r.stop().await;
+        }
     }
 
     #[tokio::test]
@@ -445,15 +505,18 @@ mod tests {
 
     #[test]
     fn a_replacement_that_fails_part_way_changes_nothing() {
+        let clock = FakeClock::parse(NOW);
         let hub = Hub::new(
             Store::in_memory().unwrap(),
             Arc::new(Identity::generate().unwrap()),
-            Arc::new(FakeClock::parse(NOW)),
+            Arc::new(clock.clone()),
             Config::default(),
         );
-        let (s, now) = (&hub.store, hub.clock.now());
+        let (s, joined) = (&hub.store, clock.now());
+        clock.advance(1);
+        let now = clock.now();
         let ip: IpAddr = "192.168.1.20".parse().unwrap();
-        s.add_device("d-old", "Desk", &info(), now).unwrap();
+        s.add_device("d-old", "Desk", &info(), joined).unwrap();
         s.add_device("d-taken", "Hall", &info(), now).unwrap();
         let grant = hub.new_enrolment_grant("New", Some("d-old"), "a-1").unwrap();
         let code = hash(&grant.secret);
