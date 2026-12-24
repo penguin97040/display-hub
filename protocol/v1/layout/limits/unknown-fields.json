@@ -1,0 +1,47 @@
+{
+  "about": "A display ignores a field it does not know, and a hub refuses it.",
+  "cases": [
+    {
+      "name": "at the root",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a"}], "colour": "good"}
+    },
+    {
+      "name": "on a text",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "color": "good"}]}
+    },
+    {
+      "name": "on a number",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "thin": true}]}
+    },
+    {
+      "name": "on a bar",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": 1, "align": "left"}]}
+    },
+    {
+      "name": "on a box",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "box", "parts": [{"type": "text", "text": "a"}], "align": "top"}]}
+    },
+    {
+      "name": "on a row",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "colour": 5}]}
+    },
+    {
+      "name": "on a column",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "column", "parts": [{"type": "text", "text": "a"}], "title": "a"}]}
+    }
+  ]
+}

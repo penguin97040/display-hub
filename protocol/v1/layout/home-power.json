@@ -1,0 +1,130 @@
+{
+  "about": "The home power example: two figures side by side, a box and one more line.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {
+            "type": "column",
+            "parts": [
+              {"type": "text", "text": "Solar now", "colour": "quiet"},
+              {
+                "type": "number",
+                "value": 3.2,
+                "decimals": 1,
+                "unit": "kW",
+                "size": 48,
+                "colour": "good"
+              }
+            ]
+          },
+          {
+            "type": "column",
+            "parts": [
+              {"type": "text", "text": "House now", "colour": "quiet"},
+              {
+                "type": "number",
+                "value": 1.4,
+                "decimals": 1,
+                "unit": "kW",
+                "size": 48
+              }
+            ]
+          }
+        ],
+        "align": "top"
+      },
+      {
+        "type": "box",
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "Battery", "width": 1},
+              {
+                "type": "number",
+                "value": 82,
+                "unit": "%",
+                "size": "title",
+                "width": "fit"
+              }
+            ]
+          },
+          {"type": "bar", "percent": 82, "colour": "good"},
+          {
+            "type": "text",
+            "text": "Full in about 50 minutes",
+            "size": "small",
+            "colour": "quiet"
+          }
+        ],
+        "gap": 10
+      },
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "Power bill so far", "colour": "quiet", "width": 1},
+          {
+            "type": "number",
+            "value": 64.1,
+            "prefix": "$",
+            "decimals": 2,
+            "size": "title",
+            "width": "fit"
+          }
+        ]
+      }
+    ],
+    "gap": 16
+  },
+  "scrolls": false,
+  "laid_height": 263,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 89, "size": 0, "strong": false, "lines": []},
+    {"type": "column", "x": 0, "y": 0, "w": 162, "h": 89, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 0, "w": 162, "h": 25, "size": 20, "strong": false, "lines": ["Solar now"]},
+    {"type": "number", "x": 0, "y": 29, "w": 162, "h": 60, "size": 48, "strong": true, "lines": ["3.2 kW"]},
+    {"type": "column", "x": 174, "y": 0, "w": 162, "h": 89, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 174,
+      "y": 0,
+      "w": 162,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["House now"]
+    },
+    {"type": "number", "x": 174, "y": 29, "w": 162, "h": 60, "size": 48, "strong": true, "lines": ["1.4 kW"]},
+    {"type": "box", "x": 0, "y": 105, "w": 336, "h": 110, "size": 0, "strong": false, "lines": []},
+    {"type": "row", "x": 13, "y": 118, "w": 310, "h": 32, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 13, "y": 121, "w": 259, "h": 25, "size": 20, "strong": false, "lines": ["Battery"]},
+    {"type": "number", "x": 284, "y": 118, "w": 39, "h": 32, "size": 26, "strong": true, "lines": ["82%"]},
+    {"type": "bar", "x": 13, "y": 160, "w": 310, "h": 12, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 13,
+      "y": 182,
+      "w": 310,
+      "h": 20,
+      "size": 16,
+      "strong": false,
+      "lines": ["Full in about 50 minutes"]
+    },
+    {"type": "row", "x": 0, "y": 231, "w": 336, "h": 32, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 0,
+      "y": 234,
+      "w": 246,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["Power bill so far"]
+    },
+    {"type": "number", "x": 258, "y": 231, "w": 78, "h": 32, "size": 26, "strong": true, "lines": ["$64.10"]}
+  ]
+}

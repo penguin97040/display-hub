@@ -1,0 +1,37 @@
+{
+  "about": "The lower part at the top, in the middle and at the bottom of its row.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [{"type": "number", "value": 5, "width": "fit"}, {"type": "text", "text": "a"}],
+        "align": "top"
+      },
+      {
+        "type": "row",
+        "parts": [{"type": "number", "value": 5, "width": "fit"}, {"type": "text", "text": "a"}],
+        "align": "middle"
+      },
+      {
+        "type": "row",
+        "parts": [{"type": "number", "value": 5, "width": "fit"}, {"type": "text", "text": "a"}],
+        "align": "bottom"
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 204,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 60, "size": 0, "strong": false, "lines": []},
+    {"type": "number", "x": 0, "y": 0, "w": 24, "h": 60, "size": 48, "strong": true, "lines": ["5"]},
+    {"type": "text", "x": 36, "y": 0, "w": 300, "h": 25, "size": 20, "strong": false, "lines": ["a"]},
+    {"type": "row", "x": 0, "y": 72, "w": 336, "h": 60, "size": 0, "strong": false, "lines": []},
+    {"type": "number", "x": 0, "y": 72, "w": 24, "h": 60, "size": 48, "strong": true, "lines": ["5"]},
+    {"type": "text", "x": 36, "y": 89, "w": 300, "h": 25, "size": 20, "strong": false, "lines": ["a"]},
+    {"type": "row", "x": 0, "y": 144, "w": 336, "h": 60, "size": 0, "strong": false, "lines": []},
+    {"type": "number", "x": 0, "y": 144, "w": 24, "h": 60, "size": 48, "strong": true, "lines": ["5"]},
+    {"type": "text", "x": 36, "y": 179, "w": 300, "h": 25, "size": 20, "strong": false, "lines": ["a"]}
+  ]
+}

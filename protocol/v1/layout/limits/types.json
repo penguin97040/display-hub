@@ -1,0 +1,96 @@
+{
+  "about": "An unknown type of part is a newer layout. The first problem in reading order decides.",
+  "cases": [
+    {
+      "name": "an unknown type",
+      "display": "unknown_kind",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a"}, {"type": "gauge", "level": 5}]}
+    },
+    {
+      "name": "an unknown type inside a box in a row",
+      "display": "unknown_kind",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "box", "parts": [{"type": "gauge"}]}]}]}
+    },
+    {
+      "name": "a type in capitals",
+      "display": "unknown_kind",
+      "hub": "refused",
+      "data": {"parts": [{"type": "Text", "text": "a"}]}
+    },
+    {"name": "no type", "display": "bad_data", "hub": "refused", "data": {"parts": [{"text": "a"}]}},
+    {
+      "name": "a type that is null",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": null}]}
+    },
+    {
+      "name": "a type that is a number",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": 1}]}
+    },
+    {
+      "name": "an unknown type before a mistake",
+      "display": "unknown_kind",
+      "hub": "refused",
+      "data": {"parts": [{"type": "gauge"}, {"type": "bar", "percent": 101}]}
+    },
+    {
+      "name": "a mistake before an unknown type",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": 101}, {"type": "gauge"}]}
+    },
+    {
+      "name": "a mistake in a row's own fields before an unknown type in it",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "gauge"}], "gap": 33}]}
+    },
+    {
+      "name": "an unknown type as the 33rd part",
+      "display": "unknown_kind",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "gauge"}
+        ]
+      }
+    }
+  ]
+}

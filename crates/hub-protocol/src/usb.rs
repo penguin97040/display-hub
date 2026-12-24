@@ -164,6 +164,32 @@ mod tests {
         assert!(r.buf.capacity() <= MAX_LINE_BYTES * 2);
     }
 
+    /// The chip's code goes over USB only: what a display tells the hub about itself never holds it.
+    #[test]
+    fn hello_keeps_the_chip_id_out_of_device_info() {
+        let text = r#"{"type":"hello","device_type":"d","firmware_version":"0.2.0","hardware_revision":"h",
+            "protocol_version":1,"provisioned":true,"chip_id":"0123456789abcdef"}"#;
+        let FromDisplay::Hello { device, chip_id, .. } = serde_json::from_str(text).unwrap() else {
+            panic!("hello")
+        };
+        assert_eq!(chip_id.as_deref().map(str::len), Some(CHIP_ID_HEX_LEN));
+        let sent = serde_json::to_string(&device).unwrap();
+        assert!(
+            !sent.contains("chip") && !sent.contains("0123456789abcdef"),
+            "{sent}"
+        );
+        // Even if a display's heartbeat held one, the hub's reader would drop it.
+        let device: DeviceInfo = serde_json::from_str(text).unwrap();
+        assert!(!serde_json::to_string(&device).unwrap().contains("chip"));
+        // Without one, nothing is written in its place.
+        let hello = FromDisplay::Hello {
+            device,
+            provisioned: true,
+            chip_id: None,
+        };
+        assert!(!String::from_utf8(encode(&hello)).unwrap().contains("chip"));
+    }
+
     #[test]
     fn messages_match_the_documented_shapes() {
         assert_eq!(

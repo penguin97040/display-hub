@@ -1,0 +1,61 @@
+{
+  "about": "One to four parts in a row.",
+  "cases": [
+    {
+      "name": "4",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "5",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "5 in a column",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "column",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

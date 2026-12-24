@@ -1,0 +1,62 @@
+{
+  "about": "A number steps down to the first font at which it fits on one line. A regular one stays regular.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {"type": "number", "value": 1234567, "size": 88},
+      {"type": "number", "value": 12345678, "size": 88},
+      {
+        "type": "number",
+        "value": 1000000000000000.0,
+        "decimals": 3,
+        "prefix": "NZ$",
+        "unit": "km",
+        "size": 88
+      },
+      {
+        "type": "number",
+        "value": 1000000000000000.0,
+        "decimals": 3,
+        "prefix": "abcd",
+        "unit": "12345678",
+        "size": "large"
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 286,
+  "spots": [
+    {"type": "number", "x": 0, "y": 0, "w": 336, "h": 110, "size": 88, "strong": true, "lines": ["1234567"]},
+    {
+      "type": "number",
+      "x": 0,
+      "y": 122,
+      "w": 336,
+      "h": 90,
+      "size": 72,
+      "strong": true,
+      "lines": ["12345678"]
+    },
+    {
+      "type": "number",
+      "x": 0,
+      "y": 224,
+      "w": 336,
+      "h": 25,
+      "size": 20,
+      "strong": true,
+      "lines": ["NZ$1000000000000000.000 km"]
+    },
+    {
+      "type": "number",
+      "x": 0,
+      "y": 261,
+      "w": 336,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["abcd1000000000000000.000 12345678"]
+    }
+  ]
+}

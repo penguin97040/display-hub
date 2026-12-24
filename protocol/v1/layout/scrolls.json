@@ -1,0 +1,38 @@
+{
+  "about": "Too high, so it scrolls and is placed again 10 narrower, where the words take two lines.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {"type": "number", "value": 1234567, "size": 88},
+      {"type": "text", "text": "aaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbb"},
+      {"type": "number", "value": 1234567, "size": 88}
+    ],
+    "gap": 32
+  },
+  "scrolls": true,
+  "laid_height": 334,
+  "spots": [
+    {"type": "number", "x": 0, "y": 0, "w": 326, "h": 110, "size": 88, "strong": true, "lines": ["1234567"]},
+    {
+      "type": "text",
+      "x": 0,
+      "y": 142,
+      "w": 326,
+      "h": 50,
+      "size": 20,
+      "strong": false,
+      "lines": ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]
+    },
+    {
+      "type": "number",
+      "x": 0,
+      "y": 224,
+      "w": 326,
+      "h": 110,
+      "size": 88,
+      "strong": true,
+      "lines": ["1234567"]
+    }
+  ]
+}

@@ -1,0 +1,395 @@
+{
+  "about": "Sizes, colours and places are names from a short list.",
+  "cases": [
+    {
+      "name": "text size \"small\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "size": "small"}]}
+    },
+    {
+      "name": "text size \"small-bold\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "size": "small-bold"}]}
+    },
+    {
+      "name": "text size \"body\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "size": "body"}]}
+    },
+    {
+      "name": "text size \"body-bold\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "size": "body-bold"}]}
+    },
+    {
+      "name": "text size \"large\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "size": "large"}]}
+    },
+    {
+      "name": "text size \"title\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "size": "title"}]}
+    },
+    {
+      "name": "text size null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "size": null}]}
+    },
+    {
+      "name": "text size \"huge\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "size": "huge"}]}
+    },
+    {
+      "name": "text size \"Body\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "size": "Body"}]}
+    },
+    {
+      "name": "text size 20",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "size": 20}]}
+    },
+    {
+      "name": "text size 30",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "size": 30}]}
+    },
+    {
+      "name": "text size \"\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "size": ""}]}
+    },
+    {
+      "name": "number size \"small\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": "small"}]}
+    },
+    {
+      "name": "number size \"small-bold\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": "small-bold"}]}
+    },
+    {
+      "name": "number size \"body\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": "body"}]}
+    },
+    {
+      "name": "number size \"body-bold\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": "body-bold"}]}
+    },
+    {
+      "name": "number size \"large\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": "large"}]}
+    },
+    {
+      "name": "number size \"title\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": "title"}]}
+    },
+    {
+      "name": "number size 30",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 30}]}
+    },
+    {
+      "name": "number size 38",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 38}]}
+    },
+    {
+      "name": "number size 48",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 48}]}
+    },
+    {
+      "name": "number size 60",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 60}]}
+    },
+    {
+      "name": "number size 72",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 72}]}
+    },
+    {
+      "name": "number size 88",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 88}]}
+    },
+    {
+      "name": "number size 48.0",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 48.0}]}
+    },
+    {
+      "name": "number size null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "size": null}]}
+    },
+    {
+      "name": "number size \"huge\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": "huge"}]}
+    },
+    {
+      "name": "number size 16",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 16}]}
+    },
+    {
+      "name": "number size 20",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 20}]}
+    },
+    {
+      "name": "number size 24",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 24}]}
+    },
+    {
+      "name": "number size 26",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 26}]}
+    },
+    {
+      "name": "number size 31",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 31}]}
+    },
+    {
+      "name": "number size 89",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 89}]}
+    },
+    {
+      "name": "number size \"48\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": "48"}]}
+    },
+    {
+      "name": "number size 48.5",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "size": 48.5}]}
+    },
+    {
+      "name": "text colour \"text\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": "text"}]}
+    },
+    {
+      "name": "text colour \"quiet\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": "quiet"}]}
+    },
+    {
+      "name": "text colour \"good\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": "good"}]}
+    },
+    {
+      "name": "text colour \"warning\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": "warning"}]}
+    },
+    {
+      "name": "text colour \"bad\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": "bad"}]}
+    },
+    {
+      "name": "text colour null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": null}]}
+    },
+    {
+      "name": "text colour \"white\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": "white"}]}
+    },
+    {
+      "name": "text colour \"Good\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": "Good"}]}
+    },
+    {
+      "name": "text colour \"#ffffff\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": "#ffffff"}]}
+    },
+    {
+      "name": "text colour 1",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "colour": 1}]}
+    },
+    {
+      "name": "number colour \"bad\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "colour": "bad"}]}
+    },
+    {
+      "name": "number colour \"red\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "colour": "red"}]}
+    },
+    {
+      "name": "bar colour \"bad\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "bar", "percent": 1, "colour": "bad"}]}
+    },
+    {
+      "name": "bar colour \"red\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": 1, "colour": "red"}]}
+    },
+    {
+      "name": "text align \"left\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "align": "left"}]}
+    },
+    {
+      "name": "text align \"centre\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "align": "centre"}]}
+    },
+    {
+      "name": "text align \"right\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "align": "right"}]}
+    },
+    {
+      "name": "text align null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a", "align": null}]}
+    },
+    {
+      "name": "text align \"center\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "align": "center"}]}
+    },
+    {
+      "name": "text align \"middle\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "align": "middle"}]}
+    },
+    {
+      "name": "text align 1",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "align": 1}]}
+    },
+    {
+      "name": "number align \"centre\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "align": "centre"}]}
+    },
+    {
+      "name": "number align \"top\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "align": "top"}]}
+    },
+    {
+      "name": "row align \"top\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "align": "top"}]}
+    },
+    {
+      "name": "row align \"middle\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "align": "middle"}]}
+    },
+    {
+      "name": "row align \"bottom\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "align": "bottom"}]}
+    },
+    {
+      "name": "row align null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "align": null}]}
+    },
+    {
+      "name": "row align \"left\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "align": "left"}]}
+    },
+    {
+      "name": "row align \"centre\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "align": "centre"}]}
+    },
+    {
+      "name": "row align 1",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "align": 1}]}
+    }
+  ]
+}

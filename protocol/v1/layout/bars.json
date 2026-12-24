@@ -1,0 +1,33 @@
+{
+  "about": "A bar in a row takes its share, or 48 when it is fit. A thin one is 8 high.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "CPU", "width": "fit"},
+          {"type": "bar", "percent": 12.5}
+        ]
+      },
+      {
+        "type": "row",
+        "parts": [
+          {"type": "bar", "percent": 100, "width": "fit"},
+          {"type": "bar", "percent": 0, "thin": true}
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 49,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 0, "w": 30, "h": 25, "size": 20, "strong": false, "lines": ["CPU"]},
+    {"type": "bar", "x": 42, "y": 6, "w": 294, "h": 12, "size": 0, "strong": false, "lines": []},
+    {"type": "row", "x": 0, "y": 37, "w": 336, "h": 12, "size": 0, "strong": false, "lines": []},
+    {"type": "bar", "x": 0, "y": 37, "w": 48, "h": 12, "size": 0, "strong": false, "lines": []},
+    {"type": "bar", "x": 60, "y": 39, "w": 276, "h": 8, "size": 0, "strong": false, "lines": []}
+  ]
+}

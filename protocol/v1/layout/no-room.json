@@ -1,0 +1,24 @@
+{
+  "about": "Far too narrow for anything: widths stop at 0, nothing starts beyond the edge, and each line has one letter.",
+  "width": 10,
+  "height": 1000,
+  "layout": {
+    "parts": [
+      {"type": "row", "parts": [{"type": "text", "text": "ab"}, {"type": "text", "text": "c"}]},
+      {"type": "box", "parts": [{"type": "text", "text": "a b"}]},
+      {"type": "number", "value": 5, "size": 88},
+      {"type": "bar", "percent": 1}
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 179,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 10, "h": 40, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 0, "w": 0, "h": 40, "size": 16, "strong": false, "lines": ["a", "b"]},
+    {"type": "text", "x": 10, "y": 10, "w": 0, "h": 20, "size": 16, "strong": false, "lines": ["c"]},
+    {"type": "box", "x": 0, "y": 52, "w": 10, "h": 66, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 5, "y": 65, "w": 0, "h": 40, "size": 16, "strong": false, "lines": ["a", "b"]},
+    {"type": "number", "x": 0, "y": 130, "w": 10, "h": 25, "size": 20, "strong": true, "lines": ["5"]},
+    {"type": "bar", "x": 0, "y": 167, "w": 10, "h": 12, "size": 0, "strong": false, "lines": []}
+  ]
+}

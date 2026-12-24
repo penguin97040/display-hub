@@ -1,0 +1,167 @@
+{
+  "about": "The weather example: a big figure, three boxes and a bar.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {"type": "number", "value": 14, "unit": "°", "size": 72, "width": "fit"},
+          {
+            "type": "column",
+            "parts": [
+              {"type": "text", "text": "Showers", "size": "title"},
+              {"type": "text", "text": "Feels like 11°", "colour": "quiet"}
+            ],
+            "width": 1
+          }
+        ],
+        "gap": 16
+      },
+      {
+        "type": "row",
+        "parts": [
+          {
+            "type": "box",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Thu",
+                "size": "small",
+                "colour": "quiet",
+                "align": "centre"
+              },
+              {
+                "type": "number",
+                "value": 16,
+                "unit": "°",
+                "size": 30,
+                "align": "centre"
+              },
+              {
+                "type": "text",
+                "text": "Cloud",
+                "size": "small",
+                "colour": "quiet",
+                "align": "centre"
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Fri",
+                "size": "small",
+                "colour": "quiet",
+                "align": "centre"
+              },
+              {
+                "type": "number",
+                "value": 18,
+                "unit": "°",
+                "size": 30,
+                "align": "centre"
+              },
+              {
+                "type": "text",
+                "text": "Sunny",
+                "size": "small",
+                "colour": "quiet",
+                "align": "centre"
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Sat",
+                "size": "small",
+                "colour": "quiet",
+                "align": "centre"
+              },
+              {
+                "type": "number",
+                "value": 12,
+                "unit": "°",
+                "size": 30,
+                "align": "centre"
+              },
+              {
+                "type": "text",
+                "text": "Rain",
+                "size": "small",
+                "colour": "quiet",
+                "align": "centre"
+              }
+            ]
+          }
+        ],
+        "gap": 8,
+        "align": "top"
+      },
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "Rain today", "width": 1},
+          {
+            "type": "number",
+            "value": 70,
+            "unit": "%",
+            "size": "body-bold",
+            "width": "fit"
+          }
+        ]
+      },
+      {"type": "bar", "percent": 70}
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 274,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 90, "size": 0, "strong": false, "lines": []},
+    {"type": "number", "x": 0, "y": 0, "w": 108, "h": 90, "size": 72, "strong": true, "lines": ["14°"]},
+    {"type": "column", "x": 124, "y": 14, "w": 212, "h": 61, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 124, "y": 14, "w": 212, "h": 32, "size": 26, "strong": true, "lines": ["Showers"]},
+    {
+      "type": "text",
+      "x": 124,
+      "y": 50,
+      "w": 212,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["Feels like 11°"]
+    },
+    {"type": "row", "x": 0, "y": 102, "w": 336, "h": 111, "size": 0, "strong": false, "lines": []},
+    {"type": "box", "x": 0, "y": 102, "w": 106, "h": 111, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 13, "y": 115, "w": 80, "h": 20, "size": 16, "strong": false, "lines": ["Thu"]},
+    {"type": "number", "x": 13, "y": 139, "w": 80, "h": 37, "size": 30, "strong": true, "lines": ["16°"]},
+    {"type": "text", "x": 13, "y": 180, "w": 80, "h": 20, "size": 16, "strong": false, "lines": ["Cloud"]},
+    {"type": "box", "x": 114, "y": 102, "w": 106, "h": 111, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 127, "y": 115, "w": 80, "h": 20, "size": 16, "strong": false, "lines": ["Fri"]},
+    {"type": "number", "x": 127, "y": 139, "w": 80, "h": 37, "size": 30, "strong": true, "lines": ["18°"]},
+    {"type": "text", "x": 127, "y": 180, "w": 80, "h": 20, "size": 16, "strong": false, "lines": ["Sunny"]},
+    {"type": "box", "x": 228, "y": 102, "w": 108, "h": 111, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 241, "y": 115, "w": 82, "h": 20, "size": 16, "strong": false, "lines": ["Sat"]},
+    {"type": "number", "x": 241, "y": 139, "w": 82, "h": 37, "size": 30, "strong": true, "lines": ["12°"]},
+    {"type": "text", "x": 241, "y": 180, "w": 82, "h": 20, "size": 16, "strong": false, "lines": ["Rain"]},
+    {"type": "row", "x": 0, "y": 225, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 0,
+      "y": 225,
+      "w": 294,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["Rain today"]
+    },
+    {"type": "number", "x": 306, "y": 225, "w": 30, "h": 25, "size": 20, "strong": true, "lines": ["70%"]},
+    {"type": "bar", "x": 0, "y": 262, "w": 336, "h": 12, "size": 0, "strong": false, "lines": []}
+  ]
+}

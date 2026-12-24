@@ -1,0 +1,9 @@
+{
+  "about": "A page that would fit once it is narrower still scrolls: it is placed again once only.",
+  "width": 310,
+  "height": 100,
+  "layout": {"parts": [{"type": "number", "value": 1234567, "size": 88}]},
+  "scrolls": true,
+  "laid_height": 90,
+  "spots": [{"type": "number", "x": 0, "y": 0, "w": 300, "h": 90, "size": 72, "strong": true, "lines": ["1234567"]}]
+}

@@ -1,0 +1,21 @@
+{
+  "about": "A fit part gets only what is left once 48 is kept for the bar.",
+  "width": 50,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [{"type": "text", "text": "abc", "width": "fit"}, {"type": "bar", "percent": 1}],
+        "gap": 0
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 60,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 50, "h": 60, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 0, "w": 2, "h": 60, "size": 16, "strong": false, "lines": ["a", "b", "c"]},
+    {"type": "bar", "x": 2, "y": 24, "w": 48, "h": 12, "size": 0, "strong": false, "lines": []}
+  ]
+}

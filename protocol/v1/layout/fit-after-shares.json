@@ -1,0 +1,25 @@
+{
+  "about": "The last part with a share takes the remainder, even when a fit part comes after it.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "A", "width": 1},
+          {"type": "text", "text": "B", "width": 2},
+          {"type": "text", "text": "km", "width": "fit"}
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 25,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 0, "w": 97, "h": 25, "size": 20, "strong": false, "lines": ["A"]},
+    {"type": "text", "x": 109, "y": 0, "w": 195, "h": 25, "size": 20, "strong": false, "lines": ["B"]},
+    {"type": "text", "x": 316, "y": 0, "w": 20, "h": 25, "size": 20, "strong": false, "lines": ["km"]}
+  ]
+}

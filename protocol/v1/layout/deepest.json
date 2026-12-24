@@ -1,0 +1,61 @@
+{
+  "about": "Rows, columns and boxes three deep, with a box that is fit.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {
+            "type": "box",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [
+                  {"type": "text", "text": "Hi"},
+                  {"type": "number", "value": 5, "size": 30}
+                ]
+              }
+            ],
+            "width": "fit"
+          },
+          {
+            "type": "box",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [{"type": "bar", "percent": 40, "thin": true}]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "column",
+        "parts": [
+          {
+            "type": "row",
+            "parts": [{"type": "box", "parts": [{"type": "text", "text": "a"}]}]
+          }
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 155,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 92, "size": 0, "strong": false, "lines": []},
+    {"type": "box", "x": 0, "y": 0, "w": 46, "h": 92, "size": 0, "strong": false, "lines": []},
+    {"type": "column", "x": 13, "y": 13, "w": 20, "h": 66, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 13, "y": 13, "w": 20, "h": 25, "size": 20, "strong": false, "lines": ["Hi"]},
+    {"type": "number", "x": 13, "y": 42, "w": 20, "h": 37, "size": 30, "strong": true, "lines": ["5"]},
+    {"type": "box", "x": 58, "y": 29, "w": 278, "h": 34, "size": 0, "strong": false, "lines": []},
+    {"type": "column", "x": 71, "y": 42, "w": 252, "h": 8, "size": 0, "strong": false, "lines": []},
+    {"type": "bar", "x": 71, "y": 42, "w": 252, "h": 8, "size": 0, "strong": false, "lines": []},
+    {"type": "column", "x": 0, "y": 104, "w": 336, "h": 51, "size": 0, "strong": false, "lines": []},
+    {"type": "row", "x": 0, "y": 104, "w": 336, "h": 51, "size": 0, "strong": false, "lines": []},
+    {"type": "box", "x": 0, "y": 104, "w": 336, "h": 51, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 13, "y": 117, "w": 310, "h": 25, "size": 20, "strong": false, "lines": ["a"]}
+  ]
+}

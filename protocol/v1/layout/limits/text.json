@@ -1,0 +1,119 @@
+{
+  "about": "Words: at most 280 characters, and the usual text rules.",
+  "cases": [
+    {
+      "name": "280 characters",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        ]
+      }
+    },
+    {
+      "name": "281 characters",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        ]
+      }
+    },
+    {
+      "name": "280 characters of three bytes",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––"
+          }
+        ]
+      }
+    },
+    {
+      "name": "281 characters of three bytes",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "–––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––––"
+          }
+        ]
+      }
+    },
+    {"name": "null", "display": "ok", "hub": "ok", "data": {"parts": [{"type": "text", "text": null}]}},
+    {"name": "no text", "display": "ok", "hub": "refused", "data": {"parts": [{"type": "text"}]}},
+    {
+      "name": "empty",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": ""}]}
+    },
+    {
+      "name": "a space at the start",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": " a"}]}
+    },
+    {
+      "name": "a space at the end",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a "}]}
+    },
+    {
+      "name": "a line break",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a\nb"}]}
+    },
+    {
+      "name": "a hidden character",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a​b"}]}
+    },
+    {
+      "name": "a direction mark",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a‮b"}]}
+    },
+    {
+      "name": "not NFC",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "é"}]}
+    },
+    {
+      "name": "a number",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": 5}]}
+    },
+    {
+      "name": "a list",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": ["a"]}]}
+    },
+    {
+      "name": "braces are only words",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "{rain}"}]}
+    }
+  ]
+}

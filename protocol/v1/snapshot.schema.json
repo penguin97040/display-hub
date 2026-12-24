@@ -444,10 +444,455 @@
       }
     },
     "layout": {
+      "description": "A Custom layout page. The schema can't express that it has at most 32 parts in all, that rows, columns and boxes go at most 3 deep, or that no row is inside a row and no box inside a box at any depth, which the hub also checks. See protocol/v1/layout/README.md.",
       "type": "object",
       "required": [
         "parts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "parts": {
+          "$ref": "#/$defs/layout_parts"
+        },
+        "gap": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "layout_parts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/layout_part",
+        "properties": {
+          "width": false
+        }
+      }
+    },
+    "layout_part": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "text",
+            "number",
+            "bar",
+            "box",
+            "row",
+            "column"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "text"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/layout_text"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "number"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/layout_number"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "bar"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/layout_bar"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "box"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/layout_box"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "row"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/layout_row"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "column"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/layout_column"
+          }
+        }
       ]
+    },
+    "layout_width": {
+      "description": "Only on a part directly in a row: a share of it, or as wide as its words on one line.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        {
+          "const": "fit"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "layout_text": {
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "text": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/text",
+              "maxLength": 280
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "enum": [
+            "small",
+            "small-bold",
+            "body",
+            "body-bold",
+            "large",
+            "title",
+            null
+          ]
+        },
+        "colour": {
+          "enum": [
+            "text",
+            "quiet",
+            "good",
+            "warning",
+            "bad",
+            null
+          ]
+        },
+        "align": {
+          "enum": [
+            "left",
+            "centre",
+            "right",
+            null
+          ]
+        },
+        "width": {
+          "$ref": "#/$defs/layout_width"
+        }
+      }
+    },
+    "layout_number": {
+      "type": "object",
+      "required": [
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "value": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": -1000000000000000.0,
+              "maximum": 1000000000000000.0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decimals": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prefix": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/text",
+              "maxLength": 4
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unit": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/text",
+              "maxLength": 8
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "enum": [
+            "small",
+            "small-bold",
+            "body",
+            "body-bold",
+            "large",
+            "title",
+            30,
+            38,
+            48,
+            60,
+            72,
+            88,
+            null
+          ]
+        },
+        "colour": {
+          "enum": [
+            "text",
+            "quiet",
+            "good",
+            "warning",
+            "bad",
+            null
+          ]
+        },
+        "align": {
+          "enum": [
+            "left",
+            "centre",
+            "right",
+            null
+          ]
+        },
+        "width": {
+          "$ref": "#/$defs/layout_width"
+        }
+      }
+    },
+    "layout_bar": {
+      "type": "object",
+      "required": [
+        "percent"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "percent": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "colour": {
+          "enum": [
+            "text",
+            "quiet",
+            "good",
+            "warning",
+            "bad",
+            null
+          ]
+        },
+        "thin": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "width": {
+          "$ref": "#/$defs/layout_width"
+        }
+      }
+    },
+    "layout_box": {
+      "type": "object",
+      "required": [
+        "parts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "parts": {
+          "$ref": "#/$defs/layout_parts"
+        },
+        "gap": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "width": {
+          "$ref": "#/$defs/layout_width"
+        }
+      }
+    },
+    "layout_column": {
+      "type": "object",
+      "required": [
+        "parts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "parts": {
+          "$ref": "#/$defs/layout_parts"
+        },
+        "gap": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "width": {
+          "$ref": "#/$defs/layout_width"
+        }
+      }
+    },
+    "layout_row": {
+      "type": "object",
+      "required": [
+        "parts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "parts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/layout_part",
+            "properties": {
+              "type": {
+                "not": {
+                  "const": "row"
+                }
+              }
+            }
+          }
+        },
+        "gap": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "align": {
+          "enum": [
+            "top",
+            "middle",
+            "bottom",
+            null
+          ]
+        }
+      }
     }
   }
 }

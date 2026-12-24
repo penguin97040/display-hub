@@ -1,0 +1,117 @@
+{
+  "about": "No row in a row and no box in a box, at any depth.",
+  "cases": [
+    {
+      "name": "a row in a row",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}]}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a row in a column in a row",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "row",
+                    "parts": [{"type": "text", "text": "a"}]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a box in a box",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "box",
+            "parts": [{"type": "box", "parts": [{"type": "text", "text": "a"}]}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a box in a row in a box",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "box",
+            "parts": [
+              {
+                "type": "row",
+                "parts": [
+                  {
+                    "type": "box",
+                    "parts": [{"type": "text", "text": "a"}]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a column in a column",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "column",
+            "parts": [{"type": "column", "parts": [{"type": "text", "text": "a"}]}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a row after a row",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {"type": "row", "parts": [{"type": "text", "text": "a"}]},
+          {"type": "row", "parts": [{"type": "text", "text": "a"}]}
+        ]
+      }
+    },
+    {
+      "name": "a box beside a box",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "box", "parts": [{"type": "text", "text": "a"}]},
+              {"type": "box", "parts": [{"type": "text", "text": "a"}]}
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

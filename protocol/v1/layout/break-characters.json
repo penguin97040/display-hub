@@ -1,0 +1,68 @@
+{
+  "about": "Where words can break, and spaces at the end of a line, which take no room. The space in the last one never breaks.",
+  "width": 100,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {"type": "text", "text": "a,b.c;d:e-f_g)h]i}j"},
+      {"type": "text", "text": "aaaaaaaaaa bbbbbbbbbb"},
+      {"type": "text", "text": "aaaaa    bbbbbb"},
+      {"type": "text", "text": "aaaaaaaa    b"},
+      {"type": "text", "text": "aaaa bbbbbb"}
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 268,
+  "spots": [
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "w": 100,
+      "h": 50,
+      "size": 20,
+      "strong": false,
+      "lines": ["a,b.c;d:e-", "f_g)h]i}j"]
+    },
+    {
+      "type": "text",
+      "x": 0,
+      "y": 62,
+      "w": 100,
+      "h": 50,
+      "size": 20,
+      "strong": false,
+      "lines": ["aaaaaaaaaa", "bbbbbbbbbb"]
+    },
+    {
+      "type": "text",
+      "x": 0,
+      "y": 124,
+      "w": 100,
+      "h": 50,
+      "size": 20,
+      "strong": false,
+      "lines": ["aaaaa", "bbbbbb"]
+    },
+    {
+      "type": "text",
+      "x": 0,
+      "y": 186,
+      "w": 100,
+      "h": 50,
+      "size": 20,
+      "strong": false,
+      "lines": ["aaaaaaaa", "b"]
+    },
+    {
+      "type": "text",
+      "x": 0,
+      "y": 248,
+      "w": 100,
+      "h": 20,
+      "size": 16,
+      "strong": false,
+      "lines": ["aaaa bbbbbb"]
+    }
+  ]
+}

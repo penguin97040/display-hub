@@ -1,0 +1,157 @@
+{
+  "about": "The home server example: a line of words and four thin bars.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "text",
+        "text": "Backup drive is nearly full",
+        "size": "body-bold",
+        "colour": "warning"
+      },
+      {
+        "type": "column",
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "Photo storage", "width": 1},
+              {
+                "type": "number",
+                "value": 61,
+                "unit": "%",
+                "size": "body-bold",
+                "width": "fit"
+              }
+            ]
+          },
+          {"type": "bar", "percent": 61, "thin": true}
+        ],
+        "gap": 6
+      },
+      {
+        "type": "column",
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "Backup drive", "width": 1},
+              {
+                "type": "number",
+                "value": 93,
+                "unit": "%",
+                "size": "body-bold",
+                "width": "fit"
+              }
+            ]
+          },
+          {"type": "bar", "percent": 93, "colour": "warning", "thin": true}
+        ],
+        "gap": 6
+      },
+      {
+        "type": "column",
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "Memory", "width": 1},
+              {
+                "type": "number",
+                "value": 48,
+                "unit": "%",
+                "size": "body-bold",
+                "width": "fit"
+              }
+            ]
+          },
+          {"type": "bar", "percent": 48, "thin": true}
+        ],
+        "gap": 6
+      },
+      {
+        "type": "column",
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "Processor", "width": 1},
+              {
+                "type": "number",
+                "value": 12,
+                "unit": "%",
+                "size": "body-bold",
+                "width": "fit"
+              }
+            ]
+          },
+          {"type": "bar", "percent": 12, "thin": true}
+        ],
+        "gap": 6
+      }
+    ],
+    "gap": 16
+  },
+  "scrolls": false,
+  "laid_height": 245,
+  "spots": [
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "w": 336,
+      "h": 25,
+      "size": 20,
+      "strong": true,
+      "lines": ["Backup drive is nearly full"]
+    },
+    {"type": "column", "x": 0, "y": 41, "w": 336, "h": 39, "size": 0, "strong": false, "lines": []},
+    {"type": "row", "x": 0, "y": 41, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 0,
+      "y": 41,
+      "w": 294,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["Photo storage"]
+    },
+    {"type": "number", "x": 306, "y": 41, "w": 30, "h": 25, "size": 20, "strong": true, "lines": ["61%"]},
+    {"type": "bar", "x": 0, "y": 72, "w": 336, "h": 8, "size": 0, "strong": false, "lines": []},
+    {"type": "column", "x": 0, "y": 96, "w": 336, "h": 39, "size": 0, "strong": false, "lines": []},
+    {"type": "row", "x": 0, "y": 96, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 0,
+      "y": 96,
+      "w": 294,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["Backup drive"]
+    },
+    {"type": "number", "x": 306, "y": 96, "w": 30, "h": 25, "size": 20, "strong": true, "lines": ["93%"]},
+    {"type": "bar", "x": 0, "y": 127, "w": 336, "h": 8, "size": 0, "strong": false, "lines": []},
+    {"type": "column", "x": 0, "y": 151, "w": 336, "h": 39, "size": 0, "strong": false, "lines": []},
+    {"type": "row", "x": 0, "y": 151, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 151, "w": 294, "h": 25, "size": 20, "strong": false, "lines": ["Memory"]},
+    {"type": "number", "x": 306, "y": 151, "w": 30, "h": 25, "size": 20, "strong": true, "lines": ["48%"]},
+    {"type": "bar", "x": 0, "y": 182, "w": 336, "h": 8, "size": 0, "strong": false, "lines": []},
+    {"type": "column", "x": 0, "y": 206, "w": 336, "h": 39, "size": 0, "strong": false, "lines": []},
+    {"type": "row", "x": 0, "y": 206, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 0,
+      "y": 206,
+      "w": 294,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["Processor"]
+    },
+    {"type": "number", "x": 306, "y": 206, "w": 30, "h": 25, "size": 20, "strong": true, "lines": ["12%"]},
+    {"type": "bar", "x": 0, "y": 237, "w": 336, "h": 8, "size": 0, "strong": false, "lines": []}
+  ]
+}

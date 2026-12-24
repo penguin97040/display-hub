@@ -1,0 +1,136 @@
+{
+  "about": "Rows, columns and boxes go three deep.",
+  "cases": [
+    {
+      "name": "3 columns",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "column",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "column",
+                    "parts": [{"type": "text", "text": "a"}]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "4 columns",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "column",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "column",
+                    "parts": [
+                      {
+                        "type": "column",
+                        "parts": [{"type": "text", "text": "a"}]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "row, box, column",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "box",
+                "parts": [
+                  {
+                    "type": "column",
+                    "parts": [{"type": "text", "text": "a"}]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "row, column, box, column",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [
+                  {
+                    "type": "box",
+                    "parts": [
+                      {
+                        "type": "column",
+                        "parts": [{"type": "text", "text": "a"}]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "4 deep in a later part",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {"type": "text", "text": "a"},
+          {
+            "type": "column",
+            "parts": [
+              {
+                "type": "box",
+                "parts": [
+                  {
+                    "type": "column",
+                    "parts": [
+                      {
+                        "type": "column",
+                        "parts": [{"type": "text", "text": "a"}]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

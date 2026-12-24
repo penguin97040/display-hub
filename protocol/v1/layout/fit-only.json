@@ -1,0 +1,34 @@
+{
+  "about": "Three fit parts: the first leaves 48 for each of the others, and what is left over stays empty.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "aaaaaaaaaa aaaaaaaaaaa", "width": "fit"},
+          {"type": "text", "text": "ab", "width": "fit"},
+          {"type": "bar", "percent": 50, "width": "fit"}
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 50,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 50, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "w": 216,
+      "h": 50,
+      "size": 20,
+      "strong": false,
+      "lines": ["aaaaaaaaaa", "aaaaaaaaaaa"]
+    },
+    {"type": "text", "x": 228, "y": 12, "w": 20, "h": 25, "size": 20, "strong": false, "lines": ["ab"]},
+    {"type": "bar", "x": 260, "y": 19, "w": 48, "h": 12, "size": 0, "strong": false, "lines": []}
+  ]
+}

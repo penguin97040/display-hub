@@ -1,0 +1,28 @@
+{
+  "about": "Four equal shares of 321 pixels: the last is one wider.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "A"},
+          {"type": "text", "text": "B"},
+          {"type": "text", "text": "C"},
+          {"type": "text", "text": "D"}
+        ],
+        "gap": 5
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 25,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 0, "w": 80, "h": 25, "size": 20, "strong": false, "lines": ["A"]},
+    {"type": "text", "x": 85, "y": 0, "w": 80, "h": 25, "size": 20, "strong": false, "lines": ["B"]},
+    {"type": "text", "x": 170, "y": 0, "w": 80, "h": 25, "size": 20, "strong": false, "lines": ["C"]},
+    {"type": "text", "x": 255, "y": 0, "w": 81, "h": 25, "size": 20, "strong": false, "lines": ["D"]}
+  ]
+}

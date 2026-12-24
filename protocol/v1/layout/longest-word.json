@@ -1,0 +1,49 @@
+{
+  "about": "Words step down until the longest one fits. Semibold goes from 26 to 20, and regular from 24 to 20.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {
+            "type": "box",
+            "parts": [{"type": "text", "text": "Thunderstorms", "size": "title"}]
+          },
+          {
+            "type": "box",
+            "parts": [{"type": "text", "text": "Thunderstorm", "size": "large"}]
+          }
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 51,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 51, "size": 0, "strong": false, "lines": []},
+    {"type": "box", "x": 0, "y": 0, "w": 162, "h": 51, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 13,
+      "y": 13,
+      "w": 136,
+      "h": 25,
+      "size": 20,
+      "strong": true,
+      "lines": ["Thunderstorms"]
+    },
+    {"type": "box", "x": 174, "y": 0, "w": 162, "h": 51, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 187,
+      "y": 13,
+      "w": 136,
+      "h": 25,
+      "size": 20,
+      "strong": false,
+      "lines": ["Thunderstorm"]
+    }
+  ]
+}

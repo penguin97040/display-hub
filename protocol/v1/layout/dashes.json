@@ -1,0 +1,29 @@
+{
+  "about": "Nothing is known: a dash without its prefix and unit, and an empty bar.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {"type": "text", "text": null},
+      {"type": "number", "value": null, "prefix": "$", "unit": "kW"},
+      {"type": "bar", "percent": null},
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "Rain"},
+          {"type": "number", "value": null, "unit": "%", "width": "fit"}
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 193,
+  "spots": [
+    {"type": "text", "x": 0, "y": 0, "w": 336, "h": 25, "size": 20, "strong": false, "lines": ["–"]},
+    {"type": "number", "x": 0, "y": 37, "w": 336, "h": 60, "size": 48, "strong": true, "lines": ["–"]},
+    {"type": "bar", "x": 0, "y": 109, "w": 336, "h": 12, "size": 0, "strong": false, "lines": []},
+    {"type": "row", "x": 0, "y": 133, "w": 336, "h": 60, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 150, "w": 300, "h": 25, "size": 20, "strong": false, "lines": ["Rain"]},
+    {"type": "number", "x": 312, "y": 133, "w": 24, "h": 60, "size": 48, "strong": true, "lines": ["–"]}
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "about": "A number too wide even at 16 wraps like words.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {"type": "number", "value": 1234567890123},
+          {"type": "number", "value": -1234567.5, "decimals": 1, "unit": "kW"},
+          {"type": "number", "value": 100, "unit": "%"},
+          {"type": "text", "text": "a"}
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 40,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 40, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "number",
+      "x": 0,
+      "y": 0,
+      "w": 75,
+      "h": 40,
+      "size": 16,
+      "strong": true,
+      "lines": ["123456789", "0123"]
+    },
+    {
+      "type": "number",
+      "x": 87,
+      "y": 0,
+      "w": 75,
+      "h": 40,
+      "size": 16,
+      "strong": true,
+      "lines": ["-1234567.", "5 kW"]
+    },
+    {"type": "number", "x": 174, "y": 1, "w": 75, "h": 37, "size": 30, "strong": true, "lines": ["100%"]},
+    {"type": "text", "x": 261, "y": 7, "w": 75, "h": 25, "size": 20, "strong": false, "lines": ["a"]}
+  ]
+}

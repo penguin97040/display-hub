@@ -1,0 +1,95 @@
+{
+  "about": "A gap is a whole number from 0 to 32.",
+  "cases": [
+    {
+      "name": "root gap 0",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": 0}
+    },
+    {
+      "name": "root gap 32",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": 32}
+    },
+    {
+      "name": "root gap 12.0",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": 12.0}
+    },
+    {
+      "name": "root gap null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": null}
+    },
+    {
+      "name": "root gap 33",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": 33}
+    },
+    {
+      "name": "root gap -1",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": -1}
+    },
+    {
+      "name": "root gap 1.5",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": 1.5}
+    },
+    {
+      "name": "root gap \"4\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": "4"}
+    },
+    {
+      "name": "root gap true",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a"}], "gap": true}
+    },
+    {
+      "name": "row gap 32",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "gap": 32}]}
+    },
+    {
+      "name": "row gap 33",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "gap": 33}]}
+    },
+    {
+      "name": "box gap 32",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "box", "parts": [{"type": "text", "text": "a"}], "gap": 32}]}
+    },
+    {
+      "name": "box gap 33",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "box", "parts": [{"type": "text", "text": "a"}], "gap": 33}]}
+    },
+    {
+      "name": "column gap 32",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "column", "parts": [{"type": "text", "text": "a"}], "gap": 32}]}
+    },
+    {
+      "name": "column gap 33",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "column", "parts": [{"type": "text", "text": "a"}], "gap": 33}]}
+    }
+  ]
+}

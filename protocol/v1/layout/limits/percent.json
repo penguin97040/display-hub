@@ -1,0 +1,85 @@
+{
+  "about": "A bar is from 0 to 100.",
+  "cases": [
+    {"name": "percent 0", "display": "ok", "hub": "ok", "data": {"parts": [{"type": "bar", "percent": 0}]}},
+    {
+      "name": "percent 100",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "bar", "percent": 100}]}
+    },
+    {
+      "name": "percent 99.9",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "bar", "percent": 99.9}]}
+    },
+    {
+      "name": "percent null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "bar", "percent": null}]}
+    },
+    {
+      "name": "percent 100.5",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": 100.5}]}
+    },
+    {
+      "name": "percent 101",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": 101}]}
+    },
+    {
+      "name": "percent -1",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": -1}]}
+    },
+    {
+      "name": "percent \"50\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": "50"}]}
+    },
+    {
+      "name": "percent true",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": true}]}
+    },
+    {"name": "no percent", "display": "ok", "hub": "refused", "data": {"parts": [{"type": "bar"}]}},
+    {
+      "name": "thin true",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "bar", "percent": 1, "thin": true}]}
+    },
+    {
+      "name": "thin false",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "bar", "percent": 1, "thin": false}]}
+    },
+    {
+      "name": "thin null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "bar", "percent": 1, "thin": null}]}
+    },
+    {
+      "name": "thin 1",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": 1, "thin": 1}]}
+    },
+    {
+      "name": "thin \"true\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "bar", "percent": 1, "thin": "true"}]}
+    }
+  ]
+}

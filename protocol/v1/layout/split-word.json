@@ -1,0 +1,37 @@
+{
+  "about": "A word too wide even at 16 starts a new line and is split. Other words follow it.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {
+            "type": "box",
+            "parts": [{"type": "text", "text": "to abcdefghijklmnopqrstuvwxyz ok"}]
+          },
+          {"type": "box", "parts": [{"type": "text", "text": "a"}]}
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 86,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 86, "size": 0, "strong": false, "lines": []},
+    {"type": "box", "x": 0, "y": 0, "w": 162, "h": 86, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 13,
+      "y": 13,
+      "w": 136,
+      "h": 60,
+      "size": 16,
+      "strong": false,
+      "lines": ["to", "abcdefghijklmnopq", "rstuvwxyz ok"]
+    },
+    {"type": "box", "x": 174, "y": 17, "w": 162, "h": 51, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 187, "y": 30, "w": 136, "h": 25, "size": 20, "strong": false, "lines": ["a"]}
+  ]
+}

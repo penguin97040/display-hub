@@ -1,0 +1,135 @@
+{
+  "about": "A width is a share from 1 to 12, or \"fit\", and only directly in a row.",
+  "cases": [
+    {
+      "name": "width 1",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": 1}]}]}
+    },
+    {
+      "name": "width 12",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": 12}]}]}
+    },
+    {
+      "name": "width 2.0",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": 2.0}]}]}
+    },
+    {
+      "name": "width \"fit\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": "fit"}]}]}
+    },
+    {
+      "name": "width null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": null}]}]}
+    },
+    {
+      "name": "width 0",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": 0}]}]}
+    },
+    {
+      "name": "width 13",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": 13}]}]}
+    },
+    {
+      "name": "width 1.5",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": 1.5}]}]}
+    },
+    {
+      "name": "width -1",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": -1}]}]}
+    },
+    {
+      "name": "width \"1\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": "1"}]}]}
+    },
+    {
+      "name": "width \"wide\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": "wide"}]}]}
+    },
+    {
+      "name": "width true",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a", "width": true}]}]}
+    },
+    {
+      "name": "width on a number, a bar, a box and a column",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "number", "value": 1, "width": 1},
+              {"type": "bar", "percent": 1, "width": "fit"},
+              {"type": "box", "parts": [{"type": "text", "text": "a"}], "width": 2},
+              {
+                "type": "column",
+                "parts": [{"type": "text", "text": "a"}],
+                "width": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "width at the root",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "width": 1}]}
+    },
+    {
+      "name": "width in a column in a row",
+      "display": "ok",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {
+                "type": "column",
+                "parts": [{"type": "text", "text": "a", "width": 1}]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a bad width at the root",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "text", "text": "a", "width": 13}]}
+    },
+    {
+      "name": "width on a row",
+      "display": "ok",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": [{"type": "text", "text": "a"}], "width": 99}]}
+    }
+  ]
+}

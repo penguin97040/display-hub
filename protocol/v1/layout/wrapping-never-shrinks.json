@@ -1,0 +1,20 @@
+{
+  "about": "Many short words wrap at the size asked for.",
+  "width": 336,
+  "height": 293,
+  "layout": {"parts": [{"type": "text", "text": "one two three four five six seven eight nine ten", "size": "title"}]},
+  "scrolls": false,
+  "laid_height": 64,
+  "spots": [
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "w": 336,
+      "h": 64,
+      "size": 26,
+      "strong": true,
+      "lines": ["one two three four five", "six seven eight nine ten"]
+    }
+  ]
+}

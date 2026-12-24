@@ -1,0 +1,9 @@
+{
+  "about": "Exactly as high as the space, so it does not scroll.",
+  "width": 336,
+  "height": 25,
+  "layout": {"parts": [{"type": "text", "text": "a"}]},
+  "scrolls": false,
+  "laid_height": 25,
+  "spots": [{"type": "text", "x": 0, "y": 0, "w": 336, "h": 25, "size": 20, "strong": false, "lines": ["a"]}]
+}

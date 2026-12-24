@@ -1,0 +1,180 @@
+{
+  "about": "A number is within 1e15 of 0 and has 0 to 3 decimals. Prefixes have 4 characters and units 8.",
+  "cases": [
+    {
+      "name": "value 1000000000000000",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1000000000000000}]}
+    },
+    {
+      "name": "value -1000000000000000",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": -1000000000000000}]}
+    },
+    {
+      "name": "value 0.5",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 0.5}]}
+    },
+    {
+      "name": "value null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": null}]}
+    },
+    {
+      "name": "value 1000000000000001",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1000000000000001}]}
+    },
+    {
+      "name": "value -1000000000000001",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": -1000000000000001}]}
+    },
+    {
+      "name": "value \"5\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": "5"}]}
+    },
+    {
+      "name": "value true",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": true}]}
+    },
+    {"name": "no value", "display": "ok", "hub": "refused", "data": {"parts": [{"type": "number"}]}},
+    {
+      "name": "decimals 0",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "decimals": 0}]}
+    },
+    {
+      "name": "decimals 3",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "decimals": 3}]}
+    },
+    {
+      "name": "decimals 2.0",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "decimals": 2.0}]}
+    },
+    {
+      "name": "decimals null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "decimals": null}]}
+    },
+    {
+      "name": "decimals 4",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "decimals": 4}]}
+    },
+    {
+      "name": "decimals -1",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "decimals": -1}]}
+    },
+    {
+      "name": "decimals 1.5",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "decimals": 1.5}]}
+    },
+    {
+      "name": "decimals \"2\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "decimals": "2"}]}
+    },
+    {
+      "name": "prefix \"abcd\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "prefix": "abcd"}]}
+    },
+    {
+      "name": "prefix \"°°°°\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "prefix": "°°°°"}]}
+    },
+    {
+      "name": "prefix null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "prefix": null}]}
+    },
+    {
+      "name": "prefix \"abcde\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "prefix": "abcde"}]}
+    },
+    {
+      "name": "prefix \"\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "prefix": ""}]}
+    },
+    {
+      "name": "prefix \" $\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "prefix": " $"}]}
+    },
+    {
+      "name": "prefix 5",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "prefix": 5}]}
+    },
+    {
+      "name": "unit \"12345678\"",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "unit": "12345678"}]}
+    },
+    {
+      "name": "unit null",
+      "display": "ok",
+      "hub": "ok",
+      "data": {"parts": [{"type": "number", "value": 1, "unit": null}]}
+    },
+    {
+      "name": "unit \"123456789\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "unit": "123456789"}]}
+    },
+    {
+      "name": "unit \"\"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "unit": ""}]}
+    },
+    {
+      "name": "unit \"kW \"",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "unit": "kW "}]}
+    },
+    {
+      "name": "unit 5",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "number", "value": 1, "unit": 5}]}
+    }
+  ]
+}

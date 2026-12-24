@@ -1,0 +1,26 @@
+{
+  "about": "A fit part is as wide as its words, and shares of 2 and 1 divide the rest.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "Now", "width": "fit"},
+          {"type": "text", "text": "A", "width": 2},
+          {"type": "text", "text": "B", "width": 1}
+        ],
+        "gap": 10
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 25,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 25, "size": 0, "strong": false, "lines": []},
+    {"type": "text", "x": 0, "y": 0, "w": 30, "h": 25, "size": 20, "strong": false, "lines": ["Now"]},
+    {"type": "text", "x": 40, "y": 0, "w": 190, "h": 25, "size": 20, "strong": false, "lines": ["A"]},
+    {"type": "text", "x": 240, "y": 0, "w": 96, "h": 25, "size": 20, "strong": false, "lines": ["B"]}
+  ]
+}

@@ -1,0 +1,275 @@
+{
+  "about": "At most 32 parts, and at least one in every list.",
+  "cases": [
+    {
+      "name": "32",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"}
+        ]
+      }
+    },
+    {
+      "name": "33",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"},
+          {"type": "text", "text": "a"}
+        ]
+      }
+    },
+    {
+      "name": "32 with the containers counted",
+      "display": "ok",
+      "hub": "ok",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "33 with the containers counted",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {
+        "parts": [
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {
+            "type": "row",
+            "parts": [
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"},
+              {"type": "text", "text": "a"}
+            ]
+          },
+          {"type": "text", "text": "a"}
+        ]
+      }
+    },
+    {"name": "none", "display": "bad_data", "hub": "refused", "data": {"parts": []}},
+    {"name": "no list", "display": "bad_data", "hub": "refused", "data": {}},
+    {"name": "a list that is null", "display": "bad_data", "hub": "refused", "data": {"parts": null}},
+    {
+      "name": "not a list",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": {"type": "text", "text": "a"}}
+    },
+    {
+      "name": "an empty box",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "box", "parts": []}]}
+    },
+    {
+      "name": "an empty row",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "row", "parts": []}]}
+    },
+    {
+      "name": "an empty column",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "column", "parts": []}]}
+    },
+    {
+      "name": "a box without parts",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": [{"type": "box"}]}
+    },
+    {
+      "name": "a part that is not an object",
+      "display": "bad_data",
+      "hub": "refused",
+      "data": {"parts": ["a"]}
+    },
+    {"name": "a part that is null", "display": "bad_data", "hub": "refused", "data": {"parts": [null]}}
+  ]
+}

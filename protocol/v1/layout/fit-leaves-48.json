@@ -1,0 +1,32 @@
+{
+  "about": "Long words that are fit leave 48 pixels for the other part, and wrap.",
+  "width": 336,
+  "height": 293,
+  "layout": {
+    "parts": [
+      {
+        "type": "row",
+        "parts": [
+          {"type": "text", "text": "abcdefghij abcdefghij abcdefghij", "width": "fit"},
+          {"type": "text", "text": "x"}
+        ]
+      }
+    ]
+  },
+  "scrolls": false,
+  "laid_height": 50,
+  "spots": [
+    {"type": "row", "x": 0, "y": 0, "w": 336, "h": 50, "size": 0, "strong": false, "lines": []},
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "w": 276,
+      "h": 50,
+      "size": 20,
+      "strong": false,
+      "lines": ["abcdefghij abcdefghij", "abcdefghij"]
+    },
+    {"type": "text", "x": 288, "y": 12, "w": 48, "h": 25, "size": 20, "strong": false, "lines": ["x"]}
+  ]
+}
