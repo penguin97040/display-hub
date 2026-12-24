@@ -157,44 +157,13 @@ pub fn progress(id: impl Into<SharedString>, label: impl Into<SharedString>, don
 
 /// Numbered steps under each other, one of them current, counted from 0. The ones before it are done.
 pub fn step_rail(id: impl Into<SharedString>, steps: &[&str], now: usize) -> Stateful<Div> {
-    const CIRCLE: f32 = 20.0;
     let id: SharedString = id.into();
     let rows = steps.iter().enumerate().map(|(i, name)| {
-        let (words, edge, state) = if i < now {
-            (TEXT_MUTED, GOOD_SOLID, "done")
-        } else if i == now {
-            (TEXT_BODY, TEXT_BODY, "current step")
-        } else {
-            (TEXT_FAINT, LINE_EDGE, "to do")
-        };
-        let circle = sized(div(), META)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(CIRCLE))
-            .rounded(px(CIRCLE / 2.0))
-            .border(px(1.5))
-            .border_color(c(edge))
-            .map(|d| {
-                if i < now {
-                    d.bg(c(GOOD_SOLID))
-                        .child(Icon::Tick.sized(12.0, c(GOOD_ON_SOLID)))
-                } else {
-                    d.child((i + 1).to_string())
-                }
-            });
-        sized(div(), BODY)
-            .id(gpui::ElementId::Name(format!("{id}-{i}").into()))
-            .role(Role::ListItem)
-            .aria_label(format!("Step {}, {name}, {state}", i + 1))
-            .flex()
-            .items_center()
+        step(&id, i, name, now, 20.0)
+            .text_size(px(BODY.size))
+            .line_height(px(BODY.line))
             .gap(px(10.0))
             .h(px(36.0))
-            .text_color(c(words))
-            .child(circle)
-            .child(name.to_string())
     });
     div()
         .id(gpui::ElementId::Name(id.clone()))
@@ -203,6 +172,65 @@ pub fn step_rail(id: impl Into<SharedString>, steps: &[&str], now: usize) -> Sta
         .flex_col()
         .gap(px(8.0))
         .children(rows)
+}
+
+/// The same steps in a row, for a window with no room for them beside.
+pub fn step_row(id: impl Into<SharedString>, steps: &[&str], now: usize) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let mut row = div()
+        .id(gpui::ElementId::Name(id.clone()))
+        .role(Role::List)
+        .flex()
+        .items_center()
+        .gap(px(8.0));
+    for (i, name) in steps.iter().enumerate() {
+        if i > 0 {
+            row = row.child(div().flex_1().max_w(px(14.0)).h(px(1.0)).bg(c(LINE_EDGE)));
+        }
+        row = row.child(
+            sized(step(&id, i, name, now, 18.0), META)
+                .flex_none()
+                .gap(px(6.0)),
+        );
+    }
+    row
+}
+
+/// One of a list of numbered steps: a circle with its number, or a tick once it is done, and its name.
+fn step(id: &SharedString, i: usize, name: &str, now: usize, circle: f32) -> Stateful<Div> {
+    let (words, edge, state) = if i < now {
+        (TEXT_MUTED, GOOD_SOLID, "done")
+    } else if i == now {
+        (TEXT_BODY, TEXT_BODY, "current step")
+    } else {
+        (TEXT_FAINT, LINE_EDGE, "to do")
+    };
+    let circle = sized(div(), META)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(circle))
+        .rounded(px(circle / 2.0))
+        .border(px(1.5))
+        .border_color(c(edge))
+        .map(|d| {
+            if i < now {
+                d.bg(c(GOOD_SOLID))
+                    .child(Icon::Tick.sized(12.0, c(GOOD_ON_SOLID)))
+            } else {
+                d.child((i + 1).to_string())
+            }
+        });
+    div()
+        .id(gpui::ElementId::Name(format!("{id}-{i}").into()))
+        .role(Role::ListItem)
+        .aria_label(format!("Step {}, {name}, {state}", i + 1))
+        .flex()
+        .items_center()
+        .text_color(c(words))
+        .child(circle)
+        .child(name.to_string())
 }
 
 /// The strip of `steps` parts above or below an update's current step, counted from 0. The words

@@ -326,12 +326,50 @@ pub fn pairing_help(e: &ClientError, address: &str) -> Option<PairingHelp> {
     }
 }
 
-pub fn from_store(detail: &str) -> Guidance {
+/// The credential store didn't work. Pairing looks at it before asking the hub anything.
+pub fn from_store(detail: &str, doing: Doing) -> Guidance {
+    let string = if doing == Doing::Pairing {
+        " Your pairing string hasn't been used, so it still works if its 10 minutes aren't up."
+    } else {
+        ""
+    };
     Guidance::problem(
         "No safe place to keep the hub's credential",
         format!(
-            "This app keeps its credential in the system's credential store (Windows Credential Manager, the \
-             macOS keychain, or the Secret Service on Linux) and never in a plain file. The store didn't work: {detail}"
+            "This app keeps it only in {STORE}, never in a plain file. That didn't work: {}. {MEND_STORE}, \
+             then try again.{string}",
+            detail.trim_end_matches('.')
+        ),
+        Next::None,
+    )
+}
+
+/// This computer's credential store, as its owner may know it.
+const STORE: &str = if cfg!(windows) {
+    "Windows Credential Manager"
+} else if cfg!(target_os = "macos") {
+    "your macOS keychain"
+} else {
+    "this computer's keyring (the Secret Service)"
+};
+
+/// What may put it right.
+const MEND_STORE: &str = if cfg!(windows) {
+    "Sign out of Windows and in again"
+} else if cfg!(target_os = "macos") {
+    "Unlock it in Keychain Access"
+} else {
+    "Unlock it, or start one if none is running"
+};
+
+/// The hub paired this computer, but what it gave couldn't be saved here. It takes each string only once.
+pub fn paired_not_kept(detail: &str) -> Guidance {
+    Guidance::problem(
+        "The hub accepted this computer, but the pairing couldn't be saved",
+        format!(
+            "This computer said: {}. That pairing string is used up. Once this is put right, make a new one on the Pi \
+             and pair again.",
+            detail.trim_end_matches('.')
         ),
         Next::None,
     )
@@ -908,8 +946,15 @@ mod tests {
 
     #[test]
     fn a_credential_store_that_didnt_work_at_start_up_can_be_tried_again() {
-        assert_eq!(from_store("locked").next, Next::None, "after anything else");
-        assert_eq!(from_store("locked").stopped_a_check().next, Next::Retry);
+        assert_eq!(
+            from_store("locked", Doing::Other).next,
+            Next::None,
+            "after anything else"
+        );
+        assert_eq!(
+            from_store("locked", Doing::Other).stopped_a_check().next,
+            Next::Retry
+        );
         // Being told to pair again, or that something worked, stays as it is.
         let done = Guidance::done("Paired", "").stopped_a_check();
         assert_eq!(done.next, Next::None);

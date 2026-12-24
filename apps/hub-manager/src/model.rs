@@ -310,6 +310,8 @@ pub struct AddFailure {
 pub enum Failure {
     Client(ClientError),
     Store(String),
+    /// The hub paired this computer, which then couldn't keep what it was given: the string is spent.
+    PairedNotKept(String),
     /// The credential store works, but has nothing for the saved hub.
     NoCredential,
     Settings(String),
@@ -1106,6 +1108,11 @@ pub const INSTALL_COMMAND: &str = "sudo bash display-hub-pi/install.sh";
 pub const NEW_PAIRING_COMMAND: &str = "sudo -u display-hub hubd pair-admin";
 /// For a pairing string that has the Pi's address in it, for a PC that can't look up its name.
 pub const PAIR_BY_ADDRESS_COMMAND: &str = "sudo -u display-hub hubd pair-admin --host <address>";
+/// Where the releases are. The notes of each hold its own install line, filled in.
+pub const RELEASES_ADDRESS: &str = "github.com/penguin97040/display-hub/releases";
+/// Getting a Pi ready, connecting to it and copying the files over, in detail.
+pub const PI_GUIDE_ADDRESS: &str =
+    "github.com/penguin97040/display-hub/blob/main/docs/deploy-raspberry-pi.md";
 /// Shows the Pi's address.
 pub const ADDRESS_COMMAND: &str = "hostname -I";
 pub const ADMIN_LIST_COMMAND: &str = "sudo -u display-hub hubd admin list";
@@ -3123,6 +3130,9 @@ impl Model {
                     None => {
                         // The form closes either way, so pressing Add again can't double what was
                         // added; a refresh is due at once.
+                        if let Some(f) = &failed {
+                            self.note_unreachable(&f.error, now);
+                        }
                         self.refreshed_at = None;
                         String::new()
                     }
@@ -3329,7 +3339,8 @@ impl Model {
                 self.note_unreachable(e, now);
                 guidance::from_client(e, doing, &address)
             }
-            Failure::Store(d) => guidance::from_store(d),
+            Failure::Store(d) => guidance::from_store(d, doing),
+            Failure::PairedNotKept(d) => guidance::paired_not_kept(d),
             Failure::NoCredential => guidance::credential_missing(),
             Failure::Settings(d) | Failure::File(d) => Guidance {
                 tone: Tone::Problem,
@@ -3361,6 +3372,18 @@ impl Model {
                 guidance::from_install(e, &port)
             }
         };
+        // The hub won't take this string again.
+        let spent = match &f {
+            Failure::Client(e) => matches!(
+                e.code(),
+                Some(ErrorCode::EnrolmentExpired | ErrorCode::EnrolmentUsed)
+            ),
+            Failure::PairedNotKept(_) => true,
+            _ => false,
+        };
+        if spent && doing == Doing::Pairing {
+            self.pairing.clear();
+        }
         if let (Failure::Usb(e), Some(Busy::Sending { port, .. })) = (&f, &busy) {
             self.port_used(now);
             self.enrol.tried = true;
@@ -3914,11 +3937,43 @@ pub(crate) mod tests {
         assert_eq!(n.title, "Added 1 of 3 pages");
         assert!(n.detail.contains("Second wasn't added"), "{}", n.detail);
         assert!(m.add.form.is_none(), "start over, so nothing is added twice");
+        assert_eq!(m.online, Some(true), "the hub answered the refresh after it");
         // A failure on the first page keeps the form so it can be tried again.
         pick(&mut m, "list/1");
         assert!(m.submit_add().is_some());
         m.finish(Err(Failure::Client(ClientError::Timeout)), now);
         assert!(m.add.form.is_some());
+    }
+
+    #[test]
+    fn a_hub_lost_part_way_through_adding_is_shown_so_everywhere_and_tried_at_once() {
+        let after = |error: ClientError| {
+            let (mut m, now) = connected(vec![]);
+            pick(&mut m, "usage-limits/1");
+            assert!(m.submit_add().is_some());
+            let failed = AddFailure {
+                added: 1,
+                total: 3,
+                title: "Second".into(),
+                error,
+            };
+            m.finish(
+                Ok(Outcome::Added {
+                    refresh: None,
+                    failed: Some(failed),
+                }),
+                now,
+            );
+            let online = m.online;
+            assert!(m.refresh_due(now).is_some(), "the list catches up at once");
+            online
+        };
+        assert_eq!(after(ClientError::Timeout), Some(false));
+        let busy = ClientError::Status {
+            status: 503,
+            body: None,
+        };
+        assert_eq!(after(busy), Some(true));
     }
 
     #[test]
@@ -4924,6 +4979,7 @@ pub(crate) mod tests {
         let mut m = refuse(status(ErrorCode::EnrolmentUsed));
         assert_eq!(m.form_error().unwrap().at, Some(FieldId::Pairing));
         assert_eq!(m.pairing_help, Some(PairingHelp::Used));
+        m.pairing.set(&string.encode());
         m.typing();
         assert!(
             m.form_error().is_none() && m.pairing_help.is_some(),
@@ -5696,6 +5752,26 @@ pub(crate) mod tests {
         m.guide_dismissed = true;
         m.finish(Ok(Outcome::Forgotten), now);
         assert!(m.first_run() && !m.guide_dismissed);
+    }
+
+    #[test]
+    fn the_addresses_shown_are_this_projects_own() {
+        let install = include_str!("../../../docs/install.md");
+        assert!(install.contains(&format!("https://{RELEASES_ADDRESS})")));
+        assert!(install.contains(&format!("https://{RELEASES_ADDRESS}/download/")));
+        // The release's notes have the line filled in, which the guides can't.
+        assert!(include_str!("../../../.github/release-notes.md").contains("{{PI_SHA256}}  {{PI_TARBALL}}"));
+        let project = RELEASES_ADDRESS.strip_suffix("/releases").unwrap();
+        let path = PI_GUIDE_ADDRESS.strip_prefix(project).unwrap();
+        assert_eq!(path, "/blob/main/docs/deploy-raspberry-pi.md");
+        let guide = include_str!("../../../docs/deploy-raspberry-pi.md");
+        for shown in [
+            ADDRESS_COMMAND,
+            "hubd pair-admin --host",
+            "ssh_host_ed25519_key.pub",
+        ] {
+            assert!(guide.contains(shown), "{shown}");
+        }
     }
 
     #[test]

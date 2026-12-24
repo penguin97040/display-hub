@@ -146,7 +146,7 @@ fn main() {
             // The first check of the hub is what it stopped.
             Err(model::Failure::Store(e)) => {
                 model.credential_unread = true;
-                problem = Some(guidance::from_store(&e).stopped_a_check());
+                problem = Some(guidance::from_store(&e, guidance::Doing::Other).stopped_a_check());
             }
             Err(_) => model.pair_again(),
         }

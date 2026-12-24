@@ -9,10 +9,9 @@ use crate::kit::icon::Icon;
 use crate::kit::tokens::*;
 use crate::kit::{
     self, card, card_body, card_head, command_box, field_key, heading, narrow, pill, ruled_scroll_area,
-    scroll_area, step_names, step_rail, text, window_padding, Button, Notice, Segmented, TextField, Tone,
-    View,
+    scroll_area, step_rail, step_row, text, window_padding, Button, Notice, Segmented, TextField, Tone, View,
 };
-use crate::model::{self, PairingHelp, SetupStep};
+use crate::model::{self, Busy, FirstDisplay, PairingHelp, SetupStep, PI_GUIDE_ADDRESS, RELEASES_ADDRESS};
 
 /// How wide pairing again gets: lines longer than this are hard to read.
 const WIDTH: f32 = 720.0;
@@ -32,8 +31,14 @@ const STEPS: [&str; 4] = [
 ];
 /// The button that leads on.
 const NEXT: &str = "setup-next";
-/// Where an SSH command is typed on this computer.
-const TERMINAL: &str = if cfg!(windows) { "PowerShell" } else { "Terminal" };
+/// Where an SSH command is typed on this computer, and where that is.
+const TERMINAL: &str = if cfg!(windows) {
+    "PowerShell (search for it in the Start menu)"
+} else if cfg!(target_os = "macos") {
+    "Terminal (in Applications, under Utilities)"
+} else {
+    "Terminal (in your list of apps)"
+};
 
 impl Manager {
     pub(super) fn setup(&mut self, step: SetupStep, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -46,7 +51,7 @@ impl Manager {
                 self.install_step(window, cx),
             ),
             SetupStep::Connect => ("Connect this app to your hub", 2, self.connect_step(window, cx)),
-            SetupStep::Display => ("Add your first display", 3, self.display_step()),
+            SetupStep::Display => ("Add your first display", 3, self.display_step(window, cx)),
         };
         let buttons = self.setup_buttons(step, window, cx);
         let small = narrow(window);
@@ -66,7 +71,9 @@ impl Manager {
             .min_w_0()
             .min_h_0()
             .when(!low, |d| d.min_h(px(STEP_HEIGHT)))
-            .when(small, |d| d.child(step_names(&STEPS, at).flex_none().mb(px(8.0))))
+            .when(small, |d| {
+                d.child(step_row("setup-steps", &STEPS, at).flex_none().mb(px(10.0)))
+            })
             .child(text::setup_title(title).flex_none().mb(px(14.0 - RING)))
             .child(body)
             .child(div().flex_1())
@@ -239,20 +246,20 @@ impl Manager {
                     .gap(px(6.0))
                     .child(numbered(
                         1,
-                        "On this computer, use Raspberry Pi Imager to put Raspberry Pi OS Lite (64-bit) on the Pi's \
-                         memory card.",
+                        "On this computer, get Raspberry Pi Imager from the Raspberry Pi website, \
+                         `raspberrypi.com/software`. Use it to put Raspberry Pi OS Lite (64-bit) on the Pi's memory card.",
                     ))
                     .child(numbered(
                         2,
                         "In its settings, choose a user name and password, set up your Wi-Fi unless the Pi will use \
-                         a network cable, and turn on SSH.",
+                         a network cable, and turn on SSH, which is a way to type commands on the Pi from this computer.",
                     ))
                     .child(numbered(
                         3,
                         "Put the card in the Pi, plug it in and give it a few minutes to start.",
                     ))
                     .child(
-                        text::small_code("More about it: `docs/deploy-raspberry-pi.md` on the project's GitHub page.")
+                        text::small_code(&format!("More about it, in this project's guide: `{PI_GUIDE_ADDRESS}`"))
                             .text_color(c(TEXT_FAINT)),
                     )
                     .into_any_element(),
@@ -273,100 +280,153 @@ impl Manager {
         .on_choose(|this: &mut Self, i, _, _| this.model.setup.at_the_pi = i == 1)
         .draw(self, window, cx);
         let open: SharedString = if at_the_pi {
-            "On the Pi, log in. If it shows a desktop, open Terminal from the bar at the top of the screen. The \
-             command below has to be typed there exactly, unless you can copy it over: using this computer is easier."
+            "On the Pi, log in. If it shows a desktop, open Terminal from the bar at the top of the screen. “From this \
+             computer” is easier if it works, as you can copy and paste there."
                 .into()
         } else {
             format!(
-                "On this computer, open {TERMINAL} and run `ssh yourname@raspberrypi.local`, with the user name you \
-                 chose for the Pi. Then type the Pi's password. Nothing shows as you type it, which is normal."
+                "On this computer, open {TERMINAL}. Type `ssh yourname@raspberrypi.local`, with the user name you \
+                 chose for the Pi, and press Enter. Then type the Pi's password. Nothing shows as you type it, which is \
+                 normal, and you may be asked for it more than once."
             )
             .into()
         };
         let trust = (!at_the_pi).then(|| {
             text::small_code(
-                "The first time, it shows the Pi's key fingerprint and asks if you trust it. If you can, compare it \
-                 with the Pi's own: `docs/deploy-raspberry-pi.md` says how.",
+                "The first time, it shows a key fingerprint and asks whether to continue. This checks that it really \
+                 is your Pi: the guide named below says how to compare. Then type `yes` and press Enter.",
             )
         });
+        // Before the terminal on the Pi, as it is done from this computer's.
         let copy_first = (!downloads).then(|| {
-            text::muted_code(
-                "First copy the `display-hub-pi` folder onto the Pi: `docs/deploy-raspberry-pi.md` says how.",
-            )
+            column()
+                .gap(px(8.0))
+                .child(text::section("1. Copy the hub's files onto the Pi"))
+                .child(text::muted_code(
+                    "This build of the app can't download them. Copy the `display-hub-pi` folder over yourself: the \
+                     guide named below says how.",
+                ))
+                .into_any_element()
+        });
+        let by_hand = at_the_pi.then(|| {
+            text::muted_code(&if downloads {
+                format!(
+                    "It has to be exactly the same, all on one line. Type it, or if the Pi has a web browser, open \
+                     `{RELEASES_ADDRESS}` there and copy it from the notes of the release this app came from."
+                )
+            } else {
+                "It has to be exactly the same.".into()
+            })
         });
         let line = self.model.install_command();
         // Beside the heading, to be in view however long the command is.
         let copy = self.copy_button("install-copy", "Copy command", line.to_string(), window, cx);
         let command = command_box("install-copy-text", line);
-        let (after, more) = if downloads {
-            (
-                "It downloads the hub software, installs it only if it matches the checksum built into this app, and \
-                 after about a minute prints a pairing string for the next step.",
-                "Every step in detail, and how to copy the files over yourself instead: `docs/install.md` and \
-                 `docs/deploy-raspberry-pi.md` on the project's GitHub page.",
-            )
+        let after = if downloads {
+            "It downloads the hub software, installs it only if it matches the checksum built into this app, and after \
+             about a minute prints a pairing string: a long line starting with dh1."
         } else {
-            (
-                "It takes about a minute, and ends by printing a pairing string for the next step.",
-                "Every step in detail, including getting the files: `docs/deploy-raspberry-pi.md`.",
-            )
+            "It takes about a minute, and ends by printing a pairing string: a long line starting with dh1."
         };
-        let paste = if at_the_pi {
-            "2. Run this command there"
+        let next = if at_the_pi {
+            " Leave it showing: you type it here in the next step."
         } else {
-            "2. Paste this command there and press Enter"
+            " Copy it for the next step."
         };
-        vec![
+        let more = format!("Every step in detail, in this project's guide: `{PI_GUIDE_ADDRESS}`");
+        let (open_title, run_title) = match (downloads, at_the_pi) {
+            (true, false) => (
+                "1. Open a terminal on the Pi",
+                "2. Paste this command there and press Enter",
+            ),
+            (true, true) => (
+                "1. Open a terminal on the Pi",
+                "2. Type this command there and press Enter",
+            ),
+            (false, false) => (
+                "2. Open a terminal on the Pi",
+                "3. Paste this command there and press Enter",
+            ),
+            (false, true) => (
+                "2. Open a terminal on the Pi",
+                "3. Type this command there and press Enter",
+            ),
+        };
+        let mut parts: Vec<AnyElement> = copy_first.into_iter().collect();
+        parts.push(
             column()
                 .gap(px(8.0))
-                .child(text::section("1. Open a terminal on the Pi"))
+                .child(text::section(open_title))
                 .child(place)
                 .child(text::muted_code(&open))
                 .children(trust)
                 .into_any_element(),
-            column()
-                .gap(px(8.0))
-                .child(heading(paste, Some(div().ml_auto().child(copy).into_any_element())).mb(px(0.0)))
-                .children(copy_first)
-                .child(command)
-                .child(text::muted(after))
-                .child(text::small_code(more).text_color(c(TEXT_FAINT)))
-                .into_any_element(),
-        ]
-    }
-
-    fn connect_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut parts = self.pairing_form(
-            "The line the installer printed, starting with dh1. It works once and lasts 10 minutes. The clipboard is \
-             cleared once it's pasted.",
-            window,
-            cx,
         );
         parts.push(
             column()
                 .gap(px(8.0))
-                .child(text::muted(
-                    "No string, or it has expired? Run this on the Pi for a new one:",
-                ))
-                .child(self.command("new-pairing", model::NEW_PAIRING_COMMAND, window, cx))
-                // What to do about a problem needs the room more.
-                .children(self.model.pairing_help.is_none().then(only_that_hub))
+                .child(heading(run_title, Some(div().ml_auto().child(copy).into_any_element())).mb(px(0.0)))
+                .child(command)
+                .children(by_hand)
+                .child(text::muted(format!("{after}{next}")))
+                .child(text::small_code(&more).text_color(c(TEXT_FAINT)))
                 .into_any_element(),
         );
         parts
     }
 
-    fn display_step(&mut self) -> Vec<AnyElement> {
-        let next = if self.model.first_display_ready() {
-            "Plug a display into this computer with its USB cable. The app then takes you through its name, your Wi-Fi \
-             and its firmware."
-        } else if self.model.online == Some(false) {
-            "The hub hasn't answered since, so the app doesn't know yet whether it has displays. You can add one when it \
-             does."
+    fn connect_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let hint = if self.model.setup.at_the_pi {
+            "Type the line the installer printed on the Pi, starting with dh1. Small and capital letters matter. If you \
+             mistype it, the app says so and sends nothing. It works once and lasts 10 minutes."
         } else {
-            "Checking which displays the hub has."
+            "The line the installer printed, starting with dh1. Paste it, or type it exactly as shown. It works once and \
+             lasts 10 minutes. The clipboard is cleared once it's pasted."
         };
-        vec![
+        let mut parts = self.pairing_form(hint, window, cx);
+        if self.model.pairing_help != Some(PairingHelp::ByAddress) {
+            parts.push(
+                column()
+                    .gap(px(8.0))
+                    .child(text::muted(
+                        "No string, or it has expired? Run this on the Pi for a new one:",
+                    ))
+                    .child(self.new_pairing(window, cx))
+                    // What to do about a problem needs the room more.
+                    .children(self.model.pairing_help.is_none().then(only_that_hub))
+                    .into_any_element(),
+            );
+        }
+        parts
+    }
+
+    fn display_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let known = self.model.first_display();
+        let next = match known {
+            FirstDisplay::Ready => {
+                "Plug a display into this computer with its USB cable. The app then takes you through its name, your \
+                 Wi-Fi and its firmware."
+            }
+            FirstDisplay::Checking => "Checking which displays the hub has.",
+            FirstDisplay::Unreachable => {
+                "The hub hasn't answered since, so the app doesn't know yet whether it has displays. You can add one \
+                 when it does."
+            }
+            FirstDisplay::Unknown => {
+                "The app couldn't find out whether the hub has displays. Once it knows, you can add one."
+            }
+        };
+        // Here too, as the notice can be dismissed. It stays while it checks, to keep the keyboard's place.
+        let again = self.model.first_display_tried().then(|| {
+            Button::secondary("setup-check-again", "Try again")
+                .enabled(self.model.busy.is_none())
+                .on_click(|this: &mut Self, _, cx| {
+                    let op = this.model.refresh();
+                    this.run(op, cx);
+                })
+                .draw(self, window, cx)
+        });
+        let mut parts = vec![
             div()
                 .id("setup-paired")
                 .role(Role::Status)
@@ -376,8 +436,10 @@ impl Manager {
                 .into_any_element(),
             text::body("This computer can now manage your hub.").into_any_element(),
             text::muted(next).into_any_element(),
-            text::small("You can also do this later, from Displays.").into_any_element(),
-        ]
+        ];
+        parts.extend(again.map(|b| div().flex().child(b).into_any_element()));
+        parts.push(text::small("You can also do this later, from Displays.").into_any_element());
+        parts
     }
 
     fn pair_again(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -389,7 +451,9 @@ impl Manager {
         let pair = self.pair_button("Pair", window, cx);
         parts.push(div().flex().child(pair).into_any_element());
         let form = step_card("Paste the string", Some("Works once"), parts);
-        let how = self.how_to_pair_card(window, cx);
+        // How to get one with the Pi's address in it is said in the form.
+        let how = (self.model.pairing_help != Some(PairingHelp::ByAddress))
+            .then(|| self.how_to_pair_card(window, cx));
         let content = div()
             .flex()
             .flex_col()
@@ -415,7 +479,7 @@ impl Manager {
                             )),
                     )
                     .child(form)
-                    .child(how),
+                    .children(how),
             );
         div()
             .flex()
@@ -431,7 +495,8 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        Button::main("pair", words)
+        let pairing = matches!(self.model.busy, Some(Busy::Pairing { .. }));
+        Button::main("pair", if pairing { "Connecting…" } else { words })
             .enabled(self.model.busy.is_none())
             .on_click(|this: &mut Self, _, cx| this.send_form(FieldId::Pairing, cx))
             .draw(self, window, cx)
@@ -500,10 +565,16 @@ impl Manager {
                 ))
                 .child(self.command("pi-address", model::ADDRESS_COMMAND, window, cx))
                 .child(text::muted(
-                    "Then make a pairing string with that address in place of <address>:",
+                    "Then run this with that address in place of <address>, and replace the string above with the new \
+                     one it prints:",
                 ))
-                .child(self.command("pair-by-address", model::PAIR_BY_ADDRESS_COMMAND, window, cx)),
+                .child(self.new_pairing(window, cx)),
         })
+    }
+
+    /// The command for a new pairing string, wherever it shows.
+    fn new_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.command("new-pairing", self.model.new_pairing_command(), window, cx)
     }
 
     fn how_to_pair_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -519,11 +590,10 @@ impl Manager {
             "How to get one",
             None,
             vec![
-                step("1.", "On the Pi, over SSH, run:"),
-                self.command("new-pairing", model::NEW_PAIRING_COMMAND, window, cx)
-                    .into_any_element(),
+                step("1.", "On the Pi (over SSH, or at its own keyboard), run:"),
+                self.new_pairing(window, cx).into_any_element(),
                 step("2.", "Copy the whole line it prints, starting with dh1."),
-                step("3.", "Paste it here and choose Pair."),
+                step("3.", "Paste it here, or type it exactly, and choose Pair."),
                 only_that_hub().into_any_element(),
             ],
         )
@@ -559,7 +629,7 @@ fn numbered(n: usize, words: &'static str) -> Div {
         .flex()
         .gap(px(10.0))
         .child(text::muted(format!("{n}.")).flex_none().w(px(16.0)))
-        .child(text::muted(words).flex_1().min_w_0())
+        .child(text::muted_code(words).flex_1().min_w_0())
 }
 
 fn only_that_hub() -> Div {

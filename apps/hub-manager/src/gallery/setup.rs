@@ -84,6 +84,10 @@ pub fn connect(_: &mut Window, cx: &mut App) -> AnyView {
     step(SetupStep::Connect, |_| {}, cx)
 }
 
+pub fn connect_at_the_pi(_: &mut Window, cx: &mut App) -> AnyView {
+    step(SetupStep::Connect, |m| m.setup.at_the_pi = true, cx)
+}
+
 pub fn connect_wrong(_: &mut Window, cx: &mut App) -> AnyView {
     step(
         SetupStep::Connect,
@@ -145,6 +149,21 @@ pub fn connect_no_store(_: &mut Window, cx: &mut App) -> AnyView {
     )
 }
 
+/// The hub paired it, but this computer couldn't keep what it was given.
+pub fn connect_not_kept(_: &mut Window, cx: &mut App) -> AnyView {
+    step(
+        SetupStep::Connect,
+        |m| {
+            sent(m);
+            m.finish(
+                Err(Failure::PairedNotKept("the disk is full".into())),
+                Instant::now(),
+            );
+        },
+        cx,
+    )
+}
+
 pub fn connecting(_: &mut Window, cx: &mut App) -> AnyView {
     step(SetupStep::Connect, sent, cx)
 }
@@ -180,6 +199,23 @@ pub fn first_display_unreachable(_: &mut Window, cx: &mut App) -> AnyView {
         |m| {
             m.refresh();
             m.finish(Err(Failure::Client(ClientError::Timeout)), Instant::now());
+        },
+        cx,
+    )
+}
+
+/// Something other than the connection stopped the check, and what was said of it is dismissed.
+pub fn first_display_not_found_out(_: &mut Window, cx: &mut App) -> AnyView {
+    let refused = ClientError::Status {
+        status: 500,
+        body: None,
+    };
+    paired(
+        None,
+        |m| {
+            m.refresh();
+            m.finish(Err(Failure::Client(refused)), Instant::now());
+            m.dismiss_notice();
         },
         cx,
     )

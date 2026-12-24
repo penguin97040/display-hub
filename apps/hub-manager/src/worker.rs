@@ -281,10 +281,28 @@ enum SendEnd {
     NotTried,
 }
 
+/// The clock, and waiting by it: a test has its own, so as not to wait for real.
+trait Time {
+    fn now(&self) -> Instant;
+    fn wait(&self, for_: Duration);
+}
+
+struct RealTime;
+
+impl Time for RealTime {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wait(&self, for_: Duration) {
+        std::thread::sleep(for_);
+    }
+}
+
 /// Sends setup details on `port`, unless what is there isn't what was there when it was chosen, or they hold
 /// maker's keys and `watch` can't say it is the board they are for. Looked at just before the port is opened.
 fn send_on(
     ports: &dyn Ports,
+    time: &dyn Time,
     port: &str,
     listed: Option<&PortInfo>,
     watch: &Watch,
@@ -292,7 +310,7 @@ fn send_on(
     send: impl FnOnce(&str, &Bundle) -> Result<UsbDisplay, UsbError>,
 ) -> SendEnd {
     let now = ports.list();
-    watch.see(&now, Instant::now());
+    watch.see(&now, time.now());
     let changed = now.iter().find(|p| p.name == port) != listed;
     if changed || (bundle.firmware.is_some() && !watch.same_board()) {
         return SendEnd::NotTried;
@@ -308,21 +326,22 @@ fn send_on(
 /// seconds, but only while it is still that board. The error is `None` if nothing was ever sent.
 fn send_after_install(
     ports: &dyn Ports,
+    time: &dyn Time,
     job: &InstallJob,
     bundle: &Bundle,
     mut send: impl FnMut(&str, &Bundle) -> Result<UsbDisplay, UsbError>,
 ) -> Result<UsbDisplay, Option<UsbError>> {
-    let deadline = Instant::now() + Duration::from_secs(40);
+    let deadline = time.now() + Duration::from_secs(40);
     let mut why = None;
-    std::thread::sleep(GOES_IN);
+    time.wait(GOES_IN);
     loop {
         let now = ports.list();
-        job.watch.see(&now, Instant::now());
+        job.watch.see(&now, time.now());
         let on = now.into_iter().find(|p| p.name == job.port);
         // A port that isn't listed at all, but was typed in, can only be tried.
         let back = on.is_some() || job.listed.is_none();
         if back {
-            match send_on(ports, &job.port, on.as_ref(), &job.watch, bundle, &mut send) {
+            match send_on(ports, time, &job.port, on.as_ref(), &job.watch, bundle, &mut send) {
                 SendEnd::Taken(d) => return Ok(d),
                 SendEnd::Failed(e @ (UsbError::Port(_) | UsbError::NoAnswer | UsbError::Stopped)) => {
                     why = Some(e);
@@ -331,10 +350,10 @@ fn send_after_install(
                 SendEnd::NotTried => {}
             }
         }
-        if !job.watch.same_board() || Instant::now() >= deadline {
+        if !job.watch.same_board() || time.now() >= deadline {
             return Err(why);
         }
-        std::thread::sleep(Duration::from_secs(1));
+        time.wait(Duration::from_secs(1));
     }
 }
 
@@ -361,7 +380,7 @@ fn provision_installed(
     if !problems.is_empty() {
         return AfterFlash::Hub(hub_client::ClientError::Invalid(problems.join("; ")));
     }
-    match send_after_install(ports, job, &bundle, send_usb) {
+    match send_after_install(ports, &RealTime, job, &bundle, send_usb) {
         Ok(d) => AfterFlash::Sent(d),
         Err(error) => AfterFlash::Usb {
             error,
@@ -402,11 +421,11 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
             let (store, account, saved_token) = (ctx.store.clone(), hub.token_account(), token.clone());
             blocking(move || store.save(&account, &saved_token))
                 .await
-                .map_err(Failure::Store)?;
+                .map_err(Failure::PairedNotKept)?;
             let (dir, saved) = (ctx.settings_dir.clone(), hub.clone());
             blocking(move || settings::save(&dir, Some(&saved)))
                 .await
-                .map_err(Failure::Settings)?;
+                .map_err(Failure::PairedNotKept)?;
             let session = Session {
                 client,
                 token: Arc::new(token),
@@ -541,8 +560,18 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
             watch,
         } => {
             let ports = ctx.ports.clone();
-            let ended =
-                blocking(move || send_on(&*ports, &port, listed.as_ref(), &watch, &bundle, send_usb)).await;
+            let ended = blocking(move || {
+                send_on(
+                    &*ports,
+                    &RealTime,
+                    &port,
+                    listed.as_ref(),
+                    &watch,
+                    &bundle,
+                    send_usb,
+                )
+            })
+            .await;
             match ended {
                 SendEnd::Taken(display) => Ok(Outcome::Sent(display)),
                 SendEnd::Failed(e) => Err(Failure::Usb(e)),
@@ -1052,6 +1081,16 @@ mod tests {
                 Err(UsbError::NoAnswer)
             }
         }
+        /// Time that passes only when it is waited for.
+        struct Waited(std::cell::Cell<Instant>);
+        impl Time for Waited {
+            fn now(&self) -> Instant {
+                self.0.get()
+            }
+            fn wait(&self, for_: Duration) {
+                self.0.set(self.now() + for_);
+            }
+        }
         let display = || UsbDisplay {
             device: hub_protocol::device::DeviceInfo {
                 device_type: "desk".into(),
@@ -1083,9 +1122,11 @@ mod tests {
         // What is there at each look, and which try the display answers: how many tries, and whether it was sent.
         let mut run = |on: &[Option<&'static str>], answers: usize| {
             job.watch = Watch::on("COM5");
-            job.watch.begin(Instant::now());
+            let time = Waited(std::cell::Cell::new(Instant::now()));
+            job.watch.begin(time.now());
             let mut tries = 0;
-            let ended = send_after_install(&Then(Mutex::new(on.to_vec())), &job, &bundle, |_, _| {
+            let ports = Then(Mutex::new(on.to_vec()));
+            let ended = send_after_install(&ports, &time, &job, &bundle, |_, _| {
                 tries += 1;
                 if tries == answers {
                     Ok(display())
@@ -1107,6 +1148,12 @@ mod tests {
         // Swapped before anything was sent.
         let (tries, ended) = run(&[Some("board"), Some("printer")], 1);
         assert!(tries == 0 && matches!(ended, Err(None)), "{ended:?}");
+        // It never answers: given up after 40 seconds.
+        let (tries, ended) = run(&[Some("board")], 0);
+        assert!(
+            (38..=41).contains(&tries) && matches!(ended, Err(Some(UsbError::NoAnswer))),
+            "{tries}: {ended:?}"
+        );
     }
 
     struct NoBoard;
@@ -1255,7 +1302,38 @@ mod tests {
             m.notice
         );
         assert!(!m.connected());
+        assert!(m.notice.as_ref().unwrap().detail.contains("hasn't been used"));
 
+        // One that fails only once the hub has paired: the string is spent, and the app says so.
+        let taken = dir.path().join("a-file");
+        std::fs::write(&taken, "").unwrap();
+        for ctx in [
+            Ctx::new(Arc::new(Full), dir.path().join("pc0")),
+            Ctx::new(Arc::new(MemoryStore::default()), taken.join("pc0")),
+        ] {
+            let spent = PairingString {
+                secret: hub.new_admin_pairing("test").unwrap(),
+                ..pairing.clone()
+            };
+            let mut m = Model::new(None, "Desk PC");
+            m.pairing.set(&spent.encode());
+            let op = m.submit_pairing();
+            run(&mut m, &ctx, op).await;
+            assert!(!m.connected() && m.pairing.text.is_empty());
+            let said = m.notice.clone().unwrap();
+            assert!(said.detail.contains("used up"), "{said:?}");
+            m.pairing.set(&spent.encode());
+            let op = m.submit_pairing();
+            run(
+                &mut m,
+                &Ctx::new(Arc::new(MemoryStore::default()), dir.path().join("pc0")),
+                op,
+            )
+            .await;
+            assert_eq!(m.pairing_help, Some(crate::model::PairingHelp::Used));
+        }
+
+        // The string that a store refused before the hub was asked still works.
         let store = MemoryStore::default();
         let ctx = Ctx::new(Arc::new(store.clone()), dir.path().join("pc"));
         m.pairing.set(&pairing.encode());
@@ -1444,6 +1522,24 @@ mod tests {
         server.await.unwrap().unwrap();
     }
 
+    /// A credential store that seems to work, but has no room.
+    struct Full;
+
+    impl TokenStore for Full {
+        fn check(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn load(&self, _: &str) -> Result<Option<Zeroizing<String>>, String> {
+            Ok(None)
+        }
+        fn save(&self, _: &str, _: &str) -> Result<(), String> {
+            Err("there is no room".into())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     /// A credential store that doesn't work until it is mended, and counts how often it is read.
     #[derive(Default)]
     struct Unreliable {
@@ -1474,9 +1570,9 @@ mod tests {
         }
     }
 
-    /// The app as it starts with a saved hub, where nothing listens, and a store that doesn't work.
-    fn started_without_a_store(dir: &Path, entry: bool) -> (Arc<Unreliable>, Arc<Ctx>, Model) {
-        let saved = SavedHub::new("127.0.0.1", 9, &[7; 32], "Desk PC", SystemClock.now());
+    /// The app as it starts with a saved hub, at a port where no hub answers, and a store that doesn't work.
+    fn started_without_a_store(dir: &Path, entry: bool, port: u16) -> (Arc<Unreliable>, Arc<Ctx>, Model) {
+        let saved = SavedHub::new("127.0.0.1", port, &[7; 32], "Desk PC", SystemClock.now());
         settings::save(dir, Some(&saved)).unwrap();
         let store = Arc::new(Unreliable::default());
         if entry {
@@ -1497,7 +1593,7 @@ mod tests {
     #[tokio::test]
     async fn nothing_is_taken_for_a_lost_pairing_while_the_credential_cant_be_read() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, ctx, mut m) = started_without_a_store(dir.path(), true);
+        let (store, ctx, mut m) = started_without_a_store(dir.path(), true, 9);
         m.open_helper();
         let op = m.create_helper();
         run(&mut m, &ctx, op).await;
@@ -1510,7 +1606,11 @@ mod tests {
     #[tokio::test]
     async fn a_credential_that_couldnt_be_read_is_read_again_only_when_someone_asks() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, ctx, mut m) = started_without_a_store(dir.path(), true);
+        // Something that hangs up at once: Windows tries a port where nothing listens for two seconds.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        let (store, ctx, mut m) = started_without_a_store(dir.path(), true, port);
         let op = m.refresh();
         run(&mut m, &ctx, op).await;
         assert_eq!(said(&m).1, Next::Retry);
@@ -1529,7 +1629,7 @@ mod tests {
     #[tokio::test]
     async fn a_store_that_failed_for_a_hub_since_forgotten_is_forgotten_too() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, ctx, _) = started_without_a_store(dir.path(), true);
+        let (store, ctx, _) = started_without_a_store(dir.path(), true, 9);
         store.works.store(true, Ordering::Relaxed);
         execute(ctx.clone(), Op::Forget).await.unwrap();
         let after = execute(ctx, Op::Refresh).await;
@@ -1539,7 +1639,7 @@ mod tests {
     #[tokio::test]
     async fn a_credential_that_turns_out_to_be_missing_is_said_to_be() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, ctx, mut m) = started_without_a_store(dir.path(), false);
+        let (store, ctx, mut m) = started_without_a_store(dir.path(), false, 9);
         store.works.store(true, Ordering::Relaxed);
         let op = m.refresh();
         run(&mut m, &ctx, op).await;

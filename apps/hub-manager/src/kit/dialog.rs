@@ -280,7 +280,7 @@ fn scroll_id(dialog: &SharedString, step: usize) -> SharedString {
 }
 
 /// A wizard's step names in a row, with the current one lit.
-pub fn step_names(names: &[impl AsRef<str>], now: usize) -> Div {
+fn step_names(names: &[impl AsRef<str>], now: usize) -> Div {
     let mut row = sized(div(), META)
         .flex()
         .items_center()

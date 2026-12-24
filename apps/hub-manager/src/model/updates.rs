@@ -967,6 +967,7 @@ impl Model {
         label: MakerName,
         now: Instant,
     ) -> bool {
+        let answered = refresh.is_some();
         let port = match &self.enrol.stage {
             EnrolStage::Installing { port } => port.clone(),
             _ => String::new(),
@@ -1054,7 +1055,10 @@ impl Model {
                 self.section = super::Section::Displays;
             }
             AfterFlash::Hub(e) => {
-                self.note_unreachable(&e, now);
+                // The refresh came after it.
+                if !answered {
+                    self.note_unreachable(&e, now);
+                }
                 // The details step makes the setup details instead, and sends the firmware's keys to this
                 // port with them.
                 self.pending_firmware = pending;
@@ -2433,24 +2437,26 @@ mod tests {
 
     #[test]
     fn a_hub_found_unreachable_after_an_install_is_shown_so_everywhere() {
-        let after = |e: ClientError| {
+        let after = |e: ClientError, answered: bool| {
             let (mut m, now) = connected(vec![]);
             running(&mut m);
             let installed = Outcome::Installed {
                 after: AfterFlash::Hub(e),
-                refresh: None,
+                refresh: answered.then(|| m.last.clone().unwrap()),
                 label: MakerName::Done,
             };
             m.finish(Ok(installed), now);
             m.online
         };
-        assert_eq!(after(ClientError::Timeout), Some(false));
+        assert_eq!(after(ClientError::Timeout, false), Some(false));
+        // It answered the refresh, which came later.
+        assert_eq!(after(ClientError::Timeout, true), Some(true));
         // One that answered is there.
         let busy = ClientError::Status {
             status: 503,
             body: None,
         };
-        assert_eq!(after(busy), Some(true));
+        assert_eq!(after(busy, false), Some(true));
     }
 
     #[test]

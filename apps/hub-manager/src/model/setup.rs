@@ -19,6 +19,19 @@ pub enum SetupStep {
     PairAgain,
 }
 
+/// What the app knows about whether the hub it just paired with has displays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstDisplay {
+    /// It has none, so the first can be added.
+    Ready,
+    /// The app is finding out, or is about to.
+    Checking,
+    /// The hub didn't answer.
+    Unreachable,
+    /// Something else stopped the app finding out, and what that was is said in the notice.
+    Unknown,
+}
+
 /// Where first-time setup is.
 #[derive(Debug, Default)]
 pub struct FirstSetup {
@@ -52,22 +65,58 @@ impl Model {
     }
 
     /// Goes to the next step, or back to the one before. Pairing is what leads on from the last of these.
+    /// The pairing string goes when its step is left, as it holds a secret, and so does what was wrong with it.
     pub fn setup_go(&mut self, on: bool) {
         if self.working() {
             return;
         }
-        self.setup.at = match (self.setup.at, on) {
+        let was = self.setup.at;
+        self.setup.at = match (was, on) {
             (SetupStep::Need, true) | (SetupStep::Connect, false) => SetupStep::Install,
             (SetupStep::Install, true) => SetupStep::Connect,
             (SetupStep::Install, false) => SetupStep::Need,
             (at, _) => at,
         };
+        if was == SetupStep::Connect && self.setup.at != was {
+            self.pairing.clear();
+            self.field_error.take_if(|e| e.at == Some(FieldId::Pairing));
+        }
     }
 
     /// Whether the step showing is one that asks for nothing. What is wrong with the pairing form, and what
     /// was last said about it, wait there for it.
     pub fn setup_only_reads(&self) -> bool {
         matches!(self.setup_step(), Some(SetupStep::Need | SetupStep::Install))
+    }
+
+    /// The first display, as far as is known.
+    pub fn first_display(&self) -> FirstDisplay {
+        // The first check, or the quick second try after a miss that nothing was said of. Neither comes
+        // while the credential can't be read.
+        let due = !self.credential_unread && (self.refreshed_at.is_none() || self.missed_refreshes > 0);
+        if self.last.is_some() {
+            FirstDisplay::Ready
+        } else if due || self.busy == Some(Busy::Refreshing) {
+            FirstDisplay::Checking
+        } else if self.online == Some(false) {
+            FirstDisplay::Unreachable
+        } else {
+            FirstDisplay::Unknown
+        }
+    }
+
+    /// Whether a check for displays has failed, so that trying again is offered.
+    pub fn first_display_tried(&self) -> bool {
+        !self.first_display_ready() && self.refreshed_at.is_some()
+    }
+
+    /// The command to show for a new pairing string: one with the Pi's address in it while that is the way
+    /// round what went wrong.
+    pub fn new_pairing_command(&self) -> &'static str {
+        match self.pairing_help {
+            Some(PairingHelp::ByAddress) => PAIR_BY_ADDRESS_COMMAND,
+            Some(PairingHelp::Used) | None => NEW_PAIRING_COMMAND,
+        }
     }
 
     /// Leaves the first display for later.
@@ -139,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_goes_through_its_steps_and_back_and_keeps_what_was_typed() {
+    fn setup_goes_through_its_steps_and_back_and_keeps_the_name_but_not_the_string() {
         let mut m = Model::new(None, "PC");
         assert_eq!(step(&m), Some(SetupStep::Need));
         m.setup_go(false);
@@ -151,10 +200,15 @@ mod tests {
         m.setup_go(true);
         assert_eq!(step(&m), Some(SetupStep::Connect), "only pairing leads on");
         m.pairing.set("dh1.half");
+        m.pc_name.set("Desk PC");
         m.setup_go(false);
         assert_eq!(step(&m), Some(SetupStep::Install));
+        assert!(m.pairing.text.is_empty(), "it holds a secret");
         m.setup_go(true);
-        assert_eq!(m.pairing.text, "dh1.half");
+        assert_eq!(
+            (m.pairing.text.as_str(), m.pc_name.text.as_str()),
+            ("", "Desk PC")
+        );
     }
 
     #[test]
@@ -166,7 +220,7 @@ mod tests {
 
     #[test]
     fn what_went_wrong_with_pairing_waits_at_its_step() {
-        // Under the field.
+        // Under the string, which goes, so what was wrong with it goes too.
         let mut m = Model::new(None, "PC");
         m.setup_go(true);
         m.setup_go(true);
@@ -176,7 +230,17 @@ mod tests {
         assert!(m.setup_only_reads() && m.form_error().is_none());
         assert!(m.unplaced_error().is_none(), "nor is it said there");
         m.setup_go(true);
-        assert_eq!(m.form_error().unwrap().at, Some(FieldId::Pairing));
+        assert!(m.form_error().is_none(), "the box is empty");
+
+        // Under the name, which stays.
+        let mut m = Model::new(None, "");
+        m.start_at_pairing();
+        m.pairing.set(&string());
+        assert!(m.submit_pairing().is_none());
+        m.setup_go(false);
+        assert!(m.form_error().is_none());
+        m.setup_go(true);
+        assert_eq!(m.form_error().unwrap().at, Some(FieldId::PcName));
 
         // About the hub, with how to get round it.
         let mut m = sent();
@@ -236,6 +300,111 @@ mod tests {
         let (mut m, _) = paired(None);
         m.first_display_later();
         assert_eq!(step(&m), None);
+    }
+
+    #[test]
+    fn checking_for_displays_is_said_only_while_something_checks() {
+        let failed = |f: Failure| {
+            let (mut m, now) = paired(None);
+            assert_eq!(
+                m.first_display(),
+                FirstDisplay::Checking,
+                "the first check is due"
+            );
+            assert!(!m.first_display_tried());
+            m.refresh_due(now).unwrap();
+            assert_eq!(m.first_display(), FirstDisplay::Checking);
+            m.finish(Err(f), now);
+            (m, now)
+        };
+        let refused = Failure::Client(ClientError::Status {
+            status: 500,
+            body: None,
+        });
+        for f in [refused, Failure::Store("locked".into())] {
+            let (mut m, _) = failed(f);
+            assert_eq!(m.first_display(), FirstDisplay::Unknown);
+            // Whether or not the notice is still there.
+            m.dismiss_notice();
+            assert!(m.first_display_tried() && !m.first_display_ready());
+            m.refresh().unwrap();
+            assert_eq!(m.first_display(), FirstDisplay::Checking);
+        }
+        // A first miss is tried again within seconds, and nothing is said of it.
+        let (mut m, now) = failed(Failure::Client(ClientError::Timeout));
+        assert_eq!(m.first_display(), FirstDisplay::Checking);
+        m.refresh_due(now + RETRY_SOON).unwrap();
+        m.finish(Err(Failure::Client(ClientError::Timeout)), now + RETRY_SOON);
+        assert_eq!(m.first_display(), FirstDisplay::Unreachable);
+        m.refresh().unwrap();
+        m.finish(Ok(Outcome::Refreshed(Some(with(&[])))), now);
+        assert_eq!(m.first_display(), FirstDisplay::Ready);
+    }
+
+    #[test]
+    fn one_command_makes_a_new_string_and_it_suits_what_went_wrong() {
+        let mut m = sent();
+        assert_eq!(m.new_pairing_command(), NEW_PAIRING_COMMAND);
+        m.finish(Err(Failure::Client(ClientError::Timeout)), Instant::now());
+        assert_eq!(m.pairing_help, Some(PairingHelp::ByAddress));
+        assert_eq!(m.new_pairing_command(), PAIR_BY_ADDRESS_COMMAND);
+        m.pairing.set(&string());
+        m.submit_pairing().unwrap();
+        assert_eq!(m.new_pairing_command(), NEW_PAIRING_COMMAND);
+    }
+
+    #[test]
+    fn a_string_goes_once_the_hub_wont_take_it_again() {
+        let refused = |code| {
+            Failure::Client(ClientError::Status {
+                status: 401,
+                body: Some(hub_protocol::ErrorBody::new(code, "msg")),
+            })
+        };
+        for (f, kept) in [
+            (refused(ErrorCode::EnrolmentUsed), false),
+            (refused(ErrorCode::EnrolmentExpired), false),
+            (Failure::PairedNotKept("disk full".into()), false),
+            (refused(ErrorCode::RateLimited), true),
+            (Failure::Client(ClientError::Timeout), true),
+            // Looked at before anything is sent.
+            (Failure::Store("locked".into()), true),
+        ] {
+            let mut m = sent();
+            let said = format!("{f:?}");
+            m.finish(Err(f), Instant::now());
+            assert_eq!(!m.pairing.text.is_empty(), kept, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_store_that_fails_while_pairing_says_whether_the_string_still_works() {
+        let said = |f: Failure| {
+            let mut m = sent();
+            m.finish(Err(f), Instant::now());
+            m.notice.unwrap().detail
+        };
+        let before = said(Failure::Store("locked".into()));
+        assert!(
+            before.contains("locked. ")
+                && before.contains("then try again")
+                && before.contains("hasn't been used"),
+            "{before}"
+        );
+        let after = said(Failure::PairedNotKept("disk full".into()));
+        assert!(
+            after.contains("disk full. ") && after.contains("new one"),
+            "{after}"
+        );
+        // Nothing about a string where there is none.
+        let (mut m, now) = connected(vec![]);
+        m.refresh().unwrap();
+        m.finish(Err(Failure::Store("locked".into())), now);
+        let detail = m.notice.unwrap().detail;
+        assert!(
+            detail.contains("then try again") && !detail.contains("string"),
+            "{detail}"
+        );
     }
 
     #[test]
