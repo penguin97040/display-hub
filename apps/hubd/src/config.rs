@@ -132,7 +132,7 @@ pub fn pairing_hint(chosen: Option<&str>, hosts: &[String]) -> Option<String> {
     }
     let ip = hosts.iter().find(|h| h.parse::<std::net::IpAddr>().is_ok())?;
     Some(format!(
-        "If your PC can't find {used}, run: sudo -u display-hub hubd pair-admin --host {ip}"
+        "If your computer can't find {used}, run: sudo -u display-hub hubd pair-admin --host {ip}"
     ))
 }
 
@@ -167,7 +167,7 @@ mod tests {
         let hosts = vec!["raspberrypi.local".to_string(), "192.168.1.20".to_string()];
         assert_eq!(
             pairing_hint(None, &hosts).as_deref(),
-            Some("If your PC can't find raspberrypi.local, run: sudo -u display-hub hubd pair-admin --host 192.168.1.20")
+            Some("If your computer can't find raspberrypi.local, run: sudo -u display-hub hubd pair-admin --host 192.168.1.20")
         );
         assert_eq!(pairing_hint(Some("192.168.1.20"), &hosts), None);
         assert_eq!(pairing_hint(None, &["raspberrypi.local".to_string()]), None);

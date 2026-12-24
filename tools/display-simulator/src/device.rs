@@ -51,7 +51,7 @@ impl Problem {
                 .into(),
             Problem::BadResponse(d) => format!("{d}. Retrying automatically."),
             Problem::Busy(d) => format!("{d} Retrying automatically."),
-            Problem::NeedsSetup(d) => format!("{d} Use the desktop manager to set it up again."),
+            Problem::NeedsSetup(d) => format!("{d} Use the desktop app to set it up again."),
             Problem::Incompatible(d) => d.clone(),
             Problem::Configuration(d) => d.clone(),
         }

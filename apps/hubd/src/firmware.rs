@@ -141,7 +141,7 @@ pub struct Tidied {
 /// this module names are ever removed.
 pub fn tidy(dir: &Path, store: &Store, now: Timestamp) -> Result<Tidied, StoreError> {
     if let Err(e) = ensure_dir(dir) {
-        tracing::warn!(error = %e, path = %dir.display(), "couldn't make the firmware folder");
+        tracing::warn!(error = %e, path = %dir.display(), "couldn't make the Display firmware folder");
     }
     let mut out = Tidied::default();
     let known: std::collections::HashSet<String> =
@@ -210,23 +210,23 @@ impl NoRoom {
     pub fn message(&self, device_type: &str) -> String {
         match self {
             NoRoom::AllOnOffer => format!(
-                "The hub already holds {MAX_PACKAGES_PER_DEVICE_TYPE} packages for {device_type} displays, and \
-                 every one is on offer to a display. Wait for those updates to finish, or cancel one, then \
+                "The hub already holds {MAX_PACKAGES_PER_DEVICE_TYPE} Display firmware files for {device_type} \
+                 displays, and every one is on offer to a display. Wait for those updates to finish, or cancel one, then \
                  upload again."
             ),
             NoRoom::OthersPackages => format!(
-                "The hub already holds {MAX_PACKAGES_PER_DEVICE_TYPE} packages for {device_type} displays, and \
-                 making room would remove one that someone else uploaded. Ask the hub's owner to remove a \
-                 package first."
+                "The hub already holds {MAX_PACKAGES_PER_DEVICE_TYPE} Display firmware files for {device_type} \
+                 displays, and making room would remove one that someone else uploaded. Ask the hub's owner to remove a \
+                 file first."
             ),
             NoRoom::PublisherFull => format!(
-                "The hub keeps at most {} MiB of firmware from each publisher, and this package would take \
-                 yours past that. Ask the hub's owner to remove one of your packages first.",
+                "The hub keeps at most {} MiB of Display firmware from each publisher, and this file would take \
+                 yours past that. Ask the hub's owner to remove one of your files first.",
                 MAX_PUBLISHER_STORE_BYTES / (1024 * 1024)
             ),
             NoRoom::StoreFull => format!(
-                "The hub keeps at most {} MiB of firmware, and this package would take it past that. Remove a \
-                 package first.",
+                "The hub keeps at most {} MiB of Display firmware, and this file would take it past that. \
+                 Remove a file first.",
                 MAX_FIRMWARE_STORE_BYTES / (1024 * 1024)
             ),
         }
@@ -427,7 +427,7 @@ pub fn courtesy(info: Option<&DeviceInfo>, p: &PackageRow) -> Result<(), String>
         KeySet::Keys(ks) => Some(ks.as_slice()),
         KeySet::Unreadable => {
             return Err(
-                "The hub couldn't read this package's details. Add the same file again to repair it.".into(),
+                "The hub couldn't read this file's details. Add the same file again to repair it.".into(),
             )
         }
     };
@@ -441,30 +441,33 @@ pub fn courtesy(info: Option<&DeviceInfo>, p: &PackageRow) -> Result<(), String>
         return Err(
             "This display hasn't said which firmware keys it trusts, so it can't take updates over Wi-Fi. \
              Unplug it and plug it back in to try again. If this message is still here afterwards, its \
-             firmware may be too old, or it was set up without keys: use Install firmware over USB."
+             Display firmware may be too old, or it was set up without keys: use Reinstall firmware over USB \
+             in the app."
                 .into(),
         );
     };
     if p.device_type != info.device_type {
         return Err(format!(
-            "This package is for {} displays, and this display is a {}.",
+            "This Display firmware file is for {} displays, and this display is a {}.",
             p.device_type, info.device_type
         ));
     }
     if !p.hardware_revisions.contains(&info.hardware_revision) {
         return Err(format!(
-            "This package isn't built for this display's hardware ({}). It is for: {}.",
+            "This Display firmware file isn't built for this display's hardware ({}). It is for: {}.",
             info.hardware_revision,
             p.hardware_revisions.join(", ")
         ));
     }
     if !fw.key_ids.contains(&p.signer_key_id) {
         return Err(if fw.key_ids.is_empty() {
-            "This display trusts no firmware keys, so it refuses every update. Use Install firmware over USB."
+            "This display trusts no firmware keys, so it refuses every update. Use Reinstall firmware over USB \
+             in the app."
                 .into()
         } else {
             format!(
-                "This display doesn't trust the key that signed this package ({}). Only its maker's keys can update it.",
+                "This display doesn't trust the key that signed this Display firmware file ({}). \
+                 Only its maker's trusted firmware keys can update it.",
                 fingerprint(&p.signer_key_id)
             )
         });
@@ -472,21 +475,21 @@ pub fn courtesy(info: Option<&DeviceInfo>, p: &PackageRow) -> Result<(), String>
     if p.security_counter < fw.security_floor {
         return Err(format!(
             "This display has already installed a release with a security fix this one lacks (its security \
-             floor is {}, and this package's counter is {}), so it would refuse it.",
+             floor is {}, and this file's counter is {}), so it would refuse it.",
             fw.security_floor, p.security_counter
         ));
     }
     if firmware_package::drops_key_unraised(key_set, &fw.key_ids, p.security_counter, fw.security_floor) {
         return Err(format!(
-            "This package would stop the display trusting one of its firmware keys without a higher \
-             security counter (this package's counter is {}, and the display's floor is {}), so it would \
+            "This Display firmware file would stop the display trusting one of its firmware keys without a higher \
+             security counter (this file's counter is {}, and the display's floor is {}), so it would \
              refuse it. Offer a newer release from the same maker.",
             p.security_counter, fw.security_floor
         ));
     }
     if p.image_size > fw.slot_bytes {
         return Err(format!(
-            "This firmware is {} bytes, too big for the display's spare space of {} bytes.",
+            "This Display firmware is {} bytes, too big for the display's spare space of {} bytes.",
             p.image_size, fw.slot_bytes
         ));
     }

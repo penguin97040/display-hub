@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use usage_helper::commands;
 
-/// Forwards usage figures that Claude Code and Codex already report on this PC to your Display Hub.
+/// Forwards usage figures that Claude Code and Codex already report on this computer to your Display Hub.
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 struct Cli {
@@ -20,12 +20,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Pair with the hub. Paste the helper string from the manager's Settings when asked (it is read
-    /// from standard input, never from the command line).
+    /// Connect to the hub. Paste the helper code from the app (Hub, Connect a helper) when asked (it is
+    /// read from standard input, never from the command line).
     Login,
-    /// Show the hub, what this PC reports, and recent activity.
+    /// Show the hub, what this computer reports, and recent activity.
     Status,
-    /// Forget the hub on this PC.
+    /// Forget the hub on this computer.
     Logout,
     /// Claude Code status line: set `"statusLine": {"type": "command", "command": "usage-helper claude-statusline"}`
     /// in Claude Code's settings. Prints a short line and forwards the plan limits in the background.
@@ -67,12 +67,12 @@ fn main() -> ExitCode {
     match cli.command {
         Cmd::Login => {
             if std::io::stdin().is_terminal() {
-                eprint!("Paste the helper string from the manager's Settings, then press Enter: ");
+                eprint!("Paste the helper code from the app (Hub, Connect a helper), then press Enter: ");
                 let _ = std::io::stderr().flush();
             }
             let mut line = String::new();
             if std::io::stdin().read_line(&mut line).is_err() || line.trim().is_empty() {
-                eprintln!("usage-helper: no helper string given");
+                eprintln!("usage-helper: no helper code given");
                 return ExitCode::from(2);
             }
             let r = commands::login(&p, &line);

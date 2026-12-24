@@ -154,8 +154,8 @@ pub fn backup(hub: &Hub, config: &Config, dest: &Path) -> Result<BackupSummary, 
          Hub key fingerprint: {}\n\
          Database schema: {}\n\
          Pages: {}, displays: {}\n\n\
-         This folder holds the hub's private key and every credential's hash. Keep it as safe as\n\
-         the Pi itself: anyone with it can pretend to be your hub to your displays.\n\
+         This folder holds the hub's private key and a hash of every sign-in it accepts. Keep it as\n\
+         safe as the Pi itself: anyone with it can pretend to be your hub to your displays.\n\
          Restore with: sudo -u display-hub hubd restore <this folder>\n",
         hub.clock.now(),
         summary.fingerprint,

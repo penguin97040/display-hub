@@ -53,24 +53,24 @@ impl Settings {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the hub: HTTPS for displays and the desktop manager on the local network.
+    /// Run the hub: HTTPS for displays and the desktop app on the local network.
     Serve {
         #[command(flatten)]
         settings: Settings,
     },
-    /// Print a one-time pairing string for the desktop manager (valid 10 minutes).
+    /// Print a one-time pairing code for the desktop app (valid 10 minutes).
     PairAdmin {
         #[command(flatten)]
         settings: Settings,
-        /// Host name or address the manager should use, if not this machine's `.local` name.
+        /// Host name or address the app should use, if not this machine's `.local` name.
         #[arg(long)]
         host: Option<String>,
         /// A name for this admin in `hubd admin list`.
-        #[arg(long, default_value = "Desktop manager")]
+        #[arg(long, default_value = "Desktop app")]
         label: String,
     },
-    /// Print a one-time helper string for `hub-send login` or `usage-helper login` (valid 10 minutes),
-    /// without the manager.
+    /// Print a one-time helper code for `hub-send login` or `usage-helper login` (valid 10 minutes),
+    /// without the app.
     PairHelper {
         #[command(flatten)]
         settings: Settings,
@@ -83,12 +83,12 @@ enum Command {
         /// A feed the helper may send to, such as garden-weather. Repeat for more than one.
         #[arg(long = "feed", required = true)]
         feeds: Vec<String>,
-        /// A name for the helper, such as the PC's name.
+        /// A name for the helper, such as the computer's name.
         #[arg(long, default_value = "Helper")]
         label: String,
     },
-    /// Print a one-time publisher string for a firmware maker's `hub-firmware login` (valid 10
-    /// minutes), without the app. A publisher may upload and list firmware packages, nothing else.
+    /// Print a one-time publisher code for a Display firmware maker's `hub-firmware login` (valid 10
+    /// minutes), without the app. A publisher may upload and list Display firmware files, nothing else.
     PairPublisher {
         #[command(flatten)]
         settings: Settings,
@@ -116,7 +116,8 @@ enum Command {
         #[command(flatten)]
         settings: Settings,
     },
-    /// Print the fingerprint of the hub's TLS key, to compare with what the manager shows.
+    /// Print the fingerprint of the hub's TLS key (a short code that identifies the hub), to compare with
+    /// what the app shows.
     Fingerprint {
         #[command(flatten)]
         settings: Settings,
@@ -144,10 +145,10 @@ enum Command {
         #[command(flatten)]
         settings: Settings,
     },
-    /// Write a setup file for a display, without the desktop manager (for a headless setup or the
+    /// Write a setup file for a display, without the desktop app (for a headless setup or the
     /// simulator). It works once, within 10 minutes, and has no Wi-Fi details.
     DisplayBundle {
-        /// The display's name in the manager.
+        /// The display's name in the app.
         #[arg(long, default_value = "Display")]
         name: String,
         /// Addresses the display tries, in order. Repeat for more. Defaults to this machine's
@@ -179,17 +180,17 @@ enum Command {
 
 #[derive(Subcommand)]
 enum AdminAction {
-    /// List every admin that has paired, and whether it is still allowed.
+    /// List every admin that has connected, and whether it is still allowed.
     List,
     /// Revoke one admin, by the id `list` shows.
     Revoke { id: String },
-    /// Revoke every admin. Pair again afterwards with `pair-admin`.
+    /// Revoke every admin. Connect again afterwards with `pair-admin`.
     RevokeAll,
 }
 
 #[derive(Subcommand)]
 enum HelperAction {
-    /// List every helper that has paired, its feeds, and whether it is still allowed.
+    /// List every helper that has connected, its feeds, and whether it is still allowed.
     List {
         /// One helper per line for scripts: id, `active` or `revoked`, then the label, separated by tabs.
         #[arg(long)]
@@ -262,10 +263,10 @@ async fn main() -> anyhow::Result<()> {
                 spki_sha256: hub.identity.spki_sha256,
                 secret,
             };
-            println!("Pairing string for Display Hub on your PC. It works once, within 10 minutes:\n");
+            println!("Pairing code for Display Hub on your computer. It works once, within 10 minutes:\n");
             println!("  {}\n", pairing.encode());
             println!("Hub fingerprint: {}", fingerprint(&hub.identity.spki_sha256));
-            println!("Paste the whole string into the desktop manager. Don't share it or save it anywhere.");
+            println!("Paste the whole code into the Display Hub app. Don't share it or save it anywhere.");
             if let Some(hint) = hint {
                 println!("{hint}");
             }
@@ -300,7 +301,7 @@ async fn main() -> anyhow::Result<()> {
                 secret,
             };
             println!(
-                "Helper string for `hub-send login` (or `usage-helper login` on a PC). It works once, within 10 minutes:\n"
+                "Helper code for `hub-send login` (or `usage-helper login` on a computer). It works once, within 10 minutes:\n"
             );
             println!("  {}\n", pairing.encode());
             println!("Paste it when the login asks. Don't share it or save it anywhere.");
@@ -330,12 +331,12 @@ async fn main() -> anyhow::Result<()> {
                 spki_sha256: hub.identity.spki_sha256,
                 secret,
             };
-            println!("Publisher string for `hub-firmware login`. It works once, within 10 minutes:\n");
+            println!("Publisher code for `hub-firmware login`. It works once, within 10 minutes:\n");
             println!("  {}\n", pairing.encode());
             println!("Hub fingerprint: {}", fingerprint(&hub.identity.spki_sha256));
             println!(
-                "Paste it when `hub-firmware login` asks. It lets that computer upload firmware packages to \
-                 this hub, and nothing else. Don't share it or save it anywhere."
+                "Paste it when `hub-firmware login` asks. It lets that computer upload Display firmware \
+                 files to this hub, and nothing else. Don't share it or save it anywhere."
             );
         }
         Command::Admin { action, settings } => {
@@ -344,11 +345,11 @@ async fn main() -> anyhow::Result<()> {
                 AdminAction::List => {
                     let admins = hub.store.admins()?;
                     if admins.is_empty() {
-                        println!("No admins have paired yet. Run `hubd pair-admin`.");
+                        println!("No admins have connected yet. Run `hubd pair-admin`.");
                     }
                     for a in admins {
                         println!(
-                            "{}  {}  paired {}  {}",
+                            "{}  {}  connected {}  {}",
                             a.subject,
                             if a.revoked { "REVOKED" } else { "active " },
                             a.created_at,
@@ -369,7 +370,7 @@ async fn main() -> anyhow::Result<()> {
                     let n = hub.store.revoke_all(Role::Admin, clock.now())?;
                     hub.store
                         .audit(clock.now(), "admin_revoked_all", &format!("{n} (command line)"))?;
-                    println!("Revoked {n} admin(s). Run `hubd pair-admin` to pair the manager again.");
+                    println!("Revoked {n} admin(s). Run `hubd pair-admin` to connect the app again.");
                 }
             }
         }
@@ -385,12 +386,12 @@ async fn main() -> anyhow::Result<()> {
                 HelperAction::List { plain: false } => {
                     let helpers = hub.store.helpers()?;
                     if helpers.is_empty() {
-                        println!("No helpers have paired yet. Run `hubd pair-helper`.");
+                        println!("No helpers have connected yet. Run `hubd pair-helper`.");
                     }
                     for (id, label, created_at, revoked) in helpers {
                         let feeds = hub.store.helper_feeds(&id)?;
                         println!(
-                            "{id}  {}  paired {created_at}  {label}  feeds: {}",
+                            "{id}  {}  connected {created_at}  {label}  feeds: {}",
                             if revoked { "REVOKED" } else { "active " },
                             feeds.join(", ")
                         );

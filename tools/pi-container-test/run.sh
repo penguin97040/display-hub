@@ -94,7 +94,7 @@ box chmod 0644 /root/display-hub/hubd /root/display-hub/hub-send /root/display-h
 out=$(box bash /root/display-hub/install.sh 2>&1) || { echo "$out"; bad "install.sh"; }
 check "install.sh starts the service" active
 install_pairing=$(grep -oE 'dh1\.[A-Za-z0-9_-]+\.[0-9a-f]{8}' <<<"$out" | head -1 || true)
-check "install.sh prints a pairing string on a first install" test -n "$install_pairing"
+check "install.sh prints a pairing code on a first install" test -n "$install_pairing"
 # Show why, if it didn't: the whole install output.
 [ -n "$install_pairing" ] || echo "$out"
 check "install.sh keeps its folder in $share" is_mode "755 root:root" "$share"
@@ -152,7 +152,7 @@ docker restart "$name" >/dev/null
 check "rebooted: systemd is up" booted
 check "rebooted: the service started by itself" active
 check "rebooted: same key" test "$(fingerprint)" = "$key"
-check "rebooted: the display's credential still works" display_online
+check "rebooted: the display's sign-in still works" display_online
 
 box cp /etc/display-hub/hubd.toml /root/hubd.toml.good
 box sh -c 'echo "refresh_after_seconds = 5" >> /etc/display-hub/hubd.toml'
@@ -249,9 +249,9 @@ check "probe: its token is 0600 and its own" grep -qx "mode 600 $probe_uid" <<<"
 check "probe: each helper has its own user" test "$probe_uid" != "${token#* }"
 check "probe: the hub took its page" page_matches probe text '^probe 2'
 
-check "helper: no invite in the journal" not_in_journal 'dh1\.'
+check "helper: no helper code in the journal" not_in_journal 'dh1\.'
 check "helper: no helper token in the journal" not_in_journal 'dhc_'
-check "helper: no invite left in its folder" not_in_folder 'dh1\.' "$pistate"
+check "helper: no helper code left in its folder" not_in_folder 'dh1\.' "$pistate"
 score=$(box systemd-analyze security display-hub-helper@pi-status.service --no-pager 2>/dev/null | tail -1)
 echo "     systemd-analyze security (helper): $score"
 exposure=$(grep -oE '[0-9]+\.[0-9]+' <<<"$score" | head -1)
@@ -273,8 +273,8 @@ check "upgrade: the firewall still loads" firewall_loads
 check "upgrade: backed up first" grep -q "Backed up the current hub" <<<"$out"
 check "upgrade: settings kept" grep -q "Kept your" <<<"$out"
 # shellcheck disable=SC2016  # $0 is expanded by the inner bash, on purpose
-check "upgrade: no pairing string is printed" bash -c '! grep -qE "dh1\." <<<"$0"' "$out"
-check "the pairing string was never logged" not_in_journal "$install_pairing"
+check "upgrade: no pairing code is printed" bash -c '! grep -qE "dh1\." <<<"$0"' "$out"
+check "the pairing code was never logged" not_in_journal "$install_pairing"
 check "upgrade: running, same key" bash -c "docker exec $name systemctl is-active --quiet display-hub && [ \"\$(docker exec $name runuser -u display-hub -- hubd fingerprint)\" = '$key' ]"
 check "upgrade: helpers kept" listed '^pi-status +5min'
 check "upgrade: a helper still runs" box sh -c 'display-hub-helper run-now pi-status >/dev/null'
@@ -320,7 +320,7 @@ invite=$(as_hub hubd pair-helper --local --label "Pi helper orphan" --feed orpha
 printf '%s\n' "$invite" | docker exec -i "$name" env HUB_SEND_DIR=/root/lookalike HUB_SEND_STORE=file /usr/local/bin/hub-send login >/dev/null
 unset invite
 lookalike_id=$(box sed -n 's/^ *"helper_id": *"\([A-Za-z0-9_-]*\)".*/\1/p' /root/lookalike/connection.json | head -1)
-check "orphan: a look-alike helper is paired first" test -n "$lookalike_id"
+check "orphan: a look-alike helper is connected first" test -n "$lookalike_id"
 box mv /usr/local/bin/hub-send /usr/local/bin/hub-send.real
 box sh -c 'printf "#!/bin/sh\n/usr/local/bin/hub-send.real \"\$@\"\nexit 1\n" > /usr/local/bin/hub-send && chmod 0755 /usr/local/bin/hub-send'
 status=0
@@ -331,7 +331,7 @@ check "orphan: and sets nothing up" gone /var/lib/private/display-hub-helper-orp
 # The plain list is tab-separated: id, active or revoked, label.
 orphan_state() { as_hub hubd helper list --plain | awk -F'\t' -v s="$1" -v skip="$lookalike_id" '$1 != skip && $2 == s && $3 == "Pi helper orphan" { f = 1 } END { exit !f }'; }
 not_active() { ! orphan_state active; }
-check "orphan: the hub holds no active credential for it" not_active
+check "orphan: the hub holds no active sign-in for it" not_active
 check "orphan: the hub lists it as revoked" orphan_state revoked
 lookalike_active() { as_hub hubd helper list --plain | awk -F'\t' -v id="$lookalike_id" '$1 == id && $2 == "active" { f = 1 } END { exit !f }'; }
 check "orphan: the look-alike helper is still active" lookalike_active

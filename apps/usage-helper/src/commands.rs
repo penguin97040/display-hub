@@ -52,7 +52,7 @@ pub fn login(p: &Profile, input: &str) -> Result<String, String> {
         .block_on(p.login(input, SystemClock.now()))
         .map_err(|e| e.to_string())?;
     Ok(format!(
-        "Paired with the hub at {}:{}. This PC can now report {}.",
+        "Connected to the hub at {}:{}. This computer can now report {}.",
         cfg.host,
         cfg.port,
         service_names(&cfg)
@@ -62,7 +62,7 @@ pub fn login(p: &Profile, input: &str) -> Result<String, String> {
 pub fn logout(p: &Profile) -> Result<String, String> {
     match p.logout().map_err(|e| e.to_string())? {
         Some(_) => Ok(
-            "Forgot the hub on this PC. Remove the helper in the manager's Settings too, to cut it off."
+            "Forgot the hub on this computer. Remove the helper in the app too, under Hub, to cut it off."
                 .into(),
         ),
         None => Ok("This helper wasn't set up.".into()),
@@ -201,7 +201,7 @@ fn send(p: &Profile, report: &UsageReport) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     Ok(if accepted.updated.is_empty() {
         format!(
-            "sent, but no page uses it yet: in the manager, set a {} page's figures to \"Helper\"",
+            "sent, but no page uses it yet: in the app, set where a {} page's data comes from to A helper",
             report.service.default_title()
         )
     } else {

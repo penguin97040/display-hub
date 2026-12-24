@@ -201,7 +201,7 @@ async fn login_then_pages_to_allowed_other_kind_and_forbidden_feeds() {
 
     let (out, err) = text(&login);
     assert!(login.status.success(), "{err}");
-    assert!(out.contains("Paired with the hub at 127.0.0.1"), "{out}");
+    assert!(out.contains("Connected to the hub at 127.0.0.1"), "{out}");
     assert!(out.contains("garden"));
     assert!(token.starts_with("dhc_"), "the token is in the file");
     assert!(!std::fs::read_to_string(cfg.join("connection.json"))

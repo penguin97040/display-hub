@@ -32,7 +32,7 @@ impl std::fmt::Debug for State {
 /// can't be read reports a factory board.
 pub fn device_info(dir: &Path) -> DeviceInfo {
     crate::firmware::store::device_info(dir).unwrap_or_else(|e| {
-        eprintln!("display-simulator: couldn't read the firmware state: {e}");
+        eprintln!("display-simulator: couldn't read the Display firmware state: {e}");
         let board = crate::firmware::store::Board::default();
         DeviceInfo {
             device_type: crate::firmware::store::DEVICE_TYPE.into(),
@@ -128,7 +128,7 @@ pub async fn enrol(bundle: &Bundle, dir: &Path) -> Result<State, String> {
     match crate::firmware::store::accept_bundle(dir, bundle.firmware.as_ref()) {
         Ok(Ok(())) => {}
         Ok(Err(locked)) => return Err(locked.to_string()),
-        Err(e) => return Err(format!("couldn't save the firmware keys: {e}")),
+        Err(e) => return Err(format!("couldn't save the trusted firmware keys: {e}")),
     }
     let secret = bundle.enrolment.secret.clone();
     let info = device_info(dir);

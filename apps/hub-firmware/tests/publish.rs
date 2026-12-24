@@ -140,9 +140,9 @@ async fn login_add_and_publish_reach_the_hubs_shelf() {
     let t: Vec<(String, String)> = out.iter().map(text).collect();
 
     assert!(!out[0].status.success());
-    assert!(t[0].1.contains("isn't paired with a hub"), "{}", t[0].1);
+    assert!(t[0].1.contains("isn't connected to a hub"), "{}", t[0].1);
     assert!(out[1].status.success(), "{}", t[1].1);
-    assert!(t[1].0.contains("Paired with the hub at 127.0.0.1"), "{}", t[1].0);
+    assert!(t[1].0.contains("Connected to the hub at 127.0.0.1"), "{}", t[1].0);
     assert!(!out[2].status.success());
     assert!(t[2].1.contains("already used"), "{}", t[2].1);
     // The token is kept owner-only, and never printed.

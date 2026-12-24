@@ -100,8 +100,8 @@ pub async fn serve_https(
         let h = hub.clone();
         match tokio::task::spawn_blocking(move || h.tidy_firmware()).await {
             Ok(Ok(_)) => {}
-            Ok(Err(e)) => tracing::warn!(error = %e, "couldn't tidy the firmware folder"),
-            Err(e) => tracing::warn!(error = %e, "couldn't tidy the firmware folder"),
+            Ok(Err(e)) => tracing::warn!(error = %e, "couldn't tidy the Display firmware folder"),
+            Err(e) => tracing::warn!(error = %e, "couldn't tidy the Display firmware folder"),
         }
     }
     let flusher = {

@@ -72,7 +72,7 @@ async fn a_local_invite_pairs_over_loopback_and_revoking_cuts_the_helper_off() {
     let line = out
         .split_whitespace()
         .find(|w| w.starts_with("dh1."))
-        .expect("a helper string");
+        .expect("a helper code");
     let pairing = PairingString::decode(line).unwrap();
     assert_eq!(pairing.host, "127.0.0.1");
     assert_eq!(pairing.spki_sha256, hub.identity.spki_sha256);

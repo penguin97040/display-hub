@@ -187,7 +187,7 @@ impl Store {
         if !ids.is_empty() {
             tracing::error!(
                 packages = %ids.join(", "),
-                "a stored package's key_set can't be read, so it won't be offered; add the same file again to repair it"
+                "a stored Display firmware file's key_set can't be read, so it won't be offered; add the same file again to repair it"
             );
         }
     }
@@ -334,7 +334,7 @@ impl Store {
             )?;
             if on_offer {
                 return Err(StoreError::Invalid(
-                    "A package chosen to make room came on offer meanwhile. Try the upload again.".into(),
+                    "A Display firmware file chosen to make room came on offer meanwhile. Try the upload again.".into(),
                 ));
             }
             tx.execute("DELETE FROM firmware_packages WHERE id = ?1", params![id])?;
@@ -462,7 +462,7 @@ impl Store {
             .optional()?;
         let (true, Some(version)) = (active, version) else {
             return Err(StoreError::Invalid(
-                "That display or package is no longer on the hub.".into(),
+                "That display or Display firmware file is no longer on the hub.".into(),
             ));
         };
         cancel_where(

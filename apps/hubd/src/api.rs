@@ -439,7 +439,7 @@ async fn authenticate(
     let Some(token) = token else {
         return Err(fail(
             ErrorCode::Unauthorised,
-            "This needs a credential from the hub.",
+            "This needs a sign-in from the hub.",
         ));
     };
     let h = hash(token);
@@ -466,10 +466,10 @@ async fn authenticate(
     if cred.revoked {
         let msg = match cred.role {
             Role::Device => "This display's access was revoked. Set it up again from the desktop manager.",
-            Role::Admin => "This admin access was revoked. Pair again with `hubd pair-admin` on the hub.",
-            Role::Helper => "This helper's access was revoked. Set it up again from the desktop manager.",
+            Role::Admin => "This admin access was revoked. Connect again with a new pairing code: run `hubd pair-admin` on the hub.",
+            Role::Helper => "This helper's access was revoked. Set it up again from the desktop app.",
             Role::Publisher => {
-                "This publisher's access was revoked. Ask the hub's owner for a new publisher string."
+                "This publisher's access was revoked. Ask the hub's owner for a new publisher code."
             }
         };
         return Err(fail(ErrorCode::TokenRevoked, msg));
@@ -478,7 +478,7 @@ async fn authenticate(
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             ErrorCode::Forbidden,
-            "This credential may not do that.",
+            "This sign-in may not do that.",
         ));
     }
     Ok(cred.subject)
@@ -733,14 +733,14 @@ async fn device_enrol(
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::EnrolmentUsed,
-                "This enrolment code was already used. Create a new one in the desktop manager.",
+                "This enrolment code was already used. Create a new one in the desktop app.",
             ));
         }
         Enrolment::Unknown => {
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 ErrorCode::EnrolmentExpired,
-                "This enrolment code has expired or doesn't exist. Create a new one in the desktop manager.",
+                "This enrolment code has expired or doesn't exist. Create a new one in the desktop app.",
             ))
         }
     };
@@ -830,7 +830,7 @@ async fn admin_pair(
         return Err(too_many(&hub.code_attempts, ip));
     }
     hub.code_attempts.hit(ip, Instant::now());
-    let label = clean_title(&req.label).unwrap_or_else(|| "Desktop manager".into());
+    let label = clean_title(&req.label).unwrap_or_else(|| "Desktop app".into());
     let now = hub.clock.now();
     let h = hash(req.secret.trim());
     let (outcome, _) = db(&hub, move |s| s.use_code(&h, "admin-pair", now)).await?;
@@ -845,22 +845,28 @@ async fn admin_pair(
             })
             .await?;
             tracing::info!(admin = %subject, %label, "admin paired");
-            Ok(Json(PairResponse { admin_token: token.expose().to_string(), identity: hub.identity.info() }))
+            Ok(Json(PairResponse {
+                admin_token: token.expose().to_string(),
+                identity: hub.identity.info(),
+            }))
         }
         CodeUse::AlreadyUsed => {
             tracing::warn!(%ip, "a pairing code was used twice: someone else may have seen it. Check `hubd admin list`.");
-            db(&hub, move |s| s.audit(now, "ALARM_pairing_code_reused", &format!("from {ip}"))).await?;
+            db(&hub, move |s| {
+                s.audit(now, "ALARM_pairing_code_reused", &format!("from {ip}"))
+            })
+            .await?;
             Err(ApiError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::EnrolmentUsed,
-                "This pairing string was already used. If that wasn't you, run `hubd admin list` on the hub. \
+                "This pairing code was already used. If that wasn't you, run `hubd admin list` on the hub. \
                  Then run `hubd pair-admin` for a new one.",
             ))
         }
         CodeUse::Unknown => Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             ErrorCode::EnrolmentExpired,
-            "This pairing string has expired or doesn't exist. Run `hubd pair-admin` on the hub for a new one.",
+            "This pairing code has expired or doesn't exist. Run `hubd pair-admin` on the hub for a new one.",
         )),
     }
 }
@@ -1222,7 +1228,7 @@ fn not_manual() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,
         ErrorCode::Conflict,
-        "This page doesn't take content from the manager. Change its source to typed in (manual) or demo first.",
+        "This page doesn't take content from the app. Change where its data comes from to Typed in or Sample data first.",
     )
 }
 
@@ -1311,7 +1317,7 @@ async fn helper_pair(
                 .as_deref()
                 .and_then(|d| serde_json::from_str(d).ok())
                 .ok_or_else(|| {
-                    ApiError::bad_request("This invite is damaged. Make a new one in the manager.")
+                    ApiError::bad_request("This helper code is damaged. Make a new one in the app.")
                 })?;
             let subject = new_id("h");
             let token = new_token(Role::Helper);
@@ -1331,7 +1337,7 @@ async fn helper_pair(
             }))
         }
         CodeUse::AlreadyUsed => {
-            tracing::warn!(%ip, "a helper invite was used twice: someone else may have seen it");
+            tracing::warn!(%ip, "a helper code was used twice: someone else may have seen it");
             db(&hub, move |s| {
                 s.audit(now, "ALARM_helper_code_reused", &format!("from {ip}"))
             })
@@ -1339,13 +1345,13 @@ async fn helper_pair(
             Err(ApiError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::EnrolmentUsed,
-                "This helper string was already used. If that wasn't you, check the helpers in the manager's Settings.",
+                "This helper code was already used. If that wasn't you, check the helpers under Hub in the app.",
             ))
         }
         CodeUse::Unknown => Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             ErrorCode::EnrolmentExpired,
-            "This helper string has expired or doesn't exist. Make a new one in the manager's Settings.",
+            "This helper code has expired or doesn't exist. Make a new one in the app: Hub, Connect a helper.",
         )),
     }
 }
@@ -1445,7 +1451,7 @@ fn not_invited() -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
         ErrorCode::Forbidden,
-        "This helper isn't set up to send to that feed. Invite it for the feed in the manager's Settings.",
+        "This helper isn't set up to send to that feed. Make a new helper code for the feed in the app: Hub, Connect a helper.",
     )
 }
 

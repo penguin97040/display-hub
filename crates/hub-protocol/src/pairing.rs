@@ -36,11 +36,11 @@ impl std::fmt::Debug for PairingString {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PairingError {
-    #[error("this isn't a Display Hub pairing string (it should start with \"dh1.\")")]
+    #[error("this isn't a Display Hub pairing code (it should start with \"dh1.\")")]
     NotPairing,
-    #[error("the pairing string is incomplete or has a typing mistake; copy it again from the hub")]
+    #[error("the pairing code is incomplete or has a typing mistake; copy it again from the hub")]
     Damaged,
-    #[error("the pairing string names no hub address")]
+    #[error("the pairing code names no hub address")]
     NoHost,
 }
 

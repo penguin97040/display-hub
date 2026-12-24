@@ -53,7 +53,7 @@ fn hub_error(e: ClientError) -> String {
     match e.code() {
         Some(ErrorCode::Forbidden) => "the hub refused: this publisher may only add and list packages".into(),
         Some(ErrorCode::TokenRevoked) => "the hub's owner removed this publisher. Ask them for a new \
-             publisher string, then run `hub-firmware login` again."
+             publisher code, then run `hub-firmware login` again."
             .into(),
         Some(ErrorCode::Unauthorised) => {
             "the hub doesn't recognise this publisher. Run `hub-firmware login` again.".into()
@@ -69,7 +69,7 @@ impl Profile {
 
     pub fn connection(&self) -> Result<Connection, String> {
         let bytes = std::fs::read(self.dir.join(CONFIG)).map_err(|_| {
-            "this computer isn't paired with a hub. Run `hub-firmware login` with a publisher string from \
+            "this computer isn't connected to a hub. Run `hub-firmware login` with a publisher code from \
              the hub's owner."
                 .to_string()
         })?;
@@ -80,7 +80,7 @@ impl Profile {
     /// Pairs with the hub named in a publisher string, and keeps the token and the hub's details.
     pub async fn login(&self, publisher_string: &str, now: Timestamp) -> Result<Connection, String> {
         let pairing = PairingString::decode(publisher_string.trim())
-            .map_err(|e| format!("that isn't a publisher string: {e}"))?;
+            .map_err(|e| format!("that isn't a publisher code: {e}"))?;
         // Check the store first, so the hub never issues a token that can't be kept.
         self.store
             .check()
@@ -93,9 +93,9 @@ impl Profile {
             .await
             .map_err(|e| match e.code() {
                 Some(ErrorCode::EnrolmentUsed) => {
-                    "this publisher string was already used. Ask the hub's owner for a new one.".to_string()
+                    "this publisher code was already used. Ask the hub's owner for a new one.".to_string()
                 }
-                Some(ErrorCode::EnrolmentExpired) => "this publisher string has expired (they last 10 \
+                Some(ErrorCode::EnrolmentExpired) => "this publisher code has expired (they last 10 \
                      minutes). Ask the hub's owner for a new one."
                     .to_string(),
                 _ => e.to_string(),
@@ -164,8 +164,8 @@ pub fn added(view: &FirmwarePackageView, created: bool, conn: &Connection) -> St
         "{} {} {} for {} on the hub at {}:{}.\n\
          Package id: {}\n\
          Signer fingerprint: {}\n\
-         It is on the hub's shelf. Nothing installs until the owner presses Update for a display, and the \
-         display checks it again itself.{}",
+         It is on the hub's shelf. Nothing installs until the owner starts the update for a display, and \
+         the display checks it again itself.{}",
         if created { "Added" } else { "The hub already had" },
         view.device_type,
         view.firmware_version,

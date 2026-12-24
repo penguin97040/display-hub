@@ -68,7 +68,7 @@ Remove each one first (it also cuts it off at the hub): sudo display-hub-helper 
   systemctl daemon-reload
   say "Removed the service, $bin, hub-send and the helper tools."
   say "Kept $data_dir (the hub's identity and data), $conf_dir and $backups."
-  say "Delete them yourself only if you'll never use this hub again: every display and PC trusts its key."
+  say "Delete them yourself only if you'll never use this hub again: every display and computer trusts its key."
   if [ -n "$kept_in" ]; then
     say ""
     say "Kept $firewall, because your firewall settings include it. To remove it, take the"
@@ -169,7 +169,7 @@ as_hub "$bin" check || say "(Problems above are worth a look. An unsynchronised 
 say ""
 if [ "$fresh_install" = 1 ]; then
   # Printed to this terminal only, never saved: it works once, for 10 minutes.
-  say "Next, connect the Display Hub app on your PC. Copy the whole line below that starts with"
+  say "Next, connect the Display Hub app on your computer. Copy the whole line below that starts with"
   say "dh1 and paste it into the app. It works once, within 10 minutes. Don't share it or save it."
   say ""
   pair_err=$(mktemp)
@@ -185,7 +185,7 @@ if [ "$fresh_install" = 1 ]; then
   fi
   rm -f "$pair_err"
 else
-  say "To connect another PC to this hub, make a pairing string:"
+  say "To connect another computer to this hub, make a pairing code:"
   say "  sudo -u $user hubd pair-admin"
 fi
 say ""

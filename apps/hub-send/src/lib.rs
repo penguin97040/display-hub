@@ -30,7 +30,7 @@ const LOG_MAX_BYTES: u64 = 64 * 1024;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(
-        "this helper isn't set up. Run `{tool} login` with a helper string from the manager's Settings."
+        "this helper isn't set up. Run `{tool} login` with a helper code from the app (Hub, Connect a helper)."
     )]
     NotSetUp { tool: &'static str },
     #[error("the helper's token is missing. Run `{tool} login` again.")]
@@ -39,12 +39,12 @@ pub enum Error {
     Store(String),
     #[error("{0}")]
     Files(String),
-    #[error("that isn't a helper string: {0}")]
+    #[error("that isn't a helper code: {0}")]
     BadHelperString(String),
-    #[error("this helper string was already used. Make a new one in the manager's Settings.")]
+    #[error("this helper code was already used. Make a new one in the app (Hub, Connect a helper).")]
     HelperStringUsed,
     #[error(
-        "this helper string has expired (they last 10 minutes). Make a new one in the manager's Settings."
+        "this helper code has expired (they last 10 minutes). Make a new one in the app (Hub, Connect a helper)."
     )]
     HelperStringExpired,
     #[error(transparent)]

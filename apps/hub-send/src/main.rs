@@ -42,8 +42,8 @@ enum Store {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Pair with the hub. Paste the helper string from the manager's Settings when asked (it is read
-    /// from standard input, never from the command line).
+    /// Connect to the hub. Paste the helper code from the app (Hub, Connect a helper) when asked (it is
+    /// read from standard input, never from the command line).
     Login,
     /// Show the hub, the feeds this helper may send to, and recent activity.
     Status,
@@ -51,7 +51,7 @@ enum Cmd {
     Logout,
     /// Send a page body to one of this helper's feeds.
     Page {
-        /// The feed to send to, as named in the manager.
+        /// The feed to send to, as named in the app.
         feed: String,
         /// The kind of page the data is for: `meter`, `big_number`, `text`, `list` or a custom kind.
         #[arg(long)]
@@ -69,7 +69,7 @@ enum Cmd {
     /// Print, as JSON, the settings of each page this helper fills on one of its feeds: what the
     /// owner chose when they made the page from a template.
     Settings {
-        /// The feed, as named in the manager.
+        /// The feed, as named in the app.
         feed: String,
     },
 }
@@ -126,20 +126,20 @@ fn profile(cli: &Cli) -> Result<Profile, String> {
 
 fn login(p: &Profile) -> Result<String, String> {
     if std::io::stdin().is_terminal() {
-        eprint!("Paste the helper string from the manager's Settings, then press Enter: ");
+        eprint!("Paste the helper code from the app (Hub, Connect a helper), then press Enter: ");
         let _ = std::io::stderr().flush();
     }
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
     if read.is_err() || line.trim().is_empty() {
         line.zeroize();
-        return Err("no helper string given".into());
+        return Err("no helper code given".into());
     }
     let r = runtime().block_on(p.login(&line, SystemClock.now()));
     line.zeroize();
     let cfg = r.map_err(|e| e.to_string())?;
     Ok(format!(
-        "Paired with the hub at {}:{}. This helper can send to: {}.",
+        "Connected to the hub at {}:{}. This helper can send to: {}.",
         cfg.host,
         cfg.port,
         cfg.feeds.join(", ")
@@ -167,7 +167,7 @@ fn status(p: &Profile) -> Result<String, String> {
 fn logout(p: &Profile) -> Result<String, String> {
     Ok(match p.logout().map_err(|e| e.to_string())? {
         Some(_) => {
-            "Forgot the hub on this computer. Remove the helper in the manager's Settings too, to cut it off."
+            "Forgot the hub on this computer. Remove the helper in the app too, under Hub, to cut it off."
                 .into()
         }
         None => "This helper wasn't set up.".into(),

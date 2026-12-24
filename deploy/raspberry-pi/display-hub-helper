@@ -34,7 +34,7 @@ Each one runs on a timer as its own user, and can't reach the hub's keys or data
       give --feed (repeat for more feeds). --every is how often it runs, like 15min or 1h:
       5min unless you say, once a minute at most and once a day at least.
   sudo $me update <name> --run <program>
-                             Replace a helper's program with a new version, keeping its pairing.
+                             Replace a helper's program with a new version. It stays connected.
   sudo $me list              Show the helpers, how often they run and how their last run went.
   sudo $me run-now <name>    Run a helper now and show what it said.
   sudo $me logs <name> [--follow]
@@ -139,14 +139,14 @@ revoke_unclaimed() {
   local name=$1 before=$2 now id
   [ -x "$hubd" ] || return 0
   if ! now=$(labelled_helpers "$name" 2>/dev/null); then
-    warn "couldn't check the hub for a pairing this left behind. Run: sudo -u $hub_user hubd helper list, and revoke any active \"Pi helper $name\" you don't recognise."
+    warn "couldn't check the hub for a connection this left behind. Run: sudo -u $hub_user hubd helper list, and revoke any active \"Pi helper $name\" you don't recognise."
     return 0
   fi
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     if grep -qxF -- "$id" <<<"$before"; then continue; fi
     runuser -u "$hub_user" -- "$hubd" helper revoke "$id" >/dev/null 2>&1 ||
-      warn "couldn't cut off the unused pairing $id at the hub. Do it with: sudo -u $hub_user hubd helper revoke $id"
+      warn "couldn't cut off the unused connection $id at the hub. Do it with: sudo -u $hub_user hubd helper revoke $id"
   done <<<"$now"
 }
 
@@ -196,7 +196,7 @@ cmd_add() {
     fail "a helper called $name is already set up. To set it up again, remove it first: sudo $me remove $name"
   fi
   systemctl is-active --quiet display-hub ||
-    fail "the hub isn't running, so the helper can't pair with it. Start it with: sudo systemctl start display-hub"
+    fail "the hub isn't running, so the helper can't connect to it. Start it with: sudo systemctl start display-hub"
 
   # From here on, a failure undoes what was done.
   adding=$name
@@ -220,10 +220,10 @@ cmd_add() {
   before=$(labelled_helpers "$name") ||
     fail "couldn't read the hub's list of helpers (its message is above)."
   out=$(runuser -u "$hub_user" -- "$hubd" pair-helper --local --label "Pi helper $name" "${feed_args[@]}") ||
-    fail "the hub couldn't make an invite (its message is above)."
+    fail "the hub couldn't make a helper code (its message is above)."
   invite=$(printf '%s\n' "$out" | grep -oE 'dh1\.[A-Za-z0-9_-]+\.[0-9a-f]{8}' | head -1) || true
   unset out
-  [ -n "$invite" ] || fail "the hub's invite wasn't in the form this expects. Is hubd the same version as this command?"
+  [ -n "$invite" ] || fail "the hub's helper code wasn't in the form this expects. Is hubd the same version as this command?"
 
   # The login runs inside the helper's own sandbox, as its own user, so the token file is made by
   # and belongs to that user. The invite goes in on standard input only: never in a command line,
@@ -233,11 +233,11 @@ cmd_add() {
   mapfile -t props <<<"$sandbox"
   for f in "${props[@]}"; do run_props+=(-p "$f"); done
   if ! printf '%s\n' "$invite" | systemd-run --quiet --wait --pipe --collect \
-    --unit="display-hub-helper-login-$name" --description="Pair Display Hub helper $name" \
+    --unit="display-hub-helper-login-$name" --description="Connect Display Hub helper $name" \
     "${run_props[@]}" "$hub_send" login; then
     unset invite
     revoke_unclaimed "$name" "$before"
-    fail "the helper couldn't pair with the hub (the reason is above)."
+    fail "the helper couldn't connect to the hub (the reason is above)."
   fi
   unset invite
   added=1
@@ -257,8 +257,8 @@ cmd_add() {
     say "It's set up and will run every $every, but this first run failed (its log is above)."
     say "Fix the program, then try it with: sudo $me run-now $name"
   fi
-  say "The hub shows what it sends on pages of that kind whose figures come from a helper"
-  say "(\"Helper\" in the manager) and whose feed is ${feeds[0]}. Check on it with: sudo $me list"
+  say "The hub shows what it sends on pages of that kind whose data comes from a helper"
+  say "(\"A helper\" in the app) and whose feed is ${feeds[0]}. Check on it with: sudo $me list"
 }
 
 cmd_list() {
@@ -342,7 +342,7 @@ cmd_remove() {
   systemctl stop "$(service "$name")" 2>/dev/null || true
   id=$(helper_id "$name")
   if [ -z "$id" ]; then
-    say "$name never paired with the hub, so there was nothing to cut off there."
+    say "$name never connected to the hub, so there was nothing to cut off there."
   elif [ ! -x "$hubd" ]; then
     warn "hubd isn't installed, so $name (helper $id) wasn't cut off at the hub."
     status=1

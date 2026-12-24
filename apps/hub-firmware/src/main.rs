@@ -20,7 +20,7 @@ use hub_core::{Clock, SystemClock};
 
 const TOOL: &str = "hub-firmware";
 
-/// Makes signing keys, and signs and checks Display Hub firmware packages.
+/// Makes signing keys, and signs and checks Display firmware files (`.dhfw` packages).
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 struct Cli {
@@ -59,10 +59,10 @@ enum Cmd {
         /// The package file (`.dhfw`).
         package: PathBuf,
     },
-    /// Pair with a hub as a publisher. Paste the publisher string from the hub's owner when asked (it
+    /// Connect to a hub as a publisher. Paste the publisher code from the hub's owner when asked (it
     /// is read from standard input, never from the command line).
     Login,
-    /// Check a package, then upload it to the paired hub. It waits there until the owner chooses to
+    /// Check a package, then upload it to the connected hub. It waits there until the owner chooses to
     /// install it.
     Add {
         /// The package file (`.dhfw`).
@@ -86,7 +86,7 @@ struct SignArgs {
     /// A hardware revision this image is for. Give it once for each revision (up to 8).
     #[arg(long = "hardware", required = true)]
     hardware: Vec<String>,
-    /// The firmware version, like `1.2.0` or `1.3.0-beta.1`.
+    /// The Display firmware version, like `1.2.0` or `1.3.0-beta.1`.
     #[arg(long = "version")]
     firmware_version: String,
     /// The security counter. Raise it in any release that fixes a security hole or retires a key.
@@ -304,21 +304,21 @@ fn runtime() -> tokio::runtime::Runtime {
 fn login(p: &hub::Profile) -> Result<String, String> {
     use zeroize::Zeroize;
     if std::io::stdin().is_terminal() {
-        eprint!("Paste the publisher string from the hub's owner, then press Enter: ");
+        eprint!("Paste the publisher code from the hub's owner, then press Enter: ");
         let _ = std::io::stderr().flush();
     }
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
     if read.is_err() || line.trim().is_empty() {
         line.zeroize();
-        return Err("no publisher string given".into());
+        return Err("no publisher code given".into());
     }
     let r = runtime().block_on(p.login(&line, SystemClock.now()));
     line.zeroize();
     let conn = r?;
     Ok(format!(
-        "Paired with the hub at {}:{} as a publisher. This computer can now add firmware packages to it \
-         with `hub-firmware add` or `hub-firmware publish`, and nothing else.",
+        "Connected to the hub at {}:{} as a publisher. This computer can now add Display firmware files to \
+         it with `hub-firmware add` or `hub-firmware publish`, and nothing else.",
         conn.host, conn.port
     ))
 }
@@ -436,7 +436,7 @@ fn inspect(path: &Path) -> Result<String, String> {
          Package id: {}\n\
          Size: {} bytes ({} bytes go to a display)\n\
          The package is well formed and signed by the key above. Compare the fingerprint with the one \
-         the firmware's maker publishes: that is what says who made it.",
+         the Display firmware's maker publishes: that is what says who made it.",
         c.signer().fingerprint(),
         c.signer_key_id().to_hex(),
         key_set_lines(c.manifest.key_set.as_deref()),

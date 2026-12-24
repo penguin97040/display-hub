@@ -23,7 +23,7 @@ struct Connection {
     /// A display set up with `enrol`: its folder of saved state. Polls over pinned HTTPS.
     #[arg(long, conflicts_with = "hub")]
     state: Option<PathBuf>,
-    /// Or a development hub (`hubd dev`) on this computer, over plain HTTP without credentials.
+    /// Or a development hub (`hubd dev`) on this computer, over plain HTTP with no sign-in.
     #[arg(long, default_value = "http://127.0.0.1:8080/")]
     hub: String,
     /// Where to keep the last good snapshot. Defaults to the state folder when there is one.
@@ -87,7 +87,7 @@ enum FirmwareAction {
         /// The starting security floor, with --trust.
         #[arg(long, requires = "trust")]
         floor: Option<u32>,
-        /// How the next new firmware behaves on its trial boot.
+        /// How the next new Display firmware behaves on its trial boot.
         #[arg(long, value_enum)]
         next_start: Option<NextStart>,
         /// Lose power once this many bytes of the next image are written.
@@ -97,7 +97,7 @@ enum FirmwareAction {
         #[arg(long)]
         flash_fails: bool,
     },
-    /// Simulate the app's Install firmware: erase everything, write the package's image, then take
+    /// Simulate the app's Reinstall firmware over USB: erase everything, write the package's image, then take
     /// the keys and floor the app's provisioning bundle would carry (the package's key_set, or the key
     /// that signed it, and its security counter).
     Install {
@@ -111,26 +111,26 @@ enum FirmwareAction {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Set this simulated display up from a provisioning bundle, as the manager does over USB.
+    /// Set this simulated display up from a provisioning bundle, as the app does over USB.
     Enrol {
-        /// The provisioning bundle (JSON) the desktop manager saved.
+        /// The provisioning bundle (JSON) the desktop app saved.
         #[arg(long)]
         bundle: PathBuf,
-        /// Folder to keep the display's credentials and saved data in.
+        /// Folder to keep the display's sign-in and saved data in.
         #[arg(long)]
         state: PathBuf,
     },
-    /// Wait on a pseudo-terminal for the desktop manager to send a bundle over "USB", then enrol
-    /// with it. Prints the port's path for the manager. Unix only.
+    /// Wait on a pseudo-terminal for the desktop app to send a bundle over "USB", then enrol
+    /// with it. Prints the port's path for the app. Unix only.
     Usb {
-        /// Folder to keep the display's credentials and saved data in.
+        /// Folder to keep the display's sign-in and saved data in.
         #[arg(long)]
         state: PathBuf,
         /// Exit after one bundle instead of waiting for more (which are refused until `reset`).
         #[arg(long)]
         once: bool,
     },
-    /// Erase the display's credentials and saved data, as a factory reset does.
+    /// Erase the display's sign-in and saved data, as a factory reset does.
     Reset {
         #[arg(long)]
         state: PathBuf,
@@ -151,9 +151,9 @@ enum Command {
         #[arg(long)]
         max_wait: Option<u64>,
     },
-    /// Conformance vectors for display firmware (protocol/v1/vectors and protocol/v1/firmware):
+    /// Conformance vectors for Display firmware (protocol/v1/vectors and protocol/v1/firmware):
     /// `check` proves the files match this reference display; `write` regenerates the snapshot vectors
-    /// from protocol/v1, and writes any firmware vector that is missing or out of date (signatures are
+    /// from protocol/v1, and writes any Display firmware vector that is missing or out of date (signatures are
     /// random, so the others are kept as they are).
     Conform {
         #[arg(value_enum)]
@@ -161,7 +161,7 @@ enum Command {
         /// The snapshot vectors folder.
         #[arg(long, default_value = "protocol/v1/vectors")]
         dir: PathBuf,
-        /// The firmware update vectors folder.
+        /// The Display firmware update vectors folder.
         #[arg(long, default_value = "protocol/v1/firmware")]
         firmware_dir: PathBuf,
         /// The protocol folder the snapshot vectors are built from (for `write`).
@@ -248,7 +248,7 @@ async fn main() -> ExitCode {
                     (Ok(n), Ok((written, kept))) => {
                         println!("Wrote {n} vectors to {}.", dir.display());
                         println!(
-                            "Wrote {written} firmware vectors to {}, and kept {kept} that are still right.",
+                            "Wrote {written} Display firmware vectors to {}, and kept {kept} that are still right.",
                             firmware_dir.display()
                         );
                         ExitCode::SUCCESS
@@ -291,7 +291,7 @@ async fn main() -> ExitCode {
         Command::Firmware { action } => firmware_command(action),
         Command::Reset { state } => match paired::reset(&state) {
             Ok(()) => {
-                println!("Erased the display's credentials and saved data.");
+                println!("Erased the display's sign-in and saved data.");
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -336,7 +336,7 @@ async fn main() -> ExitCode {
                         }
                     },
                     Err(e) => {
-                        eprintln!("display-simulator: couldn't read the firmware state: {e}");
+                        eprintln!("display-simulator: couldn't read the Display firmware state: {e}");
                         return ExitCode::FAILURE;
                     }
                 },
@@ -349,7 +349,7 @@ async fn main() -> ExitCode {
                 let offer = result.as_ref().ok().and_then(|s| s.firmware_update.clone());
                 if let (Some(fw), Target::Paired(state)) = (updates.as_mut(), &hub) {
                     if let Err(e) = act_on_updates(fw, state, &result, offer.as_ref()).await {
-                        eprintln!("display-simulator: firmware update: {e}");
+                        eprintln!("display-simulator: Display firmware update: {e}");
                     }
                 }
                 let mut wait = device.accept(clock.now(), result);
@@ -462,9 +462,11 @@ impl Heartbeats {
 
 fn started_text(s: &Started) -> String {
     match s {
-        Started::Normal { version } => format!("Running firmware {version}."),
+        Started::Normal { version } => format!("Running Display firmware {version}."),
         Started::Trial { version } => {
-            format!("Started new firmware {version} on trial: it must reach the hub within five minutes.")
+            format!(
+                "Started new Display firmware {version} on trial: it must reach the hub within five minutes."
+            )
         }
         Started::RolledBack { version } => {
             format!("The update didn't start properly, so this display went back to {version}.")
@@ -496,7 +498,7 @@ async fn act_on_updates(
     };
     match outcome {
         TrialOutcome::MarkedGood { version } => {
-            println!("Firmware {version} reached the hub and is now marked good.")
+            println!("Display firmware {version} reached the hub and is now marked good.")
         }
         TrialOutcome::RolledBack(s) => println!("{}", started_text(&s)),
         TrialOutcome::Waiting | TrialOutcome::NotInTrial => {}
@@ -506,12 +508,12 @@ async fn act_on_updates(
         match fw.on_offer(state, offer).await? {
             Acted::Ignored | Acted::Busy => {}
             Acted::Waiting { seconds } => println!(
-                "A firmware update is offered, but this display has no download attempts left. It earns the next after {} more minutes of running.",
+                "A Display firmware update is offered, but this display has no download attempts left. It earns the next after {} more minutes of running.",
                 seconds.div_ceil(60)
             ),
-            Acted::Refused(r) => println!("Refused the offered firmware ({r}). Nothing was written."),
+            Acted::Refused(r) => println!("Refused the offered Display firmware ({r}). Nothing was written."),
             Acted::Failed(f) => println!(
-                "The firmware update failed ({}). The old firmware is still running.",
+                "The Display firmware update failed ({}). The old Display firmware is still running.",
                 f.reason().as_str()
             ),
             Acted::PowerCut => {
@@ -640,7 +642,7 @@ fn show_firmware(state: &std::path::Path) -> Result<(), String> {
     let record = store::record(state).map_err(text)?;
     let switches = store::switches(state).map_err(text)?;
     println!(
-        "Firmware {} ({}, {})",
+        "Display firmware {} ({}, {})",
         store::running_version(state).map_err(text)?,
         store::DEVICE_TYPE,
         store::HARDWARE_REVISION
@@ -717,8 +719,8 @@ fn show_firmware(state: &std::path::Path) -> Result<(), String> {
     let mut on = Vec::new();
     match switches.next_start {
         NextStart::Normal => {}
-        NextStart::Fails => on.push("the next new firmware fails to start".to_string()),
-        NextStart::NoHub => on.push("the next new firmware can't reach the hub".to_string()),
+        NextStart::Fails => on.push("the next new Display firmware fails to start".to_string()),
+        NextStart::NoHub => on.push("the next new Display firmware can't reach the hub".to_string()),
     }
     if let Some(n) = switches.power_cut_after_image_bytes {
         on.push(format!("the power goes off after {n} bytes of the next image"));
@@ -747,7 +749,7 @@ async fn usb(state: &std::path::Path, once: bool) -> ExitCode {
     // The manager opens the other end by name, and wants it to itself, so this copy is closed.
     println!("Serial port: {}", slave.name().unwrap_or_default());
     drop(slave);
-    println!("Waiting for the desktop manager. Stop with Ctrl+C.");
+    println!("Waiting for the desktop app. Stop with Ctrl+C.");
     let _ = std::io::stdout().flush();
     loop {
         match display_simulator::usb::answer(&mut master, state) {

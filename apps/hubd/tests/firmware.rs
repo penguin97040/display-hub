@@ -628,10 +628,7 @@ async fn a_package_whose_key_set_cant_be_read_is_listed_but_never_offered() {
         .await
         .unwrap_err();
     assert_eq!((status(&e), code(&e)), (409, Some(ErrorCode::Conflict)));
-    assert!(
-        e.to_string().contains("couldn't read this package's details"),
-        "{e}"
-    );
+    assert!(e.to_string().contains("couldn't read this file's details"), "{e}");
     // The offer already made still reaches its display.
     let shown = c
         .device_snapshot(Some(&token))
@@ -1339,7 +1336,7 @@ async fn pair_publisher_prints_a_string_that_pairs_once() {
     let line = text
         .split_whitespace()
         .find(|w| w.starts_with("dh1."))
-        .expect("a publisher string");
+        .expect("a publisher code");
     let pairing = PairingString::decode(line).unwrap();
     assert_eq!(
         (pairing.host.as_str(), pairing.spki_sha256),

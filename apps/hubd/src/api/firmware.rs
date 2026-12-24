@@ -41,7 +41,7 @@ fn no_package() -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
         ErrorCode::NotFound,
-        "The hub doesn't hold that package. Upload it first.",
+        "The hub doesn't hold that Display firmware file. Upload it first.",
     )
 }
 
@@ -99,7 +99,7 @@ impl Hub {
             tracing::info!(
                 dropped = done.dropped_rows.len(),
                 removed_files = done.removed_files,
-                "tidied the firmware folder"
+                "tidied the Display firmware folder"
             );
             self.store.audit(
                 self.clock.now(),
@@ -120,7 +120,7 @@ impl Hub {
 pub(super) fn drop_bad_firmware(info: &mut DeviceInfo) {
     if let Some(problems) = info.firmware.as_ref().map(|f| f.problems()) {
         if !problems.is_empty() {
-            tracing::warn!(problems = %problems.join("; "), "ignoring a display's firmware report that breaks the rules");
+            tracing::warn!(problems = %problems.join("; "), "ignoring a display's report about its Display firmware, which breaks the rules");
             info.firmware = None;
         }
     }
@@ -184,37 +184,37 @@ async fn upload(
         return Err(ApiError::new(
             StatusCode::LENGTH_REQUIRED,
             ErrorCode::BadRequest,
-            "Send the package with a Content-Length.",
+            "Send the Display firmware file with a Content-Length.",
         ));
     };
     if len > MAX_UPLOAD_BYTES {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             ErrorCode::PayloadTooLarge,
-            format!("A firmware package is at most {MAX_UPLOAD_BYTES} bytes; this one is {len}."),
+            format!("A Display firmware file is at most {MAX_UPLOAD_BYTES} bytes; this one is {len}."),
         ));
     }
     if len < firmware_package::limits::MIN_PACKAGE_LEN {
         return Err(ApiError::bad_request(format!(
-            "This isn't a valid firmware package: {}",
+            "This isn't a valid Display firmware file: {}",
             firmware_package::PackageError::TooShort(len)
         )));
     }
     let Ok(_permit) = hub.upload_slots.clone().try_acquire_owned() else {
         return Err(ApiError::unavailable(
-            "Another package is being uploaded. Try again in a moment.",
+            "Another Display firmware file is being uploaded. Try again in a moment.",
         ));
     };
     let dir = hub.firmware_dir();
     shelf::ensure_dir(&dir).map_err(|e| {
-        tracing::error!(error = %e, "couldn't make the firmware folder");
-        ApiError::unavailable("The hub couldn't make its firmware folder. Check the hub's log.")
+        tracing::error!(error = %e, "couldn't make the Display firmware folder");
+        ApiError::unavailable("The hub couldn't make its Display firmware folder. Check the hub's log.")
     })?;
     if let Some(free) = shelf::free_bytes(&dir) {
         if free < len.saturating_add(MIN_FREE_DISK_BYTES) {
             return Err(conflict(format!(
-                "The hub's disk is nearly full: it keeps at least {} MiB free, and this package would leave \
-                 less. Free some space on the hub, or remove a package.",
+                "The hub's disk is nearly full: it keeps at least {} MiB free, and this file would leave less. \
+                 Free some space on the hub, or remove a Display firmware file.",
                 MIN_FREE_DISK_BYTES / (1024 * 1024)
             )));
         }
@@ -278,7 +278,7 @@ async fn upload(
             })
             .await?;
             return Err(ApiError::bad_request(format!(
-                "This isn't a valid firmware package: {e}."
+                "This isn't a valid Display firmware file: {e}."
             )));
         }
     };
@@ -595,7 +595,7 @@ pub(super) async fn put_signer(
         .ok_or_else(|| ApiError::bad_request("The label needs some printable text."))?;
     if firmware_package::label::reserved_label(&label) {
         return Err(ApiError::bad_request(
-            "That name is kept for firmware whose key is built into the app, so a label can't use it. \
+            "That name is kept for Display firmware whose key is built into the app, so a label can't use it. \
              Name the key after its maker instead.",
         ));
     }
@@ -720,7 +720,7 @@ pub(super) async fn publisher_pair(
             }))
         }
         CodeUse::AlreadyUsed => {
-            tracing::warn!(%ip, "a publisher string was used twice: someone else may have seen it");
+            tracing::warn!(%ip, "a publisher code was used twice: someone else may have seen it");
             db(&hub, move |s| {
                 s.audit(now, "ALARM_publisher_code_reused", &format!("from {ip}"))
             })
@@ -728,13 +728,13 @@ pub(super) async fn publisher_pair(
             Err(ApiError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::EnrolmentUsed,
-                "This publisher string was already used. If that wasn't you, ask the hub's owner to check its publishers.",
+                "This publisher code was already used. If that wasn't you, ask the hub's owner to check its publishers.",
             ))
         }
         CodeUse::Unknown => Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             ErrorCode::EnrolmentExpired,
-            "This publisher string has expired or doesn't exist. Ask the hub's owner for a new one.",
+            "This publisher code has expired or doesn't exist. Ask the hub's owner for a new one.",
         )),
     }
 }
@@ -745,7 +745,7 @@ fn no_offer() -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
         ErrorCode::NotFound,
-        "There is no open firmware offer for this display and package.",
+        "There is no open Display firmware offer for this display and file.",
     )
 }
 
@@ -807,13 +807,13 @@ pub(super) async fn device_download(
                 .and_then(std::sync::Weak::upgrade);
             match before.as_ref().and_then(|b| take_over_slot(b)) {
                 Some(slot) => {
-                    tracing::info!(%device, "a new firmware download takes over this display's last one");
+                    tracing::info!(%device, "a new Display firmware download takes over this display's last one");
                     slot
                 }
                 // The earlier download ended meanwhile, freeing its slot, or there was none to take.
                 None => hub.download_slots.clone().try_acquire_owned().map_err(|_| {
                     ApiError::unavailable(
-                        "The hub is already sending firmware to other displays. Try again later.",
+                        "The hub is already sending Display firmware to other displays. Try again later.",
                     )
                 })?,
             }
@@ -825,7 +825,7 @@ pub(super) async fn device_download(
     }));
     let (turn, before) = DisplayTurn::take(&hub.downloading, &device, &held);
     if let Some(before) = before.upgrade() {
-        tracing::info!(%device, "a new firmware download replaces this display's last one");
+        tracing::info!(%device, "a new Display firmware download replaces this display's last one");
         before.lock().unwrap_or_else(|e| e.into_inner()).supersede();
     }
     {
@@ -834,7 +834,7 @@ pub(super) async fn device_download(
             // A later request from this display took over in the moment since. Returning lets go
             // of the slot this one holds, whether free or taken over, and of its turn.
             return Err(ApiError::unavailable(
-                "This display started another firmware download, which replaces this one.",
+                "This display started another Display firmware download, which replaces this one.",
             ));
         }
         h.permit = Some(DownloadPermit {
@@ -842,7 +842,7 @@ pub(super) async fn device_download(
             _turn: turn,
         });
     }
-    tracing::info!(%device, package = %pkg.id, "sending firmware");
+    tracing::info!(%device, package = %pkg.id, "sending Display firmware");
     Ok(stream_file(&hub, file, pkg.update_size, Some(held)))
 }
 
@@ -968,7 +968,7 @@ async fn open_package(hub: &AppState, pkg: &PackageRow, len: u64) -> Result<toki
         Err(e) => {
             tracing::error!(error = %e, package = %pkg.id, "a stored package's file can't be opened");
             return Err(ApiError::unavailable(
-                "The hub couldn't read that package. Check the hub's log.",
+                "The hub couldn't read that Display firmware file. Check the hub's log.",
             ));
         }
     };
@@ -977,7 +977,7 @@ async fn open_package(hub: &AppState, pkg: &PackageRow, len: u64) -> Result<toki
         _ => {
             tracing::error!(package = %pkg.id, "a stored package's file is shorter than its row says");
             Err(ApiError::unavailable(
-                "The hub couldn't read that package. Check the hub's log.",
+                "The hub couldn't read that Display firmware file. Check the hub's log.",
             ))
         }
     }
@@ -1000,7 +1000,7 @@ fn stream_file(hub: &AppState, file: tokio::fs::File, len: u64, held: Option<Arc
                 () = tokio::time::sleep(limit) => {
                     let mut h = watchdog.lock().unwrap_or_else(|e| e.into_inner());
                     if h.permit.is_some() {
-                        tracing::warn!("a firmware download ran past its time limit; closing its connection");
+                        tracing::warn!("a Display firmware download ran past its time limit; closing its connection");
                         if let Some(c) = &h.close {
                             c.close();
                         }
@@ -1164,7 +1164,7 @@ pub(super) async fn device_report(
         ReportOutcome::NoOffer => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             ErrorCode::NotFound,
-            "This display has no firmware offer with that id.",
+            "This display has no Display firmware offer with that id.",
         )),
         ReportOutcome::Recorded { .. } | ReportOutcome::Unchanged => Ok(StatusCode::NO_CONTENT),
     }

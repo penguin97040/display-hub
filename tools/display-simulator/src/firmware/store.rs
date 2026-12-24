@@ -409,7 +409,7 @@ impl std::fmt::Display for BundleRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::KeysLocked => {
-                "this display already trusts a different set of firmware keys; only Install firmware can change them"
+                "this display already trusts a different set of firmware keys; only Reinstall firmware over USB can change them"
             }
             Self::NotAPoint => "firmware.trusted_keys holds a key that isn't a valid P-256 public key",
         })
