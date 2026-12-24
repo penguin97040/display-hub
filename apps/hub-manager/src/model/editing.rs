@@ -1593,7 +1593,14 @@ mod tests {
             m.enrol.ssid.set("Home");
             m.enrol.password.set("correct horse");
         };
-        let open: [&dyn Fn(&mut Model); 12] = [
+        use crate::model::{FeedSteps, ImportStep};
+        let import = |m: &mut Model, step: ImportStep| {
+            m.open_new_page();
+            m.add.import_file = "weather.json".into();
+            m.add.import = Some(step);
+        };
+        let weather = super::super::import::tests::weather;
+        let open: [&dyn Fn(&mut Model); 17] = [
             &|m| m.open_new_page(),
             &|m| m.open_helper_page(),
             &|m| m.open_helper(),
@@ -1617,9 +1624,39 @@ mod tests {
                 m.ask_install("COM5");
                 assert!(m.confirm.is_some());
             },
+            // A template file that can't be used, one that would replace another, and one ready to add.
+            &|m| {
+                let why = crate::templates_store::ReadRefusal::CantOpen;
+                import(
+                    m,
+                    ImportStep::Refused {
+                        file: "weather.json".into(),
+                        why,
+                    },
+                );
+            },
+            &|m| import(m, ImportStep::Replace(weather())),
+            &|m| {
+                import(m, ImportStep::Replace(weather()));
+                m.replace_template();
+                assert!(m.add.form.is_some());
+            },
+            // How to feed the pages it made.
+            &|m| {
+                m.open_new_page();
+                m.add.feed = vec![FeedSteps::new("bins", "text"), FeedSteps::new("bus", "text")];
+            },
+            // Asking whether to remove one.
+            &|m| {
+                m.add.templates.push(weather().template);
+                m.add.imported.push("weather/1".into());
+                m.ask_remove_template("weather/1");
+                assert!(m.confirm.is_some());
+            },
         ];
         let nothing_open = |m: &Model| {
             assert!(!m.add.open && m.add.form.is_none() && m.add.helper_page.is_none());
+            assert!(m.add.import.is_none() && m.add.import_file.is_empty() && m.add.feed.is_empty());
             assert!(!m.helper.open && !m.enrol.open && !m.fw.publisher_open);
             assert!(m.fw.label_edit.is_none() && m.key_details.is_none());
             assert!(m.confirm.is_none());

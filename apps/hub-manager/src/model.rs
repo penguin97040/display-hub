@@ -254,24 +254,24 @@ pub enum Op {
     /// Install firmware over USB, then send the setup details.
     Install(Box<InstallJob>),
     /// Reads and checks a template file to import.
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the worker does it.
     #[allow(dead_code)]
     ReadTemplate {
         path: PathBuf,
     },
     /// Keeps an imported template on this computer.
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the worker does it.
     #[allow(dead_code)]
     SaveTemplate {
         template: Box<Template>,
     },
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the worker does it.
     #[allow(dead_code)]
     RemoveTemplate {
         id: String,
     },
     /// Writes a page as a template file, here.
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the worker does it.
     #[allow(dead_code)]
     SaveExport {
         path: PathBuf,
@@ -331,21 +331,21 @@ pub enum Outcome {
         label: MakerName,
     },
     /// A template file was read. `file` is its name, already through [`hub_templates::quoted`].
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the worker says it.
     #[allow(dead_code)]
     TemplateRead {
         file: String,
         result: Result<Box<Imported>, ReadRefusal>,
     },
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the worker says it.
     #[allow(dead_code)]
     TemplateSaved,
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the worker says it.
     #[allow(dead_code)]
     TemplateRemoved {
         id: String,
     },
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the worker says it.
     #[allow(dead_code)]
     Exported(PathBuf),
 }
@@ -419,7 +419,8 @@ pub enum Busy {
     Adding {
         done: String,
         setup: Option<SetupNote>,
-        feed: Option<FeedSteps>,
+        /// For pages that a helper still has to be set up for: one for each feed.
+        feed: Vec<FeedSteps>,
     },
     Enrolling,
     Sending {
@@ -441,17 +442,11 @@ pub enum Busy {
     Installing {
         port: String,
     },
-    // Step 5 contract: removed by the lane that fills this in.
-    #[allow(dead_code)]
     ReadingTemplate,
     /// Keeping an imported template on this computer.
-    // Step 5 contract: removed by the lane that fills this in.
-    #[allow(dead_code)]
     SavingTemplate,
     RemovingTemplate,
     /// Writing a page as a template file.
-    // Step 5 contract: removed by the lane that fills this in.
-    #[allow(dead_code)]
     Exporting,
 }
 
@@ -734,7 +729,7 @@ impl Confirm {
             Confirm::UpdateAgain { title, detail, .. } => (title.clone(), detail.clone(), "Install anyway"),
             Confirm::RevokePublisher { label, .. } => (
                 format!("Remove the publisher {label}?"),
-                "This publisher can't add Display firmware files any more. Files they added stay on the hub."
+                "This publisher won't be able to add Display firmware files any more. Files they added stay on the hub."
                     .into(),
                 "Remove publisher",
             ),
@@ -893,7 +888,8 @@ pub struct FeedSteps {
     /// Sends one page from another computer once `hub-send login` has paired it, with the page's
     /// data as JSON on standard input.
     pub send_command: String,
-    /// Data of the page's kind to try `send_command` with. `None` for a kind of the maker's own.
+    /// Data of the page's kind to try `send_command` with: an imported file's sample, if it has one. Shown
+    /// as plain text and never part of a command. `None` for a kind of the maker's own without a sample.
     pub example: Option<String>,
 }
 
@@ -970,18 +966,18 @@ pub struct AddFlow {
     /// How to feed the pages just made for the maker's own helper: one for each feed, shown one at a time.
     pub feed: Vec<FeedSteps>,
     /// Importing a template file.
-    // Step 5 contract: removed by the lane that fills this in.
-    #[allow(dead_code)]
     pub import: Option<ImportStep>,
+    /// The name of the file `import` is about, already through [`hub_templates::quoted`].
+    pub import_file: String,
+    /// The number of the dialog a file is being read for ([`AddFlow::opened`]).
+    pub(super) reading: Option<u32>,
+    /// What is still to be done to the templates kept on this computer.
+    pub(super) keeping: Keeping,
     /// The ids of the templates in `templates` that were imported.
     pub imported: Vec<String>,
     /// Imported templates on this computer that can't be used any more.
-    // Step 5 contract: removed by the lane that fills this in.
-    #[allow(dead_code)]
     pub left_out: Vec<LeftOut>,
     /// Tells this dialog from any opened before or after it, for [`Picked::Template`].
-    // Step 5 contract: removed by the lane that fills this in.
-    #[allow(dead_code)]
     pub opened: u32,
 }
 
@@ -1285,11 +1281,11 @@ pub enum Picked {
     /// Add this package to the hub.
     Upload(PathBuf),
     /// Import this template file, in the New page dialog with this number ([`AddFlow::opened`]).
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the views ask for it.
     #[allow(dead_code)]
     Template(PathBuf, u32),
     /// Save the page with this id here, as a template file.
-    // Step 5 contract: removed by the lane that fills this in.
+    // Step 5 contract: goes once the views ask for it.
     #[allow(dead_code)]
     Export(PathBuf, String),
 }
@@ -1353,6 +1349,9 @@ impl Model {
                 setup: None,
                 feed: Vec::new(),
                 import: None,
+                import_file: String::new(),
+                reading: None,
+                keeping: Keeping::default(),
                 imported: Vec::new(),
                 left_out: Vec::new(),
                 opened: 0,
@@ -1699,8 +1698,16 @@ impl Model {
 
     /// Opens the New page dialog.
     pub fn open_new_page(&mut self) {
-        self.add.open = true;
+        self.show_new_page();
         self.notice = None;
+    }
+
+    /// The New page dialog shows. One that wasn't open gets a number of its own.
+    fn show_new_page(&mut self) {
+        if !self.add.open {
+            self.add.opened = self.next_number();
+            self.add.open = true;
+        }
     }
 
     /// Whether the New page dialog is showing: it is Pages' own.
@@ -1773,8 +1780,9 @@ impl Model {
             self.notice = Some(g);
             return;
         }
-        self.add.open = true;
+        self.show_new_page();
         if let Some(t) = self.add.templates.get(i) {
+            self.add.import = None;
             self.add.form = Some(TemplateForm::new(t.clone(), None));
             self.add.setup = None;
             self.add.feed.clear();
@@ -1788,7 +1796,8 @@ impl Model {
             self.notice = Some(g);
             return;
         }
-        self.add.open = true;
+        self.show_new_page();
+        self.add.import = None;
         self.add.helper_page = Some(HelperPageForm::default());
         self.add.setup = None;
         self.add.feed.clear();
@@ -1797,6 +1806,7 @@ impl Model {
 
     /// Back to the list of templates.
     pub fn leave_form(&mut self) {
+        self.add.import = None;
         self.add.form = None;
         self.add.helper_page = None;
     }
@@ -1820,8 +1830,7 @@ impl Model {
         }
         let feed = page.feed.clone().unwrap_or_default();
         let done = format!(
-            "Added {}. It stays empty until a helper, a small program that sends figures to the hub, sends to the \
-             feed {feed}. A feed is the name a helper sends data to.",
+            "Added {}. It stays empty until a helper sends to the feed {feed}.",
             page.title
         );
         let steps = FeedSteps::new(&feed, &page.kind);
@@ -1829,7 +1838,7 @@ impl Model {
             Busy::Adding {
                 done,
                 setup: None,
-                feed: Some(steps),
+                feed: vec![steps],
             },
             Op::AddPages { pages: vec![page] },
         )
@@ -1923,7 +1932,7 @@ impl Model {
             }
         };
         form.error = None;
-        let setup = form.template.setup.clone();
+        let (template, answers) = (form.template.clone(), form.answers());
         // Pages with the same title can't be told apart in the lists, so a new one gets a number.
         let mut taken: Vec<String> = self.pages().iter().map(|p| p.title.clone()).collect();
         for p in &mut pages {
@@ -1938,19 +1947,33 @@ impl Model {
             [one] => one.title.clone(),
             many => format!("{} pages", many.len()),
         };
-        let done = format!("Added {shown}. {}", self.next_poll_text());
-        let setup = setup.map(|s| SetupNote {
+        // A command from someone else's file is never shown. Its pages get the app's own steps instead.
+        let imported = self.add.import.is_some() || self.is_imported(&template.id);
+        let feed = if imported {
+            self.feeds_to_set_up(&template, &answers)
+        } else {
+            Vec::new()
+        };
+        let next = match feed.as_slice() {
+            [] => self.next_poll_text(),
+            [one] if pages.len() == 1 => {
+                format!("It stays empty until a helper sends to the feed {}.", one.feed)
+            }
+            [one] => format!(
+                "What a helper fills stays empty until one sends to the feed {}.",
+                one.feed
+            ),
+            many => format!(
+                "What a helper fills stays empty until one sends to its feed: {}.",
+                guidance::all_of(&many.iter().map(|s| s.feed.clone()).collect::<Vec<_>>())
+            ),
+        };
+        let done = format!("Added {shown}. {next}");
+        let setup = template.setup.filter(|_| !imported).map(|s| SetupNote {
             help: s.help,
             command: s.command,
         });
-        self.start_asked(
-            Busy::Adding {
-                done,
-                setup,
-                feed: None,
-            },
-            Op::AddPages { pages },
-        )
+        self.start_asked(Busy::Adding { done, setup, feed }, Op::AddPages { pages })
     }
 
     /// Done with the setup step: back to the list of templates, for the next new page.
@@ -1958,6 +1981,8 @@ impl Model {
         self.copied = None;
         self.add.setup = None;
         self.add.feed.clear();
+        self.add.import = None;
+        self.add.import_file.clear();
         self.add.form = None;
         self.add.helper_page = None;
     }
@@ -2352,7 +2377,7 @@ impl Model {
         Guidance {
             tone: why.tone,
             title: format!("The pages on {} {NOT_SAVED}", names.join(" and ")),
-            detail: format!("{reason} The ticks are back to what the hub last said."),
+            detail: format!("{reason} The boxes show what the hub had when it last answered."),
             next: why.next.lasting(),
         }
     }
@@ -2698,6 +2723,14 @@ impl Model {
                 self.load_package(PackageSource::File(path))
             }
             Picked::Upload(path) if self.connected() => self.upload_firmware(path),
+            Picked::Template(path, opened)
+                if self.connected() && self.add.opened == opened && self.can_choose_template() =>
+            {
+                self.read_template(path)
+            }
+            Picked::Export(path, page) if self.connected() && self.pages().iter().any(|p| p.id == page) => {
+                self.save_export(path, &page)
+            }
             over => {
                 self.pick_dropped(&over);
                 None
@@ -2726,7 +2759,7 @@ impl Model {
             ),
             Picked::Export(..) => (
                 "The template file wasn't saved",
-                "The page it was to describe can't be exported now. To try again, choose Export as a file… on it.",
+                "The page it was for has gone, or this computer isn't connected to the hub any more.",
             ),
         };
         match &mut self.notice {
@@ -3054,19 +3087,20 @@ impl Model {
                 self.start(Busy::Saving { done }, Op::RevokePublisher { id })
             }
             Confirm::Install { port, .. } => self.start_install(port),
-            Confirm::RemoveTemplate { id, .. } => {
-                self.start(Busy::RemovingTemplate, Op::RemoveTemplate { id })
-            }
+            Confirm::RemoveTemplate { id, .. } => self.remove_template(id),
         }
     }
 
     /// Something the person started is running, which a form must stay open for. Checking the hub and
-    /// saving ticks go on by themselves, and so does remembering what was copied to the hub. Copying it can
-    /// take a while, and stops anything else starting meanwhile, so it counts and is said.
+    /// saving ticks go on by themselves, and so does remembering what was copied to the hub, or a template
+    /// just used. Copying firmware to the hub can take a while, and stops anything else starting meanwhile,
+    /// so it counts and is said.
     pub fn working(&self) -> bool {
         !matches!(
             self.busy,
-            None | Some(Busy::Refreshing | Busy::Ticking { .. } | Busy::SavingOfficial)
+            None | Some(
+                Busy::Refreshing | Busy::Ticking { .. } | Busy::SavingOfficial | Busy::SavingTemplate
+            )
         )
     }
 
@@ -3176,6 +3210,7 @@ impl Model {
             Some(Confirm::RevokeDisplay { old: true, .. }) if self.old_card().is_none() => {
                 self.confirm = None;
             }
+            Some(Confirm::RemoveTemplate { id, .. }) if !self.is_imported(id) => self.confirm = None,
             _ => {}
         }
         if told {
@@ -3312,13 +3347,15 @@ impl Model {
                         String::new()
                     }
                 };
+                // Some of its pages are on the hub, even if not all.
+                self.keep_imported();
                 self.add.form = None;
                 self.add.helper_page = None;
                 match (failed, busy) {
                     (None, Some(Busy::Adding { done, setup, feed })) => {
-                        self.add.open = setup.is_some() || feed.is_some();
+                        self.add.open = setup.is_some() || !feed.is_empty();
                         self.add.setup = setup;
-                        self.add.feed = feed.into_iter().collect();
+                        self.add.feed = feed;
                         self.notice = Some(Guidance::done(done, held));
                     }
                     (None, _) => {}
@@ -3396,13 +3433,15 @@ impl Model {
                 }
             }
             Ok(Outcome::GuideSaved | Outcome::OfficialSaved) => {}
-            // Step 5 contract: replaced by the lane that fills these in.
-            Ok(
-                Outcome::TemplateRead { .. }
-                | Outcome::TemplateSaved
-                | Outcome::TemplateRemoved { .. }
-                | Outcome::Exported(_),
-            ) => {}
+            Ok(Outcome::TemplateRead { file, result }) => self.take_template(file, result),
+            Ok(Outcome::TemplateSaved) => self.add.keeping.saving = None,
+            Ok(Outcome::TemplateRemoved { id }) => self.template_removed(&id),
+            Ok(Outcome::Exported(path)) => {
+                self.notice = Some(Guidance::done(
+                    "Template file saved",
+                    format!("Saved to {}", path.display()),
+                ));
+            }
             Ok(Outcome::Sent(display)) => {
                 let (port, keys) = match busy {
                     Some(Busy::Sending { port, keys }) => (port, keys),
@@ -3461,9 +3500,12 @@ impl Model {
                 let (listing, probing) = (self.listing, self.probing.take());
                 // A display without its keys needs them whatever the hub.
                 let left = std::mem::take(&mut self.left);
+                // Imported templates belong to this computer, not to the hub.
+                let kept = self.imported_kept();
                 *self = Model::new(None, &name)
                     .with_bundled(bundled)
                     .with_official_copied(copied);
+                self.put_back_imported(kept);
                 (self.numbered, self.left) = (numbered, left);
                 (self.listing, self.probing) = (listing, probing);
                 // The hub is still there, and so is whatever set it up.
@@ -3500,6 +3542,8 @@ impl Model {
             }) => unreadable = self.take_installed(after, refresh, label, now),
             Err(f) if busy == Some(Busy::CopyingOfficial) => self.official_not_copied(&f, now),
             Err(f) if busy == Some(Busy::SavingOfficial) => self.official_not_saved(&f),
+            Err(_) if busy == Some(Busy::SavingTemplate) => self.template_not_kept(),
+            Err(f) if busy == Some(Busy::RemovingTemplate) => self.template_not_removed(&f),
             Err(f) => self.failed(f, busy, now),
         }
         unreadable
@@ -5604,7 +5648,7 @@ pub(crate) mod tests {
         assert_eq!(n.title, "The pages on Kitchen and Desk weren't saved");
         assert_eq!(
             n.detail,
-            "Can't reach the hub. The ticks are back to what the hub last said."
+            "Can't reach the hub. The boxes show what the hub had when it last answered."
         );
         assert_eq!(ticked_ids(&m, "d1"), ["p01"]);
         assert_eq!(ticked_ids(&m, "d2"), ["p01"]);
@@ -5813,7 +5857,7 @@ pub(crate) mod tests {
         m.busy = Some(Busy::Adding {
             done: "Added Page. Displays show it soon.".into(),
             setup: None,
-            feed: None,
+            feed: Vec::new(),
         });
         m.finish(
             Ok(Outcome::Added {
@@ -5835,7 +5879,7 @@ pub(crate) mod tests {
         m.busy = Some(Busy::Adding {
             done: "Added Page.".into(),
             setup: None,
-            feed: None,
+            feed: Vec::new(),
         });
         m.finish(
             Ok(Outcome::Added {
@@ -6183,10 +6227,9 @@ mod own_helper_tests {
         assert!(m.add.helper_page.is_none(), "the form closes");
         let n = m.notice.clone().unwrap();
         assert_eq!(n.tone, Tone::Done);
-        assert!(
-            n.title.contains("Added Bus times") && n.title.contains("bus-times"),
-            "{}",
-            n.title
+        assert_eq!(
+            n.title,
+            "Added Bus times. It stays empty until a helper sends to the feed bus-times."
         );
         let steps = m.add.feed.first().cloned().expect("how to feed it");
         assert_eq!(
