@@ -98,6 +98,9 @@ pub struct OfferRow {
     pub reported_version: Option<String>,
     pub updated_at: Timestamp,
     pub ended_at: Option<Timestamp>,
+    /// When the hub handed over the last byte of the offer's latest download. Null while a download
+    /// is on its way, and for one that was cut off.
+    pub sent_at: Option<Timestamp>,
 }
 
 impl OfferRow {
@@ -145,7 +148,7 @@ const PACKAGE_COLUMNS: &str = "p.id, p.device_type, p.hardware_revisions, p.firm
       ORDER BY c.created_at DESC LIMIT 1)";
 
 const OFFER_COLUMNS: &str = "id, device_id, package_id, firmware_version, from_version, made_at, \
-     made_by, expires_at, state, reason, reported_version, updated_at, ended_at";
+     made_by, expires_at, state, reason, reported_version, updated_at, ended_at, sent_at";
 
 fn package_row(r: &Row<'_>) -> rusqlite::Result<PackageRow> {
     let revisions: String = r.get(2)?;
@@ -220,6 +223,7 @@ fn offer_row(r: &Row<'_>) -> rusqlite::Result<OfferRow> {
         reported_version: r.get(10)?,
         updated_at: ts(r.get(11)?),
         ended_at: r.get::<_, Option<i64>>(12)?.map(ts),
+        sent_at: r.get::<_, Option<i64>>(13)?.map(ts),
     })
 }
 
@@ -504,6 +508,54 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         expire(&tx, now)?;
         let n = cancel_where(&tx, "device_id = ?3", device, CANCELLED_BY_ADMIN, now)?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// Marks an offer `downloading` as its download starts, and forgets when an earlier download of
+    /// it was sent. False, changing nothing, if the offer has ended or `current` says this download
+    /// is no longer the display's latest. `current` is asked inside the write, so that of two
+    /// overlapping downloads the older can never undo what the newer one recorded.
+    pub fn start_download(
+        &self,
+        offer_id: &str,
+        now: Timestamp,
+        current: impl FnOnce() -> bool,
+    ) -> Result<bool, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !current() {
+            return Ok(false);
+        }
+        let n = tx.execute(
+            "UPDATE firmware_offers SET state = 'downloading', updated_at = ?2, sent_at = NULL \
+             WHERE id = ?1 AND ended_at IS NULL AND expires_at > ?2",
+            params![offer_id, now.unix()],
+        )?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// Records when the last byte of an offer's download was handed over, if the offer is still
+    /// downloading and `current` says this is still the display's latest download (asked as in
+    /// [`start_download`](Self::start_download)). `updated_at` stays, as the app measures from it how
+    /// long an update has taken.
+    pub fn download_sent(
+        &self,
+        offer_id: &str,
+        now: Timestamp,
+        current: impl FnOnce() -> bool,
+    ) -> Result<bool, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !current() {
+            return Ok(false);
+        }
+        let n = tx.execute(
+            "UPDATE firmware_offers SET sent_at = ?2 \
+             WHERE id = ?1 AND ended_at IS NULL AND state = 'downloading'",
+            params![offer_id, now.unix()],
+        )?;
         tx.commit()?;
         Ok(n > 0)
     }

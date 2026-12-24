@@ -765,9 +765,9 @@ pub(super) async fn device_download(
     }
     let now = hub.clock.now();
     let d = device.clone();
-    let pkg = db(&hub, move |s| {
+    let (offer_id, pkg) = db(&hub, move |s| {
         Ok(match s.open_offer(&d, now)? {
-            Some(o) if o.package_id == package_id => s.firmware_package(&package_id)?,
+            Some(o) if o.package_id == package_id => s.firmware_package(&package_id)?.map(|p| (o.id, p)),
             _ => None,
         })
     })
@@ -793,7 +793,7 @@ pub(super) async fn device_download(
     // sending yet. But a request that can't be served never ends a running download: the file is
     // opened and checked first, before the request takes a slot or the display's turn, and with no
     // slot free and no earlier download of this display's to take one from, it is answered
-    // `unavailable`. Nothing is awaited from here on, so a slot is never held while waiting.
+    // `unavailable`. Once it has a slot, the only wait is for the offer to be marked `downloading`.
     let file = open_package(&hub, &pkg, pkg.update_size).await?;
     let slot = match hub.download_slots.clone().try_acquire_owned() {
         Ok(slot) => slot,
@@ -833,17 +833,70 @@ pub(super) async fn device_download(
         if h.superseded {
             // A later request from this display took over in the moment since. Returning lets go
             // of the slot this one holds, whether free or taken over, and of its turn.
-            return Err(ApiError::unavailable(
-                "This display started another Display firmware download, which replaces this one.",
-            ));
+            return Err(replaced());
         }
         h.permit = Some(DownloadPermit {
             _slot: slot,
             _turn: turn,
         });
     }
+    // Only now that nothing else can refuse it does the offer say `downloading`. Marking it checks
+    // that the offer is still open, so a cancel either comes first, and nothing is sent, or finds
+    // the offer already downloading. Returning lets go of the slot and the turn.
+    let (id, h) = (offer_id.clone(), held.clone());
+    let now = hub.clock.now();
+    let marked = db(&hub, move |s| s.start_download(&id, now, || is_current(&h))).await?;
+    if !is_current(&held) {
+        return Err(replaced());
+    }
+    if !marked {
+        return Err(no_offer());
+    }
     tracing::info!(%device, package = %pkg.id, "sending Display firmware");
-    Ok(stream_file(&hub, file, pkg.update_size, Some(held)))
+    Ok(stream_file(
+        &hub,
+        file,
+        pkg.update_size,
+        Some(DisplayDownload { held, offer_id }),
+    ))
+}
+
+fn replaced() -> ApiError {
+    ApiError::unavailable("This display started another Display firmware download, which replaces this one.")
+}
+
+/// Whether no newer download from the same display has taken over from this one.
+fn is_current(held: &Mutex<Held>) -> bool {
+    !held.lock().unwrap_or_else(|e| e.into_inner()).superseded
+}
+
+/// A display's download: what it holds, and the offer it is for.
+struct DisplayDownload {
+    held: Arc<Mutex<Held>>,
+    offer_id: String,
+}
+
+/// Records, once, that a display's download has been handed over in full.
+struct Sent {
+    hub: AppState,
+    offer_id: String,
+    held: Arc<Mutex<Held>>,
+}
+
+impl Sent {
+    /// Writes it off the async threads. The download has ended by then, so a failure is only logged.
+    fn record(self) {
+        let now = self.hub.clock.now();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = self
+                .hub
+                .store
+                .download_sent(&self.offer_id, now, || is_current(&self.held))
+            {
+                tracing::warn!(error = %e, "couldn't record that a Display firmware download was sent");
+            }
+        });
+    }
 }
 
 /// Ends a running download for a newer one from the same display, handing over its slot so no
@@ -988,8 +1041,14 @@ async fn open_package(hub: &AppState, pkg: &PackageRow, len: u64) -> Result<toki
 /// `permit` until the body ends, or until the time limit passes: then a watchdog closes the
 /// connection too, since a display that has stopped reading is never asked for more of the body,
 /// and only dropping the connection frees the socket and the file.
-fn stream_file(hub: &AppState, file: tokio::fs::File, len: u64, held: Option<Arc<Mutex<Held>>>) -> Response {
+fn stream_file(hub: &AppState, file: tokio::fs::File, len: u64, to: Option<DisplayDownload>) -> Response {
     let limit = hub.firmware_time_limits().download;
+    let sent = to.as_ref().map(|d| Sent {
+        hub: hub.clone(),
+        offer_id: d.offer_id.clone(),
+        held: d.held.clone(),
+    });
+    let held = to.map(|d| d.held);
     // Only a display's download has anything for a watchdog to release.
     if let Some(held) = &held {
         let (done, finished) = tokio::sync::oneshot::channel::<()>();
@@ -1016,6 +1075,7 @@ fn stream_file(hub: &AppState, file: tokio::fs::File, len: u64, held: Option<Arc
         remaining: len,
         deadline: tokio::time::Instant::now() + limit,
         held,
+        sent,
         buf: BytesMut::new(),
     };
     (
@@ -1036,6 +1096,8 @@ struct FileBody {
     remaining: u64,
     deadline: tokio::time::Instant,
     held: Option<Arc<Mutex<Held>>>,
+    /// Taken as the last byte is handed over. A download that ends any other way leaves it.
+    sent: Option<Sent>,
     buf: BytesMut,
 }
 
@@ -1087,6 +1149,9 @@ impl HttpBody for FileBody {
                     // Every byte is handed over: the slot is free for the next download now, not
                     // only once the connection gets round to dropping the body.
                     this.release();
+                    if let Some(sent) = this.sent.take() {
+                        sent.record();
+                    }
                 }
                 Poll::Ready(Some(Ok(hyper::body::Frame::data(chunk))))
             }
@@ -1191,4 +1256,281 @@ pub(super) async fn check_installed(hub: &AppState, device: &str, version: &str)
         Ok(())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use firmware_package::{build_and_sign, Release, SigningKey};
+    use hub_core::FakeClock;
+    use hub_protocol::firmware::{FirmwareInfo, ReportState};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::super::displays::test_hub::{Running, NOW};
+    use super::*;
+
+    const TYPE: &str = "test-display";
+    const REV: &str = "simulated";
+
+    /// A hub holding one package of `len` bytes of firmware, on offer to one display.
+    struct Offered {
+        r: Running,
+        display: String,
+        token: String,
+        package: String,
+        size: u64,
+    }
+
+    async fn offered(dir: &std::path::Path, clock: &FakeClock, len: usize) -> Offered {
+        let r = Running::start(dir, clock).await;
+        let key = SigningKey::generate().unwrap().0;
+        let built = build_and_sign(
+            &key,
+            &Release {
+                device_type: TYPE.into(),
+                hardware_revisions: vec![REV.into()],
+                firmware_version: "1.1.0".into(),
+                security_counter: 1,
+                summary: None,
+                key_set: None,
+                usb_install: None,
+            },
+            &(0..len).map(|i| (i as u8).wrapping_mul(31)).collect::<Vec<u8>>(),
+        )
+        .unwrap();
+        let info = DeviceInfo {
+            device_type: TYPE.into(),
+            firmware_version: "1.0.0".into(),
+            hardware_revision: REV.into(),
+            protocol_version: 1,
+            firmware: Some(FirmwareInfo {
+                key_ids: vec![key.public_key().key_id().to_hex()],
+                security_floor: 0,
+                slot_bytes: 16 << 20,
+                attempts_left: None,
+            }),
+        };
+        let (display, token) = r.display("Desk", &info).await;
+        let package = r.client.upload_firmware(&r.admin, built.bytes).await.unwrap().0;
+        r.client
+            .offer_firmware(&r.admin, &display, &package.package_id)
+            .await
+            .unwrap();
+        Offered {
+            r,
+            display,
+            token,
+            package: package.package_id,
+            size: package.update_size,
+        }
+    }
+
+    impl Offered {
+        async fn offer(&self) -> FirmwareOfferView {
+            let shown = self.r.client.displays(&self.r.admin).await.unwrap();
+            let d = shown.into_iter().find(|d| d.id == self.display).unwrap();
+            d.firmware.unwrap().offer.unwrap()
+        }
+
+        /// The offer once it says when it was sent, which is written just after the last byte goes.
+        async fn once_sent(&self) -> FirmwareOfferView {
+            for _ in 0..250 {
+                let o = self.offer().await;
+                if o.sent_at.is_some() {
+                    return o;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("the offer never said it was sent");
+        }
+
+        /// Starts a download whose reader stops after the headers.
+        async fn stalled(&self) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_recv_buffer_size(8192).unwrap();
+            let tcp = socket
+                .connect(SocketAddr::from(([127, 0, 0, 1], self.r.port)))
+                .await
+                .unwrap();
+            let config = hub_client::pin::client_config(vec![self.r.hub.identity.spki_sha256]);
+            let name = rustls::pki_types::ServerName::from(IpAddr::from([127, 0, 0, 1]));
+            let mut s = tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect(name, tcp)
+                .await
+                .unwrap();
+            s.write_all(
+                format!(
+                    "GET /v1/device/firmware/{} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n",
+                    self.package, self.token
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"HTTP/1.1 200"));
+            s
+        }
+
+        async fn until_no_download(&self) {
+            for _ in 0..250 {
+                if !self.r.hub.is_downloading(&self.display) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("the download is still held");
+        }
+    }
+
+    const LARGEST: usize = firmware_package::limits::MAX_IMAGE_SIZE as usize;
+
+    #[tokio::test]
+    async fn an_offer_says_when_its_download_started_and_when_it_was_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::parse(NOW);
+        let o = offered(dir.path(), &clock, 5000).await;
+        assert_eq!(o.offer().await.state, "offered");
+        clock.advance(60);
+        let started = clock.now();
+        // The display never reported that it was starting: the download itself says so.
+        let got = o.r.client.firmware_download(&o.token, &o.package).await.unwrap();
+        assert_eq!(got.bytes.len() as u64, o.size);
+        let sent = o.once_sent().await;
+        assert_eq!(sent.state, "downloading");
+        assert_eq!((sent.updated_at, sent.sent_at), (started, Some(started)));
+        assert_eq!(sent.ended_at, None);
+
+        // Its result still settles it, and the time stays.
+        o.r.client
+            .firmware_report(
+                &o.token,
+                &FirmwareReport {
+                    offer_id: sent.offer_id,
+                    state: ReportState::Installed,
+                    reason: None,
+                    firmware_version: Some("1.1.0".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let done = o.offer().await;
+        assert_eq!((done.state.as_str(), done.sent_at), ("installed", Some(started)));
+        o.r.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_download_leaves_the_offer_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let o = offered(dir.path(), &FakeClock::parse(NOW), 5000).await;
+        let c = &o.r.client;
+        let before = o.offer().await;
+        // Every slot is taken.
+        let slots = o.r.hub.download_slots.clone().try_acquire_many_owned(2).unwrap();
+        assert!(c.firmware_download(&o.token, &o.package).await.is_err());
+        drop(slots);
+        assert_eq!(o.offer().await, before);
+        // Another package than the one on offer, and another sender.
+        assert!(c.firmware_download(&o.token, &"0".repeat(64)).await.is_err());
+        assert!(c.firmware_download(&o.r.admin, &o.package).await.is_err());
+        assert_eq!(o.offer().await, before);
+        // Its file can't be read.
+        std::fs::remove_file(shelf::package_path(&o.r.hub.firmware_dir(), &o.package)).unwrap();
+        assert!(c.firmware_download(&o.token, &o.package).await.is_err());
+        assert_eq!(o.offer().await, before);
+        // Too many starts within the hour.
+        for _ in 0..MAX_FIRMWARE_DOWNLOADS_PER_WINDOW {
+            o.r.hub.download_starts.hit(o.display.clone(), Instant::now());
+        }
+        let e = c.firmware_download(&o.token, &o.package).await.unwrap_err();
+        assert_eq!(e.code(), Some(ErrorCode::RateLimited));
+        assert_eq!(o.offer().await, before);
+        assert!(!o.r.hub.is_downloading(&o.display));
+        o.r.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_download_cut_off_is_never_called_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::parse(NOW);
+        let o = offered(dir.path(), &clock, LARGEST).await;
+        // The display's connection goes part-way.
+        let stalled = o.stalled().await;
+        let during = o.offer().await;
+        assert_eq!((during.state.as_str(), during.sent_at), ("downloading", None));
+        drop(stalled);
+        o.until_no_download().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(o.offer().await.sent_at, None);
+
+        // A newer download takes over: only that one counts, and it is sent.
+        let mut old = o.stalled().await;
+        clock.advance(30);
+        o.r.client.firmware_download(&o.token, &o.package).await.unwrap();
+        assert_eq!(o.once_sent().await.sent_at, Some(clock.now()));
+        let mut rest = Vec::new();
+        let _ = old.read_to_end(&mut rest).await;
+        assert!((rest.len() as u64) < o.size);
+
+        // Another try starts afresh, so while it is on its way nothing says it was sent.
+        clock.advance(30);
+        let again = o.stalled().await;
+        let now = o.offer().await;
+        assert_eq!((now.updated_at, now.sent_at), (clock.now(), None));
+        drop(again);
+        o.r.stop().await;
+    }
+
+    /// The hub takes a cancel of a downloading offer, which the app's **Stop waiting** needs; the app
+    /// withholds **Cancel update** from then on. A display that asks after a cancel gets nothing.
+    #[tokio::test]
+    async fn a_cancel_and_a_download_never_both_win() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::parse(NOW);
+        let o = offered(dir.path(), &clock, 5000).await;
+        let c = &o.r.client;
+        // Cancelled between the check that the offer is open and the mark: nothing is marked.
+        let id = o.offer().await.offer_id;
+        c.cancel_firmware_offer(&o.r.admin, &o.display).await.unwrap();
+        let s = &o.r.hub.store;
+        assert!(!s.start_download(&id, clock.now(), || true).unwrap());
+        let e = c.firmware_download(&o.token, &o.package).await.unwrap_err();
+        assert_eq!(e.code(), Some(ErrorCode::NotFound));
+        let after = o.offer().await;
+        assert_eq!((after.state.as_str(), after.sent_at), ("cancelled", None));
+
+        // Once it is downloading, a cancel ends the offer, and what is sent after isn't recorded.
+        let id = c
+            .offer_firmware(&o.r.admin, &o.display, &o.package)
+            .await
+            .unwrap()
+            .offer_id;
+        assert!(s.start_download(&id, clock.now(), || true).unwrap());
+        assert_eq!(o.offer().await.state, "downloading");
+        c.cancel_firmware_offer(&o.r.admin, &o.display).await.unwrap();
+        assert!(!s.download_sent(&id, clock.now(), || true).unwrap());
+        let after = o.offer().await;
+        assert_eq!((after.state.as_str(), after.sent_at), ("cancelled", None));
+        o.r.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_download_that_was_replaced_records_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::parse(NOW);
+        let o = offered(dir.path(), &clock, 5000).await;
+        let id = o.offer().await.offer_id;
+        let s = &o.r.hub.store;
+        // The older of two overlapping downloads can't mark the newer one sent...
+        assert!(s.start_download(&id, clock.now(), || true).unwrap());
+        assert!(!s.download_sent(&id, clock.now(), || false).unwrap());
+        assert_eq!(o.offer().await.sent_at, None);
+        // ...nor forget that it was.
+        assert!(s.download_sent(&id, clock.now(), || true).unwrap());
+        assert!(!s.start_download(&id, clock.now(), || false).unwrap());
+        assert_eq!(o.offer().await.sent_at, Some(clock.now()));
+        o.r.stop().await;
+    }
 }

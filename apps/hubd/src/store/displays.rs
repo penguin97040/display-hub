@@ -1,4 +1,5 @@
-//! Setting up and removing displays: one-time codes, enrolment, and taking a display off the hub.
+//! Setting up, naming and removing displays: one-time codes, enrolment, and taking a display off the
+//! hub.
 
 use hub_protocol::device::DeviceInfo;
 use hub_protocol::Timestamp;
@@ -59,6 +60,33 @@ pub(super) fn insert_device(
     Ok(())
 }
 
+/// Takes a display off the hub, within the caller's transaction: its access, its ticks and its open
+/// offer end. False if there was no such active display.
+fn remove_device(conn: &Connection, id: &str, now: Timestamp) -> Result<bool, StoreError> {
+    let n = conn.execute(
+        "UPDATE devices SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
+        params![now.unix(), id],
+    )?;
+    conn.execute(
+        "UPDATE credentials SET revoked_at = ?1 WHERE role = 'device' AND subject = ?2 AND revoked_at IS NULL",
+        params![now.unix(), id],
+    )?;
+    conn.execute("DELETE FROM display_pages WHERE device_id = ?1", params![id])?;
+    firmware::cancel_for_removed_display(conn, id, now)?;
+    Ok(n > 0)
+}
+
+/// The name of a display that hasn't been removed.
+fn active_name(conn: &Connection, id: &str) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT name FROM devices WHERE id = ?1 AND revoked_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 impl Store {
     // ----- one-time codes -----
 
@@ -82,6 +110,46 @@ impl Store {
         Ok(())
     }
 
+    /// Adds a display's enrolment code, with the id to ask about it by. `replaces` is the display it is
+    /// to take the place of. One that isn't on the hub any more is left out, so the new display joins
+    /// as any other does: its firmware may already have been installed again, and it needs a code.
+    /// Returns whether it will replace one.
+    pub fn add_enrolment(
+        &self,
+        hash: &[u8; 32],
+        grant_id: &str,
+        name: &str,
+        replaces: Option<&str>,
+        now: Timestamp,
+        expires: Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.add_code(hash, "device-enrol", name, now, expires)?;
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE one_time_codes SET grant_id = ?2, \
+             replaces = (SELECT id FROM devices WHERE id = ?3 AND revoked_at IS NULL) WHERE code_hash = ?1",
+            params![&hash[..], grant_id, replaces],
+        )?;
+        Ok(conn.query_row(
+            "SELECT replaces IS NOT NULL FROM one_time_codes WHERE code_hash = ?1",
+            params![&hash[..]],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The display that used an enrolment code, by the code's id: `None` if the hub has no such code
+    /// (it keeps them for a day after they expire), and `Some(None)` if no display has used it.
+    pub fn enrolment_used_by(&self, grant_id: &str) -> Result<Option<Option<String>>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT device_id FROM one_time_codes WHERE grant_id = ?1 AND purpose = 'device-enrol'",
+                params![grant_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Marks a code used, if it exists, is for `purpose`, is unexpired and unused. Atomic, so two
     /// requests with the same code can't both succeed. Returns the code's label when accepted.
     pub fn use_code(
@@ -100,6 +168,10 @@ impl Store {
     /// Uses a display's enrolment code and enrols it in one transaction: the code is marked used,
     /// and the display, its credential and the audit row are added, or nothing is. Returns the
     /// code's label when accepted.
+    ///
+    /// A code made to replace a display acts on it here and nowhere else, in the same transaction:
+    /// the new display takes the old one's name and ticks as they are now, and the old one is removed.
+    /// If the old one was removed meanwhile, the new display joins as any other does.
     pub fn enrol_device(
         &self,
         code_hash: &[u8; 32],
@@ -113,10 +185,36 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (outcome, label) = take_code(&tx, code_hash, "device-enrol", now)?;
         if outcome == CodeUse::Accepted {
-            let name = label.clone().unwrap_or_else(|| "Display".into());
+            let replaces: Option<String> = tx.query_row(
+                "SELECT replaces FROM one_time_codes WHERE code_hash = ?1",
+                params![&code_hash[..]],
+                |r| r.get(0),
+            )?;
+            let old = match replaces {
+                Some(old) => active_name(&tx, &old)?.map(|name| (old, name)),
+                None => None,
+            };
+            let name = match &old {
+                Some((_, name)) => name.clone(),
+                None => label.clone().unwrap_or_else(|| "Display".into()),
+            };
             insert_device(&tx, id, &name, info, now)?;
             insert_credential(&tx, token_hash, Role::Device, id, &name, now)?;
             insert_audit(&tx, now, "device_enrolled", &format!("{id} from {from}"))?;
+            if let Some((old, _)) = &old {
+                tx.execute("DELETE FROM display_pages WHERE device_id = ?1", params![id])?;
+                tx.execute(
+                    "INSERT INTO display_pages (device_id, page_id) \
+                     SELECT ?1, page_id FROM display_pages WHERE device_id = ?2",
+                    params![id, old],
+                )?;
+                remove_device(&tx, old, now)?;
+                insert_audit(&tx, now, "device_replaced", &format!("{old} by {id}"))?;
+            }
+            tx.execute(
+                "UPDATE one_time_codes SET device_id = ?2 WHERE code_hash = ?1",
+                params![&code_hash[..], id],
+            )?;
         }
         tx.commit()?;
         Ok((outcome, label))
@@ -137,13 +235,7 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let name: Option<String> = tx
-            .query_row(
-                "SELECT name FROM devices WHERE id = ?1 AND revoked_at IS NULL",
-                params![id],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let name = active_name(&tx, id)?;
         let issued: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM credentials WHERE token_hash = ?1 AND role = 'device' AND subject = ?2 AND revoked_at IS NULL)",
             params![&old_token_hash[..], id],
@@ -170,17 +262,16 @@ impl Store {
     pub fn revoke_device(&self, id: &str, now: Timestamp) -> Result<bool, StoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let n = tx.execute(
-            "UPDATE devices SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
-            params![now.unix(), id],
-        )?;
-        tx.execute(
-            "UPDATE credentials SET revoked_at = ?1 WHERE role = 'device' AND subject = ?2 AND revoked_at IS NULL",
-            params![now.unix(), id],
-        )?;
-        tx.execute("DELETE FROM display_pages WHERE device_id = ?1", params![id])?;
-        firmware::cancel_for_removed_display(&tx, id, now)?;
+        let found = remove_device(&tx, id, now)?;
         tx.commit()?;
-        Ok(n > 0)
+        Ok(found)
+    }
+
+    /// Renames a display. False if there is no such active display.
+    pub fn rename_device(&self, id: &str, name: &str) -> Result<bool, StoreError> {
+        Ok(self.conn().execute(
+            "UPDATE devices SET name = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+            params![id, name],
+        )? > 0)
     }
 }

@@ -415,7 +415,7 @@ pub fn offer_view(o: &OfferRow, now: Timestamp) -> FirmwareOfferView {
         ended_at: o
             .ended_at
             .or_else(|| (o.state_at(now) != o.state).then_some(o.expires_at)),
-        sent_at: None,
+        sent_at: o.sent_at,
     }
 }
 
