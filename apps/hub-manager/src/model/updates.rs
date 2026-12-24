@@ -1832,6 +1832,7 @@ pub(super) mod tests {
         for bad in [
             "Official Display Hub firmware",
             "official display firmware",
+            "Key for official Display firmware",
             "official-display hub",
             "The OFFICIAL Display-Hub build",
         ] {

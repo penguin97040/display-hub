@@ -465,15 +465,25 @@ impl Manager {
                 })
                 .draw(self, window, cx)
         });
+        // "Connected" is about now, so it isn't said while the hub can't be reached.
+        let (tone, badge, said) = if self.model.online == Some(false) {
+            (
+                Tone::Quiet,
+                "Set up with this hub",
+                "This computer is set up to manage your hub.",
+            )
+        } else {
+            (Tone::Good, "Connected", "This computer can now manage your hub.")
+        };
         let mut parts = vec![
             div()
                 .id("setup-paired")
                 .role(Role::Status)
-                .aria_label("Connected. This computer can now manage your hub.")
-                .child(pill(Tone::Good, "Connected"))
+                .aria_label(format!("{badge}. {said}"))
+                .child(pill(tone, badge))
                 .flex()
                 .into_any_element(),
-            text::body("This computer can now manage your hub.").into_any_element(),
+            text::body(said).into_any_element(),
             text::muted(next).into_any_element(),
         ];
         parts.extend(again.map(|b| div().flex().child(b).into_any_element()));

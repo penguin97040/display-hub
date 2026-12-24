@@ -1813,6 +1813,7 @@ async fn a_label_cant_claim_to_be_the_official_firmware() {
         "Official Display Hub firmware",
         "official display-hub FIRMWARE!",
         "Display Hub (Official)",
+        "Key for official Display firmware",
     ] {
         let e = c.set_signer_label(&admin, &key_id, bad).await.unwrap_err();
         assert_eq!(

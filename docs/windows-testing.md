@@ -181,7 +181,7 @@ Put 1.0.0 on a fresh simulated display, which then trusts the test key. Save a n
 |---|---|---|
 | 1 | **Settings**, **Advanced**, **Add a Display firmware file**, and choose `v1.1.0.dhfw` | A message that 1.1.0 was added, signed by a maker this app doesn't know, with the key's fingerprint. Nothing is installed on any display. |
 | 2 | Choose a file that isn't Display firmware (any `.txt`) | **This Display firmware file failed its checks**. Nothing reaches the hub. |
-| 3 | Under **Trusted firmware keys**, choose **Name it**, type `Test maker` and choose **Save** | The key has that name, tagged **The hub's name for it**. Naming it `Official Display Hub firmware` is refused. |
+| 3 | Under **Trusted firmware keys**, choose **Name it**, type `Test maker` and choose **Save** | The key has that name, tagged **The hub's name for it**. Naming it `Key for official Display firmware` is refused. |
 | 4 | Look at the display's card | Under **Display firmware**: **Update available**, "Installed 1.0.0. Available 1.1.0." and **Update over Wi-Fi**. |
 | 5 | Stop the simulator (Ctrl+C). Choose **Update over Wi-Fi** | A question that names the key and shows "A test release." under **The maker's note**. It says not to unplug the display or turn it off once the update starts. |
 | 6 | Choose **Update display** | **Waiting for its next check-in**, with **Cancel update**. |

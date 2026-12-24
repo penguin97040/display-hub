@@ -2,16 +2,17 @@
 //! kept on the hub and shown by the app; neither lets one pass itself off as a key built into the
 //! app, so both refuse the same names with [`reserved_label`].
 
-/// Whether the owner may not call a key this: the name the app keeps for keys built into it
-/// (*Official Display Hub firmware*), or anything claiming to be official Display Hub firmware.
-/// Compared ignoring case, spacing and punctuation.
+/// Whether the owner may not call a key this: the names the app uses for keys built into it and
+/// for what they sign (*Key for official Display firmware*, *official Display firmware*), the
+/// name older apps show (*Official Display Hub firmware*), or anything claiming to be official
+/// Display Hub firmware. Compared ignoring case, spacing and punctuation.
 pub fn reserved_label(label: &str) -> bool {
     let plain: String = label
         .chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
-    plain == "officialdisplayhubfirmware" || (plain.contains("official") && plain.contains("displayhub"))
+    plain.contains("officialdisplayfirmware") || (plain.contains("official") && plain.contains("displayhub"))
 }
 
 #[cfg(test)]
@@ -30,6 +31,9 @@ mod tests {
             "officialdisplayhubfirmware",
             "Display Hub (official)",
             "The official DisplayHub build",
+            "Key for official Display firmware",
+            "the official display-firmware key",
+            "Official  Display Firmware.",
         ] {
             assert!(reserved_label(bad), "{bad}");
         }

@@ -13,7 +13,7 @@ use hub_protocol::firmware::{BundleFirmware, ReportReason};
 use hub_protocol::Timestamp;
 
 /// The key ids (SHA-256 of the public key, 64 lower-case hex digits) of the official Display Hub
-/// firmware keys, which the app names *Official Display Hub firmware*: the everyday signing key,
+/// firmware keys, which the app lists as [`OFFICIAL_NAME`]: the everyday signing key,
 /// then the recovery key. They are the ids of the public keys in `firmware/official/keys.txt`,
 /// which the release checks the official package against; a test keeps the two lists the same.
 pub const OFFICIAL_KEYS: &[&str] = &[
@@ -44,14 +44,17 @@ pub struct Signer {
     pub kind: SignerKind,
 }
 
-/// What the app calls the keys built into it. The packages they sign are [`friendly_title`]'s.
-pub const OFFICIAL_NAME: &str = "Official Display Hub firmware";
+/// What the app calls the keys built into it where keys are listed. The packages they sign are
+/// [`friendly_title`]'s.
+pub const OFFICIAL_NAME: &str = "Key for official Display firmware";
+/// The same key inside a sentence, such as "Signed by …".
+const OFFICIAL_SIGNER: &str = "the official Display firmware key";
 pub const UNKNOWN_NAME: &str = "Unknown maker";
 
 impl Signer {
     pub fn name(&self) -> String {
         match &self.kind {
-            SignerKind::Official => OFFICIAL_NAME.into(),
+            SignerKind::Official => OFFICIAL_SIGNER.into(),
             SignerKind::Labelled(l) => l.clone(),
             SignerKind::Unknown => UNKNOWN_NAME.into(),
         }
@@ -73,13 +76,8 @@ pub fn fingerprint(key_id: &str) -> String {
         .join("-")
 }
 
-/// Whether the owner may not call a key this: what the hub refuses, and the name the app gives official
-/// packages ([`friendly_title`]).
-pub fn reserved_label(label: &str) -> bool {
-    let letters = label.chars().filter(|c| c.is_alphanumeric());
-    let plain: String = letters.flat_map(char::to_lowercase).collect();
-    firmware_package::label::reserved_label(label) || plain.contains("officialdisplayfirmware")
-}
+/// Whether the owner may not call a key this: the same rule the hub has.
+pub use firmware_package::label::reserved_label;
 
 /// Names a key: official keys first, then the owner's label, then "Unknown maker".
 pub fn signer(key_id: &str, labels: &[SignerView]) -> Signer {
@@ -1058,7 +1056,7 @@ pub(crate) mod tests {
         // Built into the app wins over any label on the hub.
         let official = signer_with(&id, &[label(&id, "Kea Displays")], &[id.as_str()]);
         assert_eq!(official.kind, SignerKind::Official);
-        assert_eq!(official.name(), "Official Display Hub firmware");
+        assert_eq!(official.name(), "the official Display firmware key");
     }
 
     /// The public keys in a keys file: 130 hex digits each, one to a line, with `#` starting a

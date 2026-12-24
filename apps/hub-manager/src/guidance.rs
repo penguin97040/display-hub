@@ -312,7 +312,7 @@ pub fn from_client(e: &ClientError, doing: Doing, address: &str) -> Guidance {
 pub fn from_pairing(e: &PairingError) -> &'static str {
     match e {
         PairingError::NotPairing => {
-            "That isn't a pairing code. Copy or type the whole line the hub printed, with dh1 at its start."
+            "That isn't a pairing code. Copy or type the whole line the Pi printed, with dh1 at its start."
         }
         PairingError::Damaged => {
             "Part of the pairing code is missing or mistyped. Copy or type the whole line again, with dh1 at its start."
@@ -1146,14 +1146,14 @@ fn room_words(room: &OfficialRoom) -> String {
     }
 }
 
-/// Beside the button that copies it: what the app does about it by itself, and what the button does. `None`
+/// Under the button that copies it: what the app does about it by itself, and what the button does. `None`
 /// when there is no button.
 pub fn official_hint(state: &OfficialState, room: &OfficialRoom) -> Option<String> {
     let does = match state {
         OfficialState::Settled => return None,
         OfficialState::CopiedBefore => {
             "This version came with the app. Display firmware that has been removed from the hub stays off it, so \
-             the app won't copy it back by itself. You can copy it with this button."
+             the app won't copy it back by itself. You can copy it with the Copy button above."
         }
         OfficialState::NoRoom => "This version came with the app.",
         OfficialState::Copying => {
@@ -1161,8 +1161,8 @@ pub fn official_hint(state: &OfficialState, room: &OfficialRoom) -> Option<Strin
              the copy ends."
         }
         OfficialState::GaveUp => {
-            "This version came with the app, which tried twice to copy it and couldn't. You can copy it with this \
-             button, or the app tries again after it is next started."
+            "This version came with the app, which tried twice to copy it and couldn't. You can copy it with the Copy \
+             button above, or the app tries again after it is next started."
         }
         OfficialState::Waiting | OfficialState::Now => {
             "This version came with the app, which copies it to the hub by itself when nothing else is going on."
@@ -1170,7 +1170,7 @@ pub fn official_hint(state: &OfficialState, room: &OfficialRoom) -> Option<Strin
     };
     let by_hand = match (state, room) {
         (OfficialState::NoRoom, OfficialRoom::PushesOut(_)) => {
-            "The app won't do that by itself: use the button if you want it."
+            "The app won't do that by itself: use the Copy button above if you want it."
         }
         _ => "",
     };

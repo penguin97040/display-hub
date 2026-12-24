@@ -412,7 +412,7 @@ impl Manager {
 /// What a key is called where keys are listed: the app's own can't be taken for the Display firmware it signs.
 pub(super) fn key_name(s: &Signer) -> String {
     match s.kind {
-        SignerKind::Official => "Key for official Display firmware".into(),
+        SignerKind::Official => firmware::OFFICIAL_NAME.into(),
         _ => s.name(),
     }
 }
