@@ -64,18 +64,19 @@ The vectors for signed firmware updates are in [`../firmware`](../firmware/READM
 | `content.value`, `content.text` (big_number) | `value` `null` is unknown. `text` is the figure to draw: `decimals` places (0 if absent), or `-` for unknown. Never draw unknown as 0. |
 | `content.text` (text) | The paragraph. |
 | `content.items[]` (list) | `text` and optional `detail`, in order. May be empty. |
+| `content` (layout) | For a `layout` page (`shape` is `layout`): the top-level `gap`, and `parts`, every part in the order written (a part, then those inside it), with every default filled in. Each has `level` (how many rows, columns and boxes it is inside), `width` (`null` outside a row) and `type`. `text` and `number` have `words`, `size`, `strong`, `colour` and `align`; `bar` has `tenths` (of a percent, `null` for unknown), `colour` and `height`; `box` and `column` have `gap`; `row` has `gap` and `align`. Where parts go is checked apart, by the files in [`../layout/`](../layout/README.md). |
 
-The reference display supports the four ready-made shapes and **no custom kinds**, so every custom kind is a card with reason `unknown_kind`. Firmware that does support a custom kind draws that page instead, and its tests for that kind are its own.
+The reference display supports the ready-made shapes, `layout` among them, and **no custom kinds**, so every custom kind is a card with reason `unknown_kind`. Firmware that does support a custom kind draws that page instead, and its tests for that kind are its own.
 
 Compare `percent` exactly as decimals with one place; everything else is exact.
 
 ## What's covered
 
-- Every valid example in `../examples/valid` (each shape, with null percent and null figure cases, and a custom kind shown as a card), and every invalid one in `../examples/invalid`.
+- Every valid example in `../examples/valid` (each shape, Custom layout included, with null percent and null figure cases, and a custom kind shown as a card), and every invalid one in `../examples/invalid`.
 - What a display refuses, tolerates or shows as a card:
   - **Refused** (keep the last good snapshot): a wrong version or message type, a bad envelope or page `id`, title, note, `updated_at` or `stale_after_seconds`, too many pages, and an unreadable timestamp.
   - **Tolerated and shown:** an extra field, an unknown quality (read as unavailable) and a missing `percent` (read as unknown).
-  - **A card for that page only:** an unknown shape name, a custom kind with a bad version, bad shape data (too long, out of range including a `big_number` beyond ±1e15, too many items, duplicate ids, a missing `data`), `data` on an unavailable page, a custom `data` that isn't an object or nests too deep, and a single page over 3072 bytes.
+  - **A card for that page only:** an unknown shape name, a custom kind with a bad version, bad shape data (too long, out of range including a `big_number` beyond ±1e15, too many items, duplicate ids, a missing `data`), `data` on an unavailable page, a custom `data` that isn't an object or nests too deep, a `layout` with an unknown part type, too many parts, too deep a nesting, a row in a row or a bad size, and a single page over 3072 bytes.
 - A snapshot carrying a firmware offer, and one whose offer a display can't use: either way the pages show as usual.
 - Holding a snapshot until it goes stale, and past a reset time.
 - A body over 32 KiB, and a captive portal's HTML.

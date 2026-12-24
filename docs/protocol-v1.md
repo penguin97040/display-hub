@@ -119,7 +119,7 @@ A hub never sends a field that isn't listed here. A display ignores any it doesn
 
 ### Kinds
 
-`kind` is either a **ready-made shape name** (`meter`, `big_number`, `text` or `list`) or a **custom kind**.
+`kind` is either a **ready-made shape name** (`meter`, `big_number`, `text`, `list` or `layout`) or a **custom kind**.
 
 A custom kind looks like `nearby-flights/1`:
 
@@ -178,6 +178,42 @@ Up to eight lines, each with an optional detail.
 
 - `items`: 0-8, each with `text` (up to 48 characters) and an optional `detail` (up to 48 characters). An empty list is allowed, so a display shows "nothing listed".
 
+#### `layout`
+
+A **Custom layout** page: words, numbers, bars and boxes where its design says. It was added with hub software 0.2.0 and Display firmware 0.2.0; a display on older firmware sees an unknown kind and shows the card, with its other pages as usual.
+
+The design is kept by the hub, and a helper sends only figures (as [templates.md](templates.md#custom-layout-pages) describes). The hub fills the figures in, so a display receives a finished page with no `{key}` placeholders, and gives braces no meaning.
+
+```json
+{ "gap": 16, "parts": [
+  { "type": "row", "parts": [
+    { "type": "text", "text": "Backup drive" },
+    { "type": "number", "value": 93, "unit": "%", "size": "body-bold", "width": "fit" }
+  ] },
+  { "type": "bar", "percent": 93, "colour": "warning", "thin": true }
+] }
+```
+
+`data` has `parts` (1 or more, drawn from top to bottom) and an optional `gap` (0 to 32, default 12). Each part has a `type`:
+
+| `type` | Fields (defaults in brackets) |
+|---|---|
+| `text` | `text`: up to 280 characters, or `null` for a grey dash. `size`: `small`, `small-bold`, `body`, `body-bold`, `large` or `title` (`body`). `colour` (`text`). `align` (`left`). |
+| `number` | `value`: -1e15 to 1e15, or `null` for a grey dash. `decimals`: 0-3 (0). `prefix`: up to 4 characters. `unit`: up to 8 characters. `size`: a text size's name, or 30, 38, 48, 60, 72 or 88 (48). `colour` (`text`). `align` (`left`). |
+| `bar` | `percent`: 0 to 100, or `null` for an empty bar. `colour` (`text`). `thin` (`false`: 12 pixels high; `true`: 8). |
+| `box` | `parts`, `gap` (4). A 1-pixel #404040 outline, corners rounded 12, 12 pixels of space inside. |
+| `row` | `parts`: 1 to 4, side by side. `gap` (12). `align`: `top`, `middle` or `bottom` (`middle`). |
+| `column` | `parts`, `gap` (4). |
+
+- The text sizes are 16, 16, 20, 20, 24 and 26 in the order above. `small`, `body` and `large` are regular; `small-bold`, `body-bold`, `title` and the number sizes from 30 are semibold.
+- Every `parts` list has at least one part, and any field but `type` and `parts` may be `null`.
+- `colour` is `text` (white), `quiet` (grey), `good` (green), `warning` (amber) or `bad` (red). `align` on text and numbers is `left`, `centre` or `right`.
+- A part directly in a row may have `width`: a share from 1 to 12, or `"fit"` (default 1).
+- At most 32 parts in all. Rows, columns and boxes may be 3 deep below the top level. A row is never inside a row, nor a box inside a box, at any depth.
+- A part with a `type` the display doesn't know makes the page an **unknown kind**, so later versions can add parts safely. An unknown field on a known part is ignored by a display (a hub is stricter and never sends one). Anything else that breaks these rules is **bad data**. The first problem in reading order decides which.
+
+**Sizing.** The app, the simulator and the firmware place parts by the same rules ([templates.md](templates.md#how-it-is-sized)): a Rust copy in `crates/hub-protocol` and a C copy in the firmware. [`protocol/v1/layout/`](../protocol/v1/layout/README.md) has every rule in full, and shared test files that hold both copies to the same answers. A font step never changes weight: regular 24, 20, 16; semibold 88, 72, 60, 48, 38, 30, 26, 20, 16.
+
 #### Custom kinds
 
 For anything the shapes don't cover, such as `nearby-flights/1`:
@@ -192,15 +228,15 @@ For anything the shapes don't cover, such as `nearby-flights/1`:
 
 - The whole snapshot is at most **32 KiB**, with a `firmware_update` member included.
 - Each page, counted as its compact serialised JSON, is at most **3072 bytes** (`MAX_PAGE_BYTES`). Ten pages of that size, plus the envelope, still fit in 32 KiB.
-- A full `list` with four-byte characters everywhere can be over 3072 bytes, so a hub must keep a long list within the page limit. The other ready-made shapes always fit.
+- A full `list` with four-byte characters everywhere can be over 3072 bytes, so a hub must keep a long list within the page limit. `meter`, `big_number` and `text` always fit. A `layout` design is at most 2,048 bytes as stored and 2,200 with its figures filled in, and `hubd` refuses figures that would make it bigger.
 - A hub never sends an over-size or invalid page. `hubd` checks every page it builds, and swaps one that breaks the page rules for an unavailable page with the same `id`, `kind`, `title` and `stale_after_seconds` and a note (for example "This page is too big to show"), so one bad page never stops the others being sent. The title is cleaned first, and a `kind` that is neither a shape nor a custom kind becomes `text`. An unavailable page carries no `data`, so the stand-in passes the same checks as any other page; one that still can't (a bad `id`, say) is left off.
 
 ### What a display does with a page it can't show
 
 One bad page must not cost the display the rest of the snapshot. A display shows a **"can't show this" card** for a page when:
 
-- its `kind` is a shape the display doesn't know, a custom kind it doesn't support, or doesn't read as a kind at all (**unknown kind**);
-- its `data` breaks the rules for its shape: a value out of range, text too long or too many items, duplicate meter ids, a custom `data` that isn't an object or nests too deep, or `data` missing on a page that needs it (**bad data**);
+- its `kind` is a shape the display doesn't know, a custom kind it doesn't support, or doesn't read as a kind at all, or it is a `layout` with a part type the display doesn't know (**unknown kind**);
+- its `data` breaks the rules for its shape: a value out of range, text too long or too many items, duplicate meter ids, a `layout` that breaks its limits, a custom `data` that isn't an object or nests too deep, or `data` missing on a page that needs it (**bad data**);
 - it has `data` and its `data_quality` is `unavailable` (**bad data**);
 - it is over 3072 bytes (**too large**).
 
@@ -313,6 +349,7 @@ The app talks to the display over its USB serial port (CDC-ACM or USB-Serial-JTA
 
 Rules:
 
+- A `hello` answer may also carry `chip_id`, 16 lower-case hexadecimal characters worked out from the chip's id (not the id itself), so that the same board can be recognised again over the cable. It is optional. It goes over USB only: it is not part of the `device` object, so it is never sent to the hub, and the official firmware never logs it.
 - Each answer must arrive within 10 seconds.
 - A display answers every line it can read as a `hello` or a `provision`. A line it can't read as either, such as a `provision` whose bundle is missing a member or has one of the wrong type, gets no answer, like a line of boot log, and the app gives up after those 10 seconds.
 - An error's `message` is plain English for people, at most 200 characters. Act on the `code`. (The reference display's message for `invalid_bundle` lists every problem, and can be longer.)
@@ -366,7 +403,7 @@ The request has its own 15-minute time limit, in place of the usual 10 seconds. 
 | `failed` | `download`, `image_hash` or `flash` |
 | `rolled_back` | none |
 
-Send `downloading` once as the download starts (just before the request, or once the manifest has passed its checks: the display's choice) and a final report when the offer is settled, repeating a final report until the hub answers. A display may also send a final report again after an error answer that doesn't settle it; [firmware-handoff.md](firmware-handoff.md#reports) says which answers the official firmware counts. `firmware_version` is the version running when the report is sent, and a final report's version becomes the display's version on the hub. New firmware on its trial boot sends no report, and doesn't act on offers, until it is marked good; its check-in is a request that doesn't name the new version, such as fetching the snapshot. A final report for an offer already settled is answered `204` and changes nothing. `not_found` (404) means the display has no offer with that id. The hub records a state or reason it doesn't know as a failure.
+Send `downloading` once as the download starts (just before the request, or once the manifest has passed its checks: the display's choice; from 0.2.0 the hub also marks the offer as downloading itself when it starts sending, though never for a request it refuses) and a final report when the offer is settled, repeating a final report until the hub answers. A display may also send a final report again after an error answer that doesn't settle it; [firmware-handoff.md](firmware-handoff.md#reports) says which answers the official firmware counts. `firmware_version` is the version running when the report is sent, and a final report's version becomes the display's version on the hub. New firmware on its trial boot sends no report, and doesn't act on offers, until it is marked good; its check-in is a request that doesn't name the new version, such as fetching the snapshot. A final report for an offer already settled is answered `204` and changes nothing. `not_found` (404) means the display has no offer with that id. The hub records a state or reason it doesn't know as a failure.
 
 **Provisioning and USB.** The bundle's optional `firmware` member, and the USB error code `firmware_keys_locked` (above). A bundle naming a key that isn't a valid P-256 point is answered `invalid_bundle`.
 
@@ -391,6 +428,6 @@ The bundle lists one to four `hub.hosts` to try in order, such as `raspberrypi.l
   - **Tolerated and shown:** `extra-field` and `shape-extra-field` (unknown fields are ignored), `unknown-quality` (read as unavailable), `missing-used-percent` (a missing `percent` reads as unknown) and `firmware-update-bad-offer-id` (a firmware offer the display can't use is ignored).
   - **A card for that page, with the others still shown:** an unknown kind, bad shape data, data on an unavailable page, a custom kind with bad data and a page over 3072 bytes.
 - `crates/hub-protocol/tests/conformance.rs` shows the exact expectation for each file.
-- **`protocol/v1/vectors/`** has 57 language-neutral cases: a hub response and how long it has been held, in; what the display must do and show, out. That covers every example above, each shape, cards, staleness, reset times, oversize and non-JSON bodies, and every error group. Port them to the firmware's unit tests ([vectors/README.md](../protocol/v1/vectors/README.md)).
+- **`protocol/v1/vectors/`** has language-neutral cases: a hub response and how long it has been held, in; what the display must do and show, out. That covers every example above, each shape, `layout` included, cards, staleness, reset times, oversize and non-JSON bodies, and every error group. Port them to the firmware's unit tests ([vectors/README.md](../protocol/v1/vectors/README.md)).
 - USB messages have `usb.schema.json` and examples in `examples/usb/`.
 - The firmware report has `firmware-report.schema.json` and examples in `examples/device/`, beside a heartbeat and a bundle with their `firmware` members. The display's side of signed updates has vectors of its own under `protocol/v1/firmware/`: package checks, the attempt budget, the trial boot and provisioning bundles, as the reference display does them ([firmware/README.md](../protocol/v1/firmware/README.md)).

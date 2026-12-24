@@ -109,10 +109,18 @@ A template file made by someone else is untrusted ([templates.md](templates.md#i
 
 - **What the app checks:** the size (at most 16 KB, and no more than that is read), that it is JSON in the template format, that no text or field name holds hidden characters, that it makes at most 10 pages of kinds the app knows, that it doesn't use a built-in template's name, and that every field and sample keeps to the rules. A file that fails is refused whole.
 - **It is data, never run.** Its words are shown as plain text, never as links.
+- **A Custom layout design is data too.** It places a small fixed set of parts on the middle of the page; the display still draws the quality label, title, note and age line. Its words can say anything, including something false, so the warning below covers it.
 - **This does not make a file trustworthy.** What it says may be untrue, and it can name the feed a helper already sends to, so that its page shows those figures. Add a file only if you trust where it came from.
 - **The setup command is left out.** An imported file's setup command and help are never shown, copied or saved, because a command from a stranger's file could harm your computer. Its sample figures never go into a command you copy either.
 - **Saved copies** are kept beside `manager.json`, under names the app makes from each template's `id`, and are checked again on every start. One that no longer passes is left out, not deleted.
 - **Exports** hold no live figures. An export of a page whose template is on this computer holds the template's questions, not your answers to them. If this computer doesn't have the page's template, the page's title and feed name go in as they are, and they may have been made from your answers: check both before sharing.
+
+## Custom layout pages
+
+- **A helper can only fill a design, never change it.** It sends a flat list of figures (words, numbers or `null`). A figure is used as it is: braces or JSON inside it are drawn as words. It can fill a text with up to 280 characters, choose a colour the design left open and make a page taller, and nothing more.
+- **Limits are checked more than once:** by the app before importing, by the hub before storing and again when it builds a page, and by the display before drawing ([templates.md](templates.md#the-parts-of-a-design) lists them). Hidden characters are refused in a design, a figure and a key.
+- **A page a display can't draw** becomes the "can't show this" card, and the other pages still show.
+- **The hub's answer** to a helper names figures its pages' designs want and figures none of them use, from the pages of its own feed only.
 
 ## Helpers (`hub-send`, and the helper on a computer, `usage-helper`)
 
@@ -127,7 +135,7 @@ A template file made by someone else is untrusted ([templates.md](templates.md#i
 
 | Credential | Who holds it | Can do | Stored on the hub as |
 |---|---|---|---|
-| Admin token `dha_` | Desktop app (OS credential store) | Everything under `/v1/admin/` | SHA-256 hash |
+| Admin token `dha_` | Desktop app (OS credential store) | Everything under `/v1/admin/`, which alone can rename or replace a display, or say which display used a setup secret | SHA-256 hash |
 | Device token `dhd_` | One display (encrypted NVS) | Read the snapshot, send heartbeats, as itself only | SHA-256 hash |
 | Helper token `dhc_` | A helper, such as the helper on a computer, `usage-helper` (OS credential store, or an owner-only file for headless `hub-send`) | Send page content to the feeds it is allowed to send to, for pages whose data comes from **A helper** and whose kind matches. Nothing else. | SHA-256 hash |
 | Publisher token `dhp_` | A firmware maker's `hub-firmware` (OS credential store, or an owner-only file on a headless Linux build machine) | Upload Display firmware packages and list them. Nothing installs without the owner starting an update and the display's own checks. | SHA-256 hash |
@@ -137,6 +145,10 @@ A template file made by someone else is untrusted ([templates.md](templates.md#i
 - Tokens and one-time secrets come from the OS's secure random source. They are held in types that print as `[redacted]` and are zeroed on drop.
 - They are never written to logs. Request logs record the method, path, status, time and source address only. A test captures every log line at TRACE level, from every crate, while connecting, enrolling and revoking, and finds no secret.
 
+## The chip's id
+
+In its answer to `hello` over USB, a display may give `chip_id`: a code of 16 lower-case hexadecimal characters worked out from the chip's id, not the id itself, so that the same board can be recognised again over the cable. It goes over USB only. It is never sent to the hub, written to a log or put in a package.
+
 ## Network exposure
 
 - `hubd serve` listens on IPv4 port 8443 by default.
@@ -144,7 +156,7 @@ A template file made by someone else is untrusted ([templates.md](templates.md#i
 - IPv6 is off by default. When it is on, only link-local and unique local sources are accepted, never global addresses, because a home router's IPv6 firewall can't be relied on.
 - The systemd unit allows the service only local addresses too (`IPAddressAllow=`), and `deploy/raspberry-pi/nftables-display-hub.conf` can drop other sources before they reach it. There is no UPnP and no port forwarding.
 - **Sign-in first:** on a route that needs a token, the hub checks the token before it reads the request's body, so a sender without a valid one never reaches the JSON parser. It throws a refused request's body away unparsed, waiting at most a second for it. Only the pairing and enrolment routes parse a body first, because their one-time secret is in it.
-- **Private JSON names:** the JSON library, serde_json, uses member names starting with `$serde_json::private::` for itself: an object with one can be replaced by JSON read from the member's text, which no check on the request has seen. The hub refuses those names in page data and settings, and the firmware package reader refuses them in a manifest ([firmware-updates.md](firmware-updates.md#the-manifest)).
+- **Private JSON names:** the JSON library, serde_json, uses member names starting with `$serde_json::private::` for itself: an object with one can be replaced by JSON read from the member's text, which no check on the request has seen. The hub refuses those names in page data, settings, Custom layout designs and figures, and the firmware package reader and the official Display firmware refuse them in a manifest ([firmware-updates.md](firmware-updates.md#the-manifest)).
 - **Request limits:** request bodies are limited (2 KiB for displays, 16 KiB for admin, 16 MiB for a firmware upload, which is streamed to disk). Requests time out after 10 seconds (15 minutes for a firmware upload or download, and an upload that sends nothing for 60 seconds is dropped), TLS handshakes after 10 seconds, and headers after 10 seconds. At most 128 connections and 64 requests are handled at once.
 - **Display firmware downloads:** only to a display with an open offer for that package, one at a time for each display, at most 2 at once across the hub and 6 starts per display per hour.
 - **Display firmware uploads:** a publisher's upload may make room only by removing that publisher's own packages, and each publisher has at most 64 MiB of packages. The same release signed again (the same signer and manifest bytes) is kept as one package, since an ECDSA signature can be changed without the key. Signer labels claiming to be the official Display firmware are refused.

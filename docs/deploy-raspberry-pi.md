@@ -121,7 +121,7 @@ sudo display-hub-helper add pi-status --run /usr/local/share/display-hub/helpers
 
 It connects the helper to the hub, runs it once and shows what happened. From then on it runs every 5 minutes, and after every restart.
 
-The hub shows what a helper sends on pages of the same kind whose content comes from a helper (**A helper** under **Where the data comes from** in the app) and whose feed is the helper's, here `pi-status`. "Updated 1 page: pi-status" means such a page exists and now has the temperature.
+The hub shows what a helper sends on pages of the same kind whose content comes from a helper (**A helper** under **Where the data comes from** in the app) and whose feed is the helper's, here `pi-status`. "Sent to pi-status. Updated 1 page." means such a page exists and now has the temperature.
 
 **Making the page:** in the desktop app, open **Pages**, choose **New page**, then **Pi status**, then **Add page**. The app then shows the command above with a **Copy command** button. Run it once on the Pi. Until it has run, the page says "Waiting for its helper". (For developers: `POST /v1/admin/pages` with `{"title": "Pi status", "kind": "big_number", "source": "helper", "feed": "pi-status"}` makes the same page; `tools/pi-container-test/run.sh` does this.)
 

@@ -53,9 +53,10 @@ You need [Rust](https://rustup.rs). `rust-toolchain.toml` pins the version, and 
 A page is what a display shows on one screen. Each page has a title and a **kind**:
 
 - one of four ready-made shapes: a **meter** (up to six bars), a **big number**, a **short text** or a **list**; or
+- a **Custom layout**: words, numbers, bars and boxes placed by a design you import, filled with figures from a helper. It needs hub software 0.2.0 and Display firmware 0.2.0; a display with older Display firmware says it can't show that page and shows its others as usual; or
 - a **custom** kind of your own, such as `nearby-flights/1`, drawn by Display firmware that knows it.
 
-A page's content can be typed in from the app, sent by a helper, or sample content for trying things out. The app adds pages from **templates**: ready-made page sets with a short form, such as "Pi status" or "Usage limits". It can also import a template from a file someone made (**Import a template file…**), and save a page as one (**Export as a file…**), without your live figures. It also makes a page for a helper of your own: you give the kind and the feed, and it shows how to feed it.
+A page's content can be typed in from the app, sent by a helper, or sample content for trying things out (a Custom layout page can't be typed in). The app adds pages from **templates**: ready-made page sets with a short form, such as "Pi status" or "Usage limits". It can also import a template from a file someone made (**Import a template file…**), and save a page as one (**Export as a file…**), without your live figures. It also makes a page for a helper of your own: you give the kind and the feed, and it shows how to feed it.
 
 Each display can show any of the hub's pages. They all share one page order today; a separate order for each display is being considered.
 
@@ -98,24 +99,34 @@ must pass too. Then tell me exactly what you ran and what happened.
 What I want:
 ```
 
-To get a page without writing any code yourself, copy this one instead. It asks for a template file for one of the four ready-made kinds, which you import in the app:
+To get a page designed for you, copy this one instead. The agent makes a template file, which you import in the app:
 
 ```text
 I want you to design a page for my Display Hub, an open-source system of small home displays:
 https://github.com/penguin97040/display-hub
 
-Read docs/templates.md first, and "Describing pages" in BUILDING-A-DISPLAY.md.
+Read docs/templates.md (the part on Custom layout pages) and docs/helpers.md first, and
+"Describing pages" in BUILDING-A-DISPLAY.md.
 
-Then ask me what I want to see, where the figures come from and how often they change.
+Then ask me what I want to see, where the figures come from, and how often they change.
 
-Write one template file, <name>.json, with "format": 1. Use only the four ready-made kinds:
-text, big_number, meter and list. Give each page "sample" figures that are made up but realistic,
-with the longest words I am likely to see. Give the template an "id" of its own, not one of the
-built-in ones. Leave out "setup": the app never shows it for an imported file.
+Write one template file, <name>.json, with "format": 1 and an "id" of its own, not one of the
+built-in ones. For a design of my own, make a page of kind "layout", using only the parts, sizes
+and colours in docs/templates.md. If one of the ready-made kinds (text, big_number, meter, list)
+says it all, use that instead. Give each page "sample" figures that are made up but realistic,
+with the longest words I am likely to see. Leave out "setup": the app never shows it for an
+imported file.
 
 If the figures should arrive by themselves, give the page "source": "helper" and a "feed", and
-also write a small helper that sends them (read docs/helpers.md, and start from
-starters/helper/). Send null for any figure it doesn't know.
+also write a small helper that collects them and sends only the figures (start from
+starters/helper/). For a "layout" page it sends them with
+  hub-send page <feed> --kind layout --data -
+Send null for anything it doesn't know.
+
+Check the template before you give it to me:
+  cargo run -p display-simulator -- template <name>.json --svg <name>.svg
+Fix everything it reports, then look at the picture. Shorten the design if the page is taller
+than the screen.
 
 Never ask me to paste a token, pairing code or password into this chat: I will paste those into
 the terminal myself when a command asks for one. Explain things in plain words.
@@ -127,6 +138,8 @@ app says). Then fix the file.
 
 What I want:
 ```
+
+A Custom layout page needs hub software 0.2.0 and Display firmware 0.2.0.
 
 ## Status
 

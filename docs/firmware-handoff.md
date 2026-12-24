@@ -18,8 +18,9 @@ All of these are under `protocol/v1/` unless noted.
 | The contract | `docs/protocol-v1.md` | The source of truth. Frozen on 18/11/2026: from now on v1 changes only by optional additions. |
 | Signed updates | `docs/firmware-updates.md` | The package format, every check a display makes, the attempt budget, the trial boot and the threat model. |
 | JSON Schemas | `snapshot`, `enrol-request`, `enrol-response`, `heartbeat`, `error`, `provisioning`, `usb`, `firmware-report` (`*.schema.json`) | Check your structs and the messages you send. |
-| Examples | `examples/valid` (9), `examples/invalid` (32), `examples/device` (11), `examples/usb` (7) | Parser tests. Five invalid examples are tolerated by displays (see the protocol, "Conformance"). |
-| Snapshot vectors | `vectors/` (57 cases, [format](../protocol/v1/vectors/README.md)) | Port to unit tests: a hub response in, what the display does and shows out. |
+| Examples | `examples/valid`, `examples/invalid`, `examples/device` (11), `examples/usb` (7) | Parser tests. Five invalid examples are tolerated by displays (see the protocol, "Conformance"). |
+| Snapshot vectors | `vectors/` ([format](../protocol/v1/vectors/README.md)) | Port to unit tests: a hub response in, what the display does and shows out. |
+| Sizing files | `layout/` | For firmware that draws `layout` pages: designs with the positions they must give. |
 | Firmware vectors | `firmware/` (79 cases: 49 `package`, 12 `offer`, 10 `trial`, 8 `provision`; [format](../protocol/v1/firmware/README.md)) | Port to unit tests: package checks, the attempt budget, the trial boot, bundles over USB. |
 | TLS reference client | `tools/mbedtls-interop/client.c` | An mbedTLS 3.6 client set up as ESP-IDF's HTTP client should be, tested against the real hub. |
 | Reference display | `tools/display-simulator` | Behaves as firmware must, signed updates included. Run it beside a board to compare. |
@@ -55,7 +56,7 @@ Waveshare **ESP32-S3-Touch-AMOLED-1.8**: [documentation](https://docs.waveshare.
 
 With no stored bundle, the display shows that it needs setting up from the desktop app, and listens on its USB serial port (CDC-ACM or USB-Serial-JTAG) at 115200 baud. The exchange is in `docs/protocol-v1.md`, "Over USB": UTF-8 JSON, one object per line ending in `\n`.
 
-1. **Answer every `hello`** with a `hello` of your own: `device_type`, `firmware_version`, `hardware_revision`, `protocol_version: 1`, `provisioned`, and the `firmware` member if you support signed updates (`examples/usb/display-hello-with-firmware.json`). The app repeats `hello` every 2 seconds for up to 10 seconds, because the board may restart when the port opens. Each answer must arrive within 10 seconds.
+1. **Answer every `hello`** with a `hello` of your own: `device_type`, `firmware_version`, `hardware_revision`, `protocol_version: 1`, `provisioned`, and the `firmware` member if you support signed updates (`examples/usb/display-hello-with-firmware.json`). Optionally add `chip_id`, 16 lower-case hexadecimal characters worked out from the chip's id (not the id itself): over USB only, never in the `device` object you send the hub, and never logged. The app repeats `hello` every 2 seconds for up to 10 seconds, because the board may restart when the port opens. Each answer must arrive within 10 seconds.
 2. **On `provision`,** the official firmware takes these steps, in this order. The reference display (`tools/display-simulator/src/usb.rs`) does the same, except where noted:
    1. Storage that can't be read, or that can't say what it holds: answer `storage_failed`, and change nothing. (The reference has no such state.)
    2. Holding a bundle or a device token already: answer `already_provisioned`, and change nothing.
@@ -91,11 +92,12 @@ The `firmware` rules come from [firmware-updates.md](firmware-updates.md), "What
 
 Every page has `id`, `title`, `kind`, `data_quality`, `updated_at`, `stale_after_seconds`, an optional `note`, and `data`. There is no `dashboard_id` and no per-page `metrics`: what a page holds is in `data`, and `kind` says how to read it.
 
-- **The four ready-made shapes:**
+- **The ready-made shapes:**
   - `meter`: 1 to 6 bars, each with an `id`, a `label`, a `percent` from 0 to 100 or `null`, and an optional `resets_at`;
   - `big_number`: one `value` (±1e15, or `null`), optional `decimals` (0 to 3), `unit` and `caption`;
   - `text`: one paragraph of 1 to 280 characters;
-  - `list`: 0 to 8 lines, each with `text` and an optional `detail`.
+  - `list`: 0 to 8 lines, each with `text` and an optional `detail`;
+  - `layout`: a **Custom layout**, a design of text, number, bar, box, row and column parts with the figures already filled in ([protocol-v1.md](protocol-v1.md#layout) has the fields, limits and sizing rules). It is optional for a maker's firmware: without it, the page is an unknown kind and gets the card. The official firmware draws it from 0.2.0. An unknown part type is also an unknown kind, any other broken rule is bad data, and a bad page must never hang, blank or restart the display.
 - **Custom kinds** look like `name/version`, for example `nearby-flights/1` or `org.example.board/2`, with a version from 1 to 9999. The version is part of the kind: a display that knows `/1` treats `/2` as unknown. `data` is any JSON object nested no more than 8 levels. What it means is agreed between whoever writes the hub-side source and whoever writes the firmware that draws it.
 - **The "can't show this" card.** When a page's kind is unknown, its `data` breaks its shape's rules, it has `data` while `unavailable`, or it is over 3072 bytes, show the page's `title` and then exactly:
 
@@ -115,7 +117,7 @@ Every page has `id`, `title`, `kind`, `data_quality`, `updated_at`, `stale_after
   - treat an omitted optional field and `null` the same.
 - A JSON parser may refuse a whole body nested deeper than about 100 levels, or with a number outside the range of a double. A hub never sends either.
 
-The snapshot vectors give the exact outcome for every case, card lines included. The reference display supports no custom kinds, so in the vectors every custom kind is a card. Firmware that draws a custom kind tests that kind itself.
+The snapshot vectors give the exact outcome for every case, card lines included. The reference display supports `layout` and no custom kinds, so in the vectors every custom kind is a card. Firmware that draws a custom kind tests that kind itself.
 
 ### Heartbeat
 
@@ -163,7 +165,14 @@ An error with no JSON body, such as a captive portal's page, counts as `unavaila
   - versions don't match;
   - something else is answering as the hub (a certificate mismatch).
 - After a restart, show the saved snapshot. Its age is only known if the display has a trustworthy time since then, from SNTP for example. Otherwise mark it "saved; age unknown" until the next successful poll.
-- While an update is downloading, say so, and keep showing the pages until the restart.
+- While an update is downloading, say so, and say not to unplug or turn off the display. You may keep showing the pages until the restart, or a full screen that says it.
+
+The official firmware 0.2.0 also:
+
+- shows a full **Updating** screen: "Don't unplug or turn off this display.", then "This can take up to 20 minutes. It restarts by itself.";
+- on its trial boot, shows **Finishing the update**, again saying not to unplug or turn off the display (with nothing to go back to, it shows its pages as usual);
+- after a rollback, says "Update didn't work. This display went back to 0.1.1. Nothing was lost." (naming the version it is running) on its status screen, and "Update didn't work" at the foot of each page for 10 minutes after each start;
+- gives storage problems a code (K1 to K16), listed in [firmware/README.md](../firmware/README.md), and shows a scroll bar on a status screen too long to fit.
 
 ## Signed firmware updates: the display's side
 
@@ -435,7 +444,7 @@ As in `docs/protocol-v1.md`, "TLS and the hub's identity":
 
 From a checkout of this repository, with Rust installed (see `docs/developer-setup.md`):
 
-1. **Unit tests, on the host:** port `protocol/v1/vectors` (57) and `protocol/v1/firmware` (79), and parse every example. Keep the protocol core in plain C (or whatever you use) with no hardware, so these run in CI.
+1. **Unit tests, on the host:** port `protocol/v1/vectors` (and `protocol/v1/layout` if you draw `layout` pages) and `protocol/v1/firmware` (79), and parse every example. Keep the protocol core in plain C (or whatever you use) with no hardware, so these run in CI.
 2. **Check the reference still agrees:** `cargo run -p display-simulator -- conform check` runs every vector through the reference display.
 3. **A real hub on a computer:**
    - `cargo run -p hubd -- serve --data-dir dev-data/hub --listen 0.0.0.0:8443`

@@ -50,7 +50,7 @@ Then, on the helper's computer, run `hub-send login` and paste the helper code w
 ./my-helper
 ```
 
-It prints `Updated 1 page: my-helper`, and the display shows the text within a few minutes. Run it on a schedule, such as with cron or a systemd timer, to keep the page fresh.
+It prints `Sent to my-helper. Updated 1 page.`, and the display shows the text within a few minutes. Run it on a schedule, such as with cron or a systemd timer, to keep the page fresh.
 
 **On the hub's Raspberry Pi,** copy this folder to the Pi, then in it:
 
@@ -71,4 +71,4 @@ Keep a page's content small (3072 bytes at most), send `null` rather than 0 when
 
 ## Checking it end to end
 
-These steps were run on Linux against a real hub with a scratch data folder, and passed. They are the helper part of [the finish line](../../BUILDING-A-DISPLAY.md#the-finish-line): `hubd serve` with a scratch `--data-dir`, `hubd pair-helper`, `hub-send login` with the file store, the page made, `./my-helper` printing `Updated 1 page: my-helper`, then `display-simulator once` showing the page as `REPORTED`. The app's own tests also make this kind of page against a real hub, connect a helper to its feed and fill it with `hub-send`.
+These steps were run on Linux against a real hub with a scratch data folder, and passed. They are the helper part of [the finish line](../../BUILDING-A-DISPLAY.md#the-finish-line): `hubd serve` with a scratch `--data-dir`, `hubd pair-helper`, `hub-send login` with the file store, the page made, `./my-helper` printing `Sent to my-helper. Updated 1 page.`, then `display-simulator once` showing the page as `REPORTED`. The app's own tests also make this kind of page against a real hub, connect a helper to its feed and fill it with `hub-send`.

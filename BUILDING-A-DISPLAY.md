@@ -45,9 +45,9 @@ Pairing codes are always read from standard input, never from the command line, 
 
 Every page has a title (1 to 48 characters), a **kind**, and its content, the `data`. The kind says what shape the data is in.
 
-### The four ready-made shapes
+### The ready-made shapes
 
-Any display that follows the protocol can draw these. Use one whenever it fits: your page then works everywhere.
+There are five: the four simple shapes below, and the [Custom layout](#custom-layout). Any display that follows the protocol can draw the four simple ones. Use one whenever it fits: your page then works everywhere.
 
 | Kind | Data | Limits |
 |---|---|---|
@@ -59,6 +59,12 @@ Any display that follows the protocol can draw these. Use one whenever it fits: 
 **Unknown is `null`, never zero.** A display shows `null` as a dash or "unknown". Never send 0 when you don't know.
 
 All text is plain: no line breaks or invisible characters, and no spaces at the start or end. A short `note` (up to 96 characters) can go with any page.
+
+### Custom layout
+
+When the four simple shapes don't say it, a **Custom layout** page (`layout`) lets you place words, numbers, bars and boxes, without writing Display firmware. A template file holds the design; your helper sends only the figures, such as `{"now": 14, "sky": "Showers"}`, and can't change the design. [docs/templates.md](docs/templates.md#custom-layout-pages) has the format and a complete example.
+
+It needs hub software 0.2.0 and Display firmware 0.2.0. A display with older Display firmware shows "This display can't show this page." for it, and its other pages as usual. Maker's firmware may leave `layout` out: its displays then show that card.
 
 ### Custom kinds
 
@@ -90,7 +96,7 @@ A helper is any program that runs on its own and sends a page body with `hub-sen
 echo '{"text": "Bins go out tonight."}' | hub-send page my-helper --kind text --data -
 ```
 
-`hub-send` prints which pages it updated, and exits with an error and the hub's message if the hub refuses. `--note` adds a note, and `--collected-at 2026-11-16T09:30:00Z` says when the data was collected (UTC, at most five minutes ahead of the hub's clock). A Rust helper can use the `hub_send` library instead (`Profile::login`, `Profile::open` and `Hub::send_page`).
+`hub-send` prints how many pages it updated, such as "Sent to my-helper. Updated 1 page.", and exits with an error and the hub's message if the hub refuses. `--note` adds a note, and `--collected-at 2026-11-16T09:30:00Z` says when the data was collected (UTC, at most five minutes ahead of the hub's clock). A Rust helper can use the `hub_send` library instead (`Profile::login`, `Profile::open` and `Hub::send_page`).
 
 **Start from [starters/helper/](starters/helper/).** It has a shell-script helper in the same style as the `pi-status` example, a page to go with it, and a matching template. Its README walks through every step below.
 
@@ -131,7 +137,7 @@ A page made from a template keeps the owner's answers to its form, its **setting
 
 ## Writing a template
 
-A template is a JSON file, at most 16 KB. It has `"format": 1`, an `id` with a version (`garden/1`), a name, a one-line description, an optional one-step `setup` command for the owner (such as the `display-hub-helper add` line that starts its helper), a short form of `settings`, and the `pages` the answers make. A page's title and feed can use the answers, as `{key}` placeholders, and a page may carry `sample` figures for the app's picture of it. A template holds no code, and the app never runs it, but its words can still be wrong: people should add only files they trust.
+A template is a JSON file, at most 16 KB. It has `"format": 1`, an `id` with a version (`garden/1`), a name, a one-line description, an optional one-step `setup` command for the owner (such as the `display-hub-helper add` line that starts its helper), a short form of `settings`, and the `pages` the answers make. A page's title and feed can use the answers, as `{key}` placeholders, a Custom layout page carries its `design`, and a page may carry `sample` figures for the app's picture of it. A template holds no code, and the app never runs it, but its words can still be wrong: people should add only files they trust.
 
 [docs/templates.md](docs/templates.md) is the full format, with a worked example. `starters/helper/template.json` is a small one that matches the starter helper.
 
@@ -243,7 +249,7 @@ Make the page your helper fills in the app. Connect the app to the test hub usin
 cargo run -p hubd -- pair-admin --data-dir /tmp/dh-test/hub --listen 127.0.0.1:8443 --host 127.0.0.1
 ```
 
-Run your helper from its folder, with the same store. It must print `Updated 1 page: …`:
+Run your helper from its folder, with the same store. It must print `Sent to my-helper. Updated 1 page.`:
 
 ```sh
 HUB_SEND_STORE=file HUB_SEND_DIR=/tmp/dh-test/helper ./my-helper
@@ -261,11 +267,17 @@ cargo run -p display-simulator -- once --state /tmp/dh-test/display
 
 ### A template
 
-Import the file in the app with **New page**, then **Import a template file…**. The app must accept it, and its pages must fill and show as above. To add it to the app's built-in templates, `cargo test -p hub-templates` must pass, with your template in the list that test checks.
+Check the file first, and look at the picture it draws:
+
+```sh
+cargo run -p display-simulator -- template my-template.json --svg my-template.svg
+```
+
+Then import the file in the app with **New page**, then **Import a template file…**. The app must accept it, and its pages must fill and show as above. To add it to the app's built-in templates, `cargo test -p hub-templates` must pass, with your template in the list that test checks.
 
 ### Display firmware
 
-- Your Display firmware's unit tests pass every case in `protocol/v1/vectors/` and, if it takes updates, `protocol/v1/firmware/`.
+- Your Display firmware's unit tests pass every case in `protocol/v1/vectors/` and, if it takes updates, `protocol/v1/firmware/`. If it draws `layout` pages, its sizing also gives the answers in `protocol/v1/layout/`.
 - Beside `display-simulator`, against the same hub, your display shows the same pages, cards, ages and problems.
 - The vectors still match the reference display: `cargo run -p display-simulator -- conform check` prints that every vector matches.
 - Your Display firmware file passes `hub-firmware inspect`, and shows the fingerprint you publish.
