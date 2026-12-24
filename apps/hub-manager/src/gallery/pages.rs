@@ -7,13 +7,16 @@ use hub_client::ClientError;
 use hub_core::api::PageView;
 use hub_core::Source;
 use hub_protocol::{DataQuality, List, ListItem};
+use hub_templates::{Imported, Refusal, Template};
+use serde_json::{json, Value};
 
 use super::displays::{after, guarded, model, stored, Hub, Shown};
 use super::sample::{meter, page, words, DAY, HOUR, MINUTE};
 use crate::app::Manager;
-use crate::forms::Shape;
+use crate::forms::{Shape, TemplateForm};
 use crate::kit;
-use crate::model::{Failure, Model, Outcome, Section, HUB_PAGE_LIMIT};
+use crate::model::{Busy, Failure, FeedSteps, ImportStep, Model, Outcome, Section, HUB_PAGE_LIMIT};
+use crate::templates_store::{LeftOut, ReadRefusal};
 
 /// Pages, with this one selected and then whatever `then` does.
 fn on(
@@ -751,4 +754,421 @@ pub fn disconnecting(_: &mut Window, cx: &mut App) -> AnyView {
         },
         cx,
     )
+}
+
+// Importing a template file. One story: `weather.json` holds `weather/1`, which makes a big number
+// page called Weather.
+
+fn template(value: Value) -> Template {
+    Template::parse(&value.to_string()).unwrap_or_else(|e| panic!("a gallery template: {e}"))
+}
+
+/// A temperature, as the file's sample figures.
+fn temperature() -> Value {
+    json!({ "value": 17.5, "decimals": 1, "unit": "°C", "caption": "Outside" })
+}
+
+fn weather_as(description: &str, settings: Value, page: Value) -> Template {
+    template(json!({
+        "format": 1,
+        "id": "weather/1",
+        "name": "Weather",
+        "description": description,
+        "settings": settings,
+        "pages": [page]
+    }))
+}
+
+/// A page whose temperature is typed in: nothing to answer, and no feed.
+fn weather_typed() -> Template {
+    weather_as(
+        "The temperature outside, typed in.",
+        json!([]),
+        json!({ "title": "Weather", "kind": "big_number", "source": "manual", "sample": temperature() }),
+    )
+}
+
+fn weather_helper() -> Template {
+    weather_as(
+        "The temperature outside, sent by a helper.",
+        json!([]),
+        json!({
+            "title": "Weather", "kind": "big_number", "source": "helper", "feed": "weather",
+            "sample": temperature()
+        }),
+    )
+}
+
+fn weather_questions() -> Template {
+    weather_as(
+        "The temperature outside, typed in.",
+        json!([
+            { "key": "title", "label": "Title", "type": "text", "required": true,
+              "max_length": 48, "default": "Weather" },
+            { "key": "place", "label": "Where is the thermometer?", "type": "choice",
+              "help": "Saved with the page.", "required": true, "default": "garden",
+              "options": [
+                  { "value": "garden", "label": "Garden" },
+                  { "value": "balcony", "label": "Balcony" },
+                  { "value": "porch", "label": "Porch" }
+              ] }
+        ]),
+        json!({ "title": "{title}", "kind": "big_number", "source": "manual", "sample": temperature() }),
+    )
+}
+
+fn weather_several() -> Template {
+    template(json!({
+        "format": 1,
+        "id": "weather/1",
+        "name": "Weather",
+        "description": "The temperature outside, today's outlook and the days ahead.",
+        "pages": [
+            { "title": "Weather", "kind": "big_number", "source": "helper", "feed": "weather",
+              "sample": temperature() },
+            { "title": "Today's outlook", "kind": "text", "source": "manual",
+              "sample": { "text": "Fine, with a light wind." } },
+            { "title": "Days ahead", "kind": "list", "source": "manual",
+              "sample": { "items": [
+                  { "text": "Friday", "detail": "18 °C" },
+                  { "text": "Saturday", "detail": "15 °C" }
+              ] } }
+        ]
+    }))
+}
+
+/// A maker's own kind, which only their own firmware draws.
+fn flights() -> Template {
+    template(json!({
+        "format": 1,
+        "id": "flights/1",
+        "name": "Flights",
+        "description": "Aircraft passing nearby, sent by a helper.",
+        "pages": [{
+            "title": "Flights", "kind": "flights/1", "source": "helper", "feed": "flights",
+            "sample": { "flights": [{ "flight": "AB123", "height_m": 9100 }] }
+        }]
+    }))
+}
+
+/// `words`, over and over, cut to exactly `len` characters with no space at the end.
+fn filled(words: &str, len: usize) -> String {
+    let mut out: String = words.chars().chain([' ']).cycle().take(len).collect();
+    if out.ends_with(' ') {
+        out.pop();
+        out.push('.');
+    }
+    out
+}
+
+/// Every word of its own as long as the format allows.
+fn weather_long() -> Template {
+    use hub_templates::{MAX_DESCRIPTION_LEN, MAX_HELP_LEN, MAX_LABEL_LEN, MAX_NAME_LEN};
+
+    let label = |words| filled(words, MAX_LABEL_LEN);
+    template(json!({
+        "format": 1,
+        "id": "weather/1",
+        "name": filled("Weather for the whole garden and the glasshouse", MAX_NAME_LEN),
+        "description": filled(
+            "The temperature outside, read from the thermometer by the back door each morning.",
+            MAX_DESCRIPTION_LEN,
+        ),
+        "settings": [
+            { "key": "title", "label": label("The title shown at the top of the page"),
+              "type": "text", "required": true, "max_length": 48,
+              "default": "Weather for the garden and the glasshouse today" },
+            { "key": "place", "label": label("Where the thermometer that is read is kept"),
+              "help": filled("Choose the place nearest to where it hangs, out of the sun.", MAX_HELP_LEN),
+              "type": "choice", "required": true, "default": "glasshouse",
+              "options": [
+                  { "value": "glasshouse", "label": label("Inside the glasshouse, on the shelf by the door") },
+                  { "value": "garden", "label": label("Out in the garden, under the old lemon tree") },
+                  { "value": "porch", "label": "W".repeat(MAX_LABEL_LEN) }
+              ] }
+        ],
+        "pages": [
+            { "title": "{title}", "kind": "big_number", "source": "manual", "sample": temperature() }
+        ]
+    }))
+}
+
+fn imported(template: Template) -> Box<Imported> {
+    Box::new(Imported {
+        template,
+        had_setup: false,
+    })
+}
+
+/// Keeps a template as an imported one.
+fn keep(m: &mut Model, t: Template) {
+    m.add.imported.push(t.id.clone());
+    m.add.templates.push(t);
+}
+
+/// New page over the usual hub, without its Weather page: that one is of another kind, on the same
+/// feed and with the same title as the file's.
+fn importing(then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
+    importing_over(|_| {}, then, cx)
+}
+
+fn importing_over(change: impl FnOnce(&mut Hub), then: impl FnOnce(&mut Model), cx: &mut App) -> AnyView {
+    on(
+        "queenstown-trip",
+        |hub, _| {
+            hub.pages.retain(|p| p.id != "weather");
+            change(hub);
+        },
+        |m| {
+            m.open_new_page();
+            then(m);
+        },
+        cx,
+    )
+}
+
+const FILE: &str = "weather.json";
+
+/// The file checked, with its form, ready to add.
+fn ready(m: &mut Model, file: Box<Imported>) {
+    m.add.form = Some(TemplateForm::new(file.template.clone(), None));
+    m.add.import = Some(ImportStep::Ready(file));
+    m.add.import_file = FILE.into();
+}
+
+fn show(t: Template, cx: &mut App) -> AnyView {
+    importing(|m| ready(m, imported(t)), cx)
+}
+
+pub fn new_imported(_: &mut Window, cx: &mut App) -> AnyView {
+    adding(
+        |m| {
+            keep(m, weather_typed());
+            keep(m, flights());
+        },
+        cx,
+    )
+}
+
+pub fn new_left_out(_: &mut Window, cx: &mut App) -> AnyView {
+    adding(
+        |m| {
+            m.add.left_out = vec![LeftOut {
+                file: "weather.json".into(),
+                why: "format: missing; add \"format\": 1".into(),
+            }];
+        },
+        cx,
+    )
+}
+
+pub fn import_reading(_: &mut Window, cx: &mut App) -> AnyView {
+    importing(|m| m.busy = Some(Busy::ReadingTemplate), cx)
+}
+
+pub fn import_typed(_: &mut Window, cx: &mut App) -> AnyView {
+    show(weather_typed(), cx)
+}
+
+pub fn import_form(_: &mut Window, cx: &mut App) -> AnyView {
+    show(weather_questions(), cx)
+}
+
+pub fn import_form_error(_: &mut Window, cx: &mut App) -> AnyView {
+    importing(
+        |m| {
+            ready(m, imported(weather_questions()));
+            if let Some(f) = m.add.form.as_mut().and_then(|f| f.text_mut(0)) {
+                f.set("A title that is too long, as it goes on for more than forty-eight characters");
+            }
+            m.submit_add();
+        },
+        cx,
+    )
+}
+
+pub fn import_helper(_: &mut Window, cx: &mut App) -> AnyView {
+    show(weather_helper(), cx)
+}
+
+pub fn import_feed_in_use(_: &mut Window, cx: &mut App) -> AnyView {
+    importing_over(
+        |hub| {
+            let reading = super::sample::number(Some(16.0), 0, "°C", "Outside");
+            let mut p = stored(page(
+                "Outside temperature",
+                DataQuality::ProviderReported,
+                6 * MINUTE,
+                reading,
+            ));
+            p.id = "weather".into();
+            p.feed = Some("weather".into());
+            hub.pages.push(p);
+        },
+        |m| ready(m, imported(weather_helper())),
+        cx,
+    )
+}
+
+pub fn import_setup(_: &mut Window, cx: &mut App) -> AnyView {
+    importing(
+        |m| {
+            let mut file = imported(weather_helper());
+            file.had_setup = true;
+            ready(m, file);
+        },
+        cx,
+    )
+}
+
+pub fn import_own_kind(_: &mut Window, cx: &mut App) -> AnyView {
+    show(flights(), cx)
+}
+
+pub fn import_several(_: &mut Window, cx: &mut App) -> AnyView {
+    show(weather_several(), cx)
+}
+
+pub fn import_long(_: &mut Window, cx: &mut App) -> AnyView {
+    importing(
+        |m| {
+            ready(m, imported(weather_long()));
+            // As long as a file name is shown.
+            m.add.import_file = "weather-for-the-garden-and-glasshou.json".into();
+        },
+        cx,
+    )
+}
+
+pub fn import_adding(_: &mut Window, cx: &mut App) -> AnyView {
+    importing(
+        |m| {
+            ready(m, imported(weather_typed()));
+            m.submit_add();
+        },
+        cx,
+    )
+}
+
+/// The page is added: how to feed it, with the file's sample to try.
+pub fn import_feed(_: &mut Window, cx: &mut App) -> AnyView {
+    importing(
+        |m| {
+            ready(m, imported(weather_helper()));
+            m.submit_add();
+            added(m);
+            keep(m, weather_helper());
+            let mut steps = FeedSteps::new("weather", "big_number");
+            steps.example = Some(temperature().to_string());
+            m.add.open = true;
+            m.add.import = None;
+            m.add.form = None;
+            m.add.feed = vec![steps];
+        },
+        cx,
+    )
+}
+
+pub fn import_replace(_: &mut Window, cx: &mut App) -> AnyView {
+    importing(
+        |m| {
+            keep(m, weather_typed());
+            m.add.import = Some(ImportStep::Replace(imported(weather_helper())));
+            m.add.import_file = FILE.into();
+        },
+        cx,
+    )
+}
+
+pub fn import_remove(_: &mut Window, cx: &mut App) -> AnyView {
+    adding(
+        |m| {
+            keep(m, weather_typed());
+            m.ask_remove_template("weather/1");
+        },
+        cx,
+    )
+}
+
+/// The chosen file, refused.
+fn refused(why: ReadRefusal, cx: &mut App) -> AnyView {
+    importing(
+        |m| {
+            m.add.import = Some(ImportStep::Refused {
+                file: FILE.into(),
+                why,
+            });
+        },
+        cx,
+    )
+}
+
+pub fn import_cant_open(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(ReadRefusal::CantOpen, cx)
+}
+
+pub fn import_too_big(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(ReadRefusal::Refused(Refusal::TooBig { bytes: 48 * 1024 }), cx)
+}
+
+pub fn import_not_a_template(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(ReadRefusal::Refused(Refusal::NotATemplate), cx)
+}
+
+pub fn import_newer(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(ReadRefusal::Refused(Refusal::NewerFormat), cx)
+}
+
+pub fn import_hidden(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(
+        ReadRefusal::Refused(Refusal::Hidden("pages[0].title: U+202E at character 4".into())),
+        cx,
+    )
+}
+
+pub fn import_built_in(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(ReadRefusal::Refused(Refusal::BuiltInId("meter/1".into())), cx)
+}
+
+pub fn import_too_many(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(ReadRefusal::Refused(Refusal::TooManyPages(14)), cx)
+}
+
+pub fn import_unknown_kind(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(ReadRefusal::Refused(Refusal::UnknownKind("gauge".into())), cx)
+}
+
+pub fn import_mistake(_: &mut Window, cx: &mut App) -> AnyView {
+    refused(
+        ReadRefusal::Refused(Refusal::Mistake("format: missing; add \"format\": 1".into())),
+        cx,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_templates::{MAX_DESCRIPTION_LEN, MAX_LABEL_LEN, MAX_NAME_LEN};
+
+    use super::*;
+
+    #[test]
+    fn every_made_up_template_passes_the_checks() {
+        for t in [weather_typed(), weather_helper(), weather_questions(), flights()] {
+            assert_eq!(t.setup, None, "{}", t.id);
+            assert_eq!(t.pages.len(), 1, "{}", t.id);
+        }
+        assert_eq!(weather_several().pages.len(), 3);
+    }
+
+    #[test]
+    fn the_long_template_is_as_long_as_the_format_allows() {
+        let t = weather_long();
+        assert_eq!(t.name.chars().count(), MAX_NAME_LEN);
+        assert_eq!(t.description.chars().count(), MAX_DESCRIPTION_LEN);
+        let place = t.field("place").expect("the choice");
+        assert!(place
+            .options
+            .iter()
+            .all(|o| o.label.chars().count() == MAX_LABEL_LEN));
+    }
 }

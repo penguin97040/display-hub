@@ -40,8 +40,6 @@ pub(super) struct ImportedKept {
 
 impl Model {
     /// Starts with the imported templates kept on this computer, after those that come with the app.
-    // Step 5 contract: goes once `main.rs` loads them.
-    #[allow(dead_code)]
     pub fn with_imported(mut self, saved: Saved) -> Self {
         self.put_imported(saved);
         self
@@ -136,8 +134,6 @@ impl Model {
     }
 
     /// "Keep mine": the file is left, and the list of templates shows again.
-    // Step 5 contract: goes once the views use it.
-    #[allow(dead_code)]
     pub fn keep_mine(&mut self) {
         if matches!(self.add.import, Some(ImportStep::Replace(_))) {
             self.leave_form();
@@ -145,8 +141,6 @@ impl Model {
     }
 
     /// "Replace template": goes on with the file. The one kept here is replaced once its pages are added.
-    // Step 5 contract: goes once the views use it.
-    #[allow(dead_code)]
     pub fn replace_template(&mut self) {
         match self.add.import.take() {
             Some(ImportStep::Replace(t)) => self.import_ready(t),
@@ -196,8 +190,6 @@ impl Model {
     }
 
     /// "Next feed": the next feed's steps show. After the last one the dialog closes.
-    // Step 5 contract: goes once the views use it.
-    #[allow(dead_code)]
     pub fn next_feed(&mut self) {
         if self.add.feed.is_empty() {
             return;
@@ -234,8 +226,6 @@ impl Model {
 
     /// The operation that saves a template just used, or removes one, on this computer, if one is waiting and
     /// nothing else is running. It needs no hub.
-    // Step 5 contract: goes once the views use it.
-    #[allow(dead_code)]
     pub fn save_template_due(&mut self) -> Option<Op> {
         if self.busy.is_some() {
             return None;
@@ -280,8 +270,6 @@ impl Model {
     }
 
     /// Asks before removing an imported template.
-    // Step 5 contract: goes once the views use it.
-    #[allow(dead_code)]
     pub fn ask_remove_template(&mut self, id: &str) {
         if !self.is_imported(id) {
             return;

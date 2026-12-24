@@ -4,6 +4,7 @@
 //! Each section has a file of its own here, and `setup` is what shows until the app is paired.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,8 @@ enum Over {
     /// "Display details", by its id.
     Details(String),
     UpdateHub,
+    /// "Export as a file…" on a page, by its id.
+    Export(String),
 }
 
 pub struct Manager {
@@ -112,6 +115,14 @@ impl Manager {
         self.model.key_details = Some(key.unwrap_or(settings_view::HUB_KEY).to_string());
     }
 
+    /// Opens "Export as a file…" for a page, by its id.
+    // Step 5: the `allow` goes once the gallery's export scenes use it.
+    #[cfg(feature = "dev-gallery")]
+    #[allow(dead_code)]
+    pub fn show_export(&mut self, page: &str) {
+        self.over = Some(Over::Export(page.to_string()));
+    }
+
     fn with(model: Model, ctx: Option<Arc<Ctx>>, cx: &mut Context<Self>) -> Self {
         Self {
             drawn: (model.setup_step(), model.section, model.settings_tab),
@@ -164,6 +175,7 @@ impl Manager {
                     .model
                     .take_picked()
                     .or_else(|| this.model.first_send())
+                    .or_else(|| this.model.save_template_due())
                     .or_else(|| this.model.save_guide_if_pending())
                     .or_else(|| this.model.save_due_ticks())
                     .or_else(|| this.model.save_official_due())
@@ -486,17 +498,32 @@ impl Manager {
         kit::clipboard::write(self.may_use_clipboard(), text, cx);
     }
 
+    /// Asks where the setup file goes.
     fn prompt_save(&mut self, cx: &mut Context<Self>) {
+        let details = self.model.enrol.details;
+        self.prompt_save_as("display-setup.dhbundle.json", cx, move |_, path| {
+            Picked::SetupFile(path, details)
+        });
+    }
+
+    /// Opens the system's window for saving a file, with a name suggested, then hands the place chosen to
+    /// the model.
+    fn prompt_save_as(
+        &mut self,
+        suggested: &str,
+        cx: &mut Context<Self>,
+        what: impl FnOnce(&mut Self, PathBuf) -> Picked + 'static,
+    ) {
         if self.ctx.is_none() {
             return;
         }
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
-        let answer = cx.prompt_for_new_path(&dir, Some("display-setup.dhbundle.json"));
-        let details = self.model.enrol.details;
+        let answer = cx.prompt_for_new_path(&dir, Some(suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = answer.await {
                 let _ = this.update(cx, |this, cx| {
-                    let op = this.model.pick(Picked::SetupFile(path, details));
+                    let picked = what(this, path);
+                    let op = this.model.pick(picked);
                     this.run(op, cx);
                 });
             }

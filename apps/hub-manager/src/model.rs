@@ -254,25 +254,17 @@ pub enum Op {
     /// Install firmware over USB, then send the setup details.
     Install(Box<InstallJob>),
     /// Reads and checks a template file to import.
-    // Step 5 contract: goes once the worker does it.
-    #[allow(dead_code)]
     ReadTemplate {
         path: PathBuf,
     },
     /// Keeps an imported template on this computer.
-    // Step 5 contract: goes once the worker does it.
-    #[allow(dead_code)]
     SaveTemplate {
         template: Box<Template>,
     },
-    // Step 5 contract: goes once the worker does it.
-    #[allow(dead_code)]
     RemoveTemplate {
         id: String,
     },
     /// Writes a page as a template file, here.
-    // Step 5 contract: goes once the worker does it.
-    #[allow(dead_code)]
     SaveExport {
         path: PathBuf,
         json: String,
@@ -331,22 +323,14 @@ pub enum Outcome {
         label: MakerName,
     },
     /// A template file was read. `file` is its name, already through [`hub_templates::quoted`].
-    // Step 5 contract: goes once the worker says it.
-    #[allow(dead_code)]
     TemplateRead {
         file: String,
         result: Result<Box<Imported>, ReadRefusal>,
     },
-    // Step 5 contract: goes once the worker says it.
-    #[allow(dead_code)]
     TemplateSaved,
-    // Step 5 contract: goes once the worker says it.
-    #[allow(dead_code)]
     TemplateRemoved {
         id: String,
     },
-    // Step 5 contract: goes once the worker says it.
-    #[allow(dead_code)]
     Exported(PathBuf),
 }
 
@@ -1281,12 +1265,8 @@ pub enum Picked {
     /// Add this package to the hub.
     Upload(PathBuf),
     /// Import this template file, in the New page dialog with this number ([`AddFlow::opened`]).
-    // Step 5 contract: goes once the views ask for it.
-    #[allow(dead_code)]
     Template(PathBuf, u32),
     /// Save the page with this id here, as a template file.
-    // Step 5 contract: goes once the views ask for it.
-    #[allow(dead_code)]
     Export(PathBuf, String),
 }
 

@@ -12,7 +12,8 @@ use hub_protocol::{
     TextBlock,
 };
 
-use super::{Manager, RING};
+use super::import_view::{import_line, imported_foot, imported_preview, left_out_line};
+use super::{Manager, Over, RING};
 use crate::field::{FieldId, FormSlot};
 use crate::forms::{Input, Shape, TemplateForm, HELPER_PAGE_KINDS};
 use crate::kit::icon::Icon;
@@ -432,9 +433,12 @@ impl Manager {
                     .enabled(idle);
             }
         }
-        if n > 1 {
-            menu = menu.rule();
-        }
+        let id = row.id.clone();
+        menu = menu
+            .item("Export as a file…", move |this: &mut Self, _, _| {
+                this.over = Some(Over::Export(id.clone()));
+            })
+            .rule();
         let id = row.id.clone();
         menu.danger("Remove page…", move |this: &mut Self, _, _| {
             this.model.ask_remove_page(&id)
@@ -735,7 +739,7 @@ impl Manager {
     }
 
     /// The fields of a template's form: a box for text and numbers, and options for choices.
-    fn form_fields(
+    pub(super) fn form_fields(
         &mut self,
         slot: FormSlot,
         window: &mut Window,
@@ -844,6 +848,9 @@ impl Manager {
         if let Some(steps) = add.feed.first().cloned() {
             return self.feed_step(steps);
         }
+        if let Some(step) = add.import.clone() {
+            return self.import_dialog(step);
+        }
         if let Some(form) = &add.form {
             let first = matches!(form.inputs.first(), Some(Input::Text(_) | Input::Number(_)));
             let (name, about) = (form.template.name.clone(), form.template.description.clone());
@@ -889,13 +896,22 @@ impl Manager {
             .width(Width::ExtraWide)
             .body(|this: &mut Self, window, cx| {
                 let now = this.model.hub_now(Instant::now());
-                let starts: Vec<(String, String, Screen)> = this
+                let starts: Vec<Start> = this
                     .model
                     .add
                     .templates
                     .iter()
                     .map(|t| {
                         let form = TemplateForm::new(t.clone(), None);
+                        if this.model.is_imported(&t.id) {
+                            let page = imported_preview(t, &form, now).into_iter().next();
+                            return Start {
+                                name: t.name.clone(),
+                                about: t.description.clone(),
+                                screen: page.map_or(Screen::NoPages(None), |p| p.screen),
+                                imported: Some(t.id.clone()),
+                            };
+                        }
                         // Its first page, as the form's defaults make it.
                         let page = form.check().ok().and_then(|p| p.into_iter().next());
                         let kind = page.map_or_else(String::new, |p| p.kind);
@@ -906,14 +922,26 @@ impl Manager {
                             place: None,
                             status: None,
                         });
-                        (t.name.clone(), about, screen)
+                        Start {
+                            name: t.name.clone(),
+                            about,
+                            screen,
+                            imported: None,
+                        }
                     })
                     .collect();
                 let mut grid = div()
                     .grid()
                     .grid_cols(if narrow(window) { 2 } else { 3 })
                     .gap(px(10.0));
-                for (i, (name, about, screen)) in starts.into_iter().enumerate() {
+                let idle = !this.model.working();
+                for (i, start) in starts.into_iter().enumerate() {
+                    let Start {
+                        name,
+                        about,
+                        screen,
+                        imported,
+                    } = start;
                     let tile = Tile::new(format!("template-{i}"), name.clone())
                         .about(about.clone())
                         .on_click(move |this: &mut Self, _, _| this.model.pick_template(i))
@@ -926,14 +954,48 @@ impl Manager {
                                 .flex_1()
                                 .min_w_0()
                                 .child(
-                                    text::body(name)
+                                    text::body(name.clone())
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .mb(px(2.0)),
                                 )
-                                .child(text::small(about)),
+                                // All of an imported one shows once it is chosen.
+                                .child(
+                                    text::small(about)
+                                        .when(imported.is_some(), |d| d.line_clamp(4).text_ellipsis()),
+                                ),
                         );
-                    grid = grid.child(tile);
+                    let Some(id) = imported else {
+                        grid = grid.child(tile);
+                        continue;
+                    };
+                    // Under the tile, which is a button itself.
+                    let remove = Button::link(format!("template-remove-{i}"), "Remove")
+                        .spoken(format!("Remove the {name} template"))
+                        .enabled(idle)
+                        .on_click(move |this: &mut Self, _, _| this.model.ask_remove_template(&id))
+                        .draw(this, window, cx);
+                    grid = grid.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .gap(px(4.0))
+                            .child(tile.flex_1())
+                            .child(imported_foot(remove)),
+                    );
                 }
+                let left_out: Vec<String> = this
+                    .model
+                    .add
+                    .left_out
+                    .iter()
+                    .map(|l| left_out_line(&l.file, &l.why))
+                    .collect();
+                let import = Button::secondary("import-template", "Import a template file…")
+                    .enabled(idle)
+                    .on_click(|this: &mut Self, _, cx| this.choose_template(cx))
+                    .draw(this, window, cx)
+                    .into_any_element();
                 let own = Button::link("helper-page", "Make a page for it")
                     .on_click(|this: &mut Self, _, _| this.model.open_helper_page())
                     .draw(this, window, cx);
@@ -942,6 +1004,8 @@ impl Manager {
                         "Pick a starting point. You can change everything later.",
                     ))
                     .child(grid)
+                    .children(left_out.into_iter().map(text::small))
+                    .child(import_line(import))
                     .child(
                         div()
                             .flex()
@@ -1066,18 +1130,18 @@ impl Manager {
     /// How to feed a page just made for the maker's own helper: on the Pi, or on another computer.
     fn feed_step(&mut self, steps: FeedSteps) -> Dialog<Self> {
         let kind = kind_label(&steps.kind).to_lowercase();
+        let own_kind = classify_kind(&steps.kind) != KindClass::Shape;
+        // Perhaps from a file someone else made, so it is only ever words, never in a box to copy.
         let example = match &steps.example {
+            Some(e) if own_kind => format!("Data for this page looks like this: {e}"),
             Some(e) => format!("Data for a {kind} page looks like this: {e}"),
             None => {
                 "The data is in the shape your kind needs, which the Display firmware on your display draws."
                     .into()
             }
         };
-        let shape = if steps.example.is_some() {
-            kind
-        } else {
-            steps.kind.clone()
-        };
+        let shape = if own_kind { steps.kind.clone() } else { kind };
+        let left = self.model.add.feed.len();
         let mut pi_help = format!("Copy your helper program to the Pi, named {}.", steps.pi_name);
         if steps.pi_name != steps.feed {
             pi_help.push_str(
@@ -1087,6 +1151,8 @@ impl Manager {
         }
         pi_help.push_str(" Then, in the folder that holds it, run:");
         new_page("new-page-feed", "Feed this page")
+            // Each feed's steps open at their top.
+            .at(left)
             .width(Width::Wide)
             .body(move |this: &mut Self, window, cx| {
                 let pi = this.copy_command("feed-pi-copy", &steps.pi_command, window, cx);
@@ -1125,7 +1191,18 @@ impl Manager {
                     .child(send)
                     .child(text::small(example))
             })
-            .buttons(|this, window, cx| vec![this.done_button(window, cx)])
+            .buttons(move |this, window, cx| {
+                if left <= 1 {
+                    return vec![this.done_button(window, cx)];
+                }
+                let next = Button::main("new-page-next-feed", "Next feed")
+                    .on_click(|this: &mut Self, _, _| {
+                        this.model.note_copied(None);
+                        this.model.next_feed();
+                    })
+                    .draw(this, window, cx);
+                vec![next.into_any_element()]
+            })
     }
 
     fn done_button(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1136,12 +1213,21 @@ impl Manager {
     }
 }
 
+/// One of the starting points in the picker.
+struct Start {
+    name: String,
+    about: String,
+    screen: Screen,
+    /// Its id, if it was imported.
+    imported: Option<String>,
+}
+
 /// A step of the New page dialog. Escape and Cancel close it, unless the page is being added.
-fn new_page(id: &'static str, title: impl Into<SharedString>) -> Dialog<Manager> {
+pub(super) fn new_page(id: &'static str, title: impl Into<SharedString>) -> Dialog<Manager> {
     Dialog::new(id, title).on_close(|this: &mut Manager, _, _| this.model.escape())
 }
 
-fn steps_body() -> Div {
+pub(super) fn steps_body() -> Div {
     div().flex().flex_col().gap(px(14.0))
 }
 
@@ -1168,7 +1254,7 @@ fn in_short(template: &str) -> Option<&'static str> {
 }
 
 /// A page of this kind with something on it, for the small picture beside a template.
-fn example(template: &str, kind: &str) -> Page {
+pub(super) fn example(template: &str, kind: &str) -> Page {
     let content: PageContent = match kind {
         KIND_BIG_NUMBER if template == "pi-status/1" => BigNumber {
             value: Some(40.8),

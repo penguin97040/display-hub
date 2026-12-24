@@ -69,6 +69,7 @@ impl Manager {
             Over::Versions(display) => self.versions_dialog(&display),
             Over::Details(display) => self.details_dialog(&display),
             Over::UpdateHub => Some(self.update_hub_dialog()),
+            Over::Export(page) => self.export_dialog(&page),
         }
     }
 
@@ -195,13 +196,13 @@ impl Manager {
     }
 
     /// Closes a dialog that only the window keeps, with what its Copy button said.
-    fn close_over(&mut self) {
+    pub(super) fn close_over(&mut self) {
         self.over = None;
         self.model.note_copied(None);
     }
 
     /// The button that does that.
-    fn over_button(
+    pub(super) fn over_button(
         &mut self,
         label: &'static str,
         window: &mut Window,
@@ -392,7 +393,10 @@ impl Manager {
 
 /// Whether its answer asks nothing of the hub, so that it needn't wait for a save under way.
 fn local(confirm: &Confirm) -> bool {
-    matches!(confirm, Confirm::DiscardEdit { .. } | Confirm::CloseWindow(_))
+    matches!(
+        confirm,
+        Confirm::DiscardEdit { .. } | Confirm::CloseWindow(_) | Confirm::RemoveTemplate { .. }
+    )
 }
 
 /// A question before something is done: Cancel, and the button that does it.
