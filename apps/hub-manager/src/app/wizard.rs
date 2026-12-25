@@ -490,7 +490,8 @@ impl Manager {
             }
             PortState::Unsteady => Notice::warning(
                 format!("{port} keeps disconnecting."),
-                "So the app has stopped asking what is on it. Once it stays connected, check again.",
+                "Try another cable or USB port first. If it keeps happening, the display may have nothing installed on \
+                 it: unplug the cable, hold its BOOT button while you plug it back in, let go, then check again.",
             ),
             PortState::Failed(why) => Notice::warning(
                 format!("{port} couldn't be used."),

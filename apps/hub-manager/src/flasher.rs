@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use espflash::connection::{Connection, ResetAfterOperation, ResetBeforeOperation};
 use espflash::flasher::Flasher;
-use espflash::target::ProgressCallbacks;
+use espflash::target::{Chip, ProgressCallbacks};
 use hub_client::usb::UsbError;
 use serialport::{SerialPortType, UsbPortInfo};
 
@@ -15,6 +15,9 @@ use crate::firmware::{Board, BoardError, BoardInfo};
 /// The speed the loader starts at. It is kept for the whole install: slower than espflash can go,
 /// but it works with every USB serial chip and cable.
 const BAUD: u32 = 115_200;
+
+/// The USB product number of the chip's own USB port. espflash goes by the same number, and keeps it private.
+const OWN_USB_PID: u16 = 0x1001;
 
 pub struct EspBoard {
     port: String,
@@ -54,6 +57,14 @@ fn usb_info(port: &str) -> UsbPortInfo {
             manufacturer: None,
             product: None,
         })
+}
+
+/// Whether an installed board is restarted by the chip's own watchdog, a timer that resets the whole chip. On the
+/// chip's own USB, a reset over the port's lines doesn't look at the BOOT button again, so a board that was put in
+/// download mode by hand would stay in it. A USB serial chip's lines reset the board in full, so it needs none.
+fn by_watchdog(chip: Chip, usb_pid: u16) -> bool {
+    // The chips espflash does this for on that port.
+    usb_pid == OWN_USB_PID && matches!(chip, Chip::Esp32c3 | Chip::Esp32c5 | Chip::Esp32s3)
 }
 
 /// Whether a port that wouldn't open is there all the same, on Windows, where the error for one in use can't be
@@ -218,9 +229,22 @@ impl Board for EspBoard {
             .flasher
             .take()
             .ok_or_else(|| BoardError::Other("not connected to the board".into()))?;
+        let chip = flasher.chip();
+        let connection = flasher.connection();
         // The connection's "after" setting is to stay in the stub (see `connect`), so this resets
-        // the board directly, the way espflash's own hard reset does (USB-Serial-JTAG aware).
-        let result = flasher.connection().reset().map_err(sort);
+        // the board directly.
+        let result = if by_watchdog(chip, connection.usb_pid()) {
+            // The watchdog goes off about 30 ms after it is set, and the port goes with it. That can be before
+            // its last reply is read, so an error here doesn't mean the board didn't restart, and every part has
+            // been checked by now. If the board has gone, sending its setup details says so.
+            if chip.rtc_wdt_reset(connection).is_err() {
+                let _ = connection.reset();
+            }
+            Ok(())
+        } else {
+            // The way espflash's own hard reset does (USB-Serial-JTAG aware).
+            connection.reset().map_err(sort)
+        };
         // Dropping the flasher closes the port, so provisioning can open it.
         drop(flasher);
         result
@@ -366,6 +390,18 @@ mod tests {
         r.init(0, usize::MAX);
         r.update(usize::MAX / 2);
         assert!(last > 0 && last < 8 << 20, "{last}");
+    }
+
+    #[test]
+    fn only_a_chip_on_its_own_usb_is_restarted_by_its_watchdog() {
+        // An ESP32-S3's own port, then its USB serial chips: CP210x, CH343 and CH340.
+        for (usb_pid, watchdog) in [(0x1001, true), (0xEA60, false), (0x55D3, false), (0x7523, false)] {
+            assert_eq!(by_watchdog(Chip::Esp32s3, usb_pid), watchdog, "{usb_pid:#x}");
+        }
+        // A port that isn't USB, or whose details couldn't be read.
+        assert!(!by_watchdog(Chip::Esp32s3, 0));
+        // espflash can't set this one's watchdog.
+        assert!(!by_watchdog(Chip::Esp32c6, 0x1001));
     }
 
     #[test]
