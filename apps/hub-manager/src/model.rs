@@ -133,7 +133,6 @@ pub struct Refresh {
     pub firmware_error: Option<std::sync::Arc<ClientError>>,
     /// The displays that used setup codes, for the codes asked about ([`Op::Refresh`]): the grant's id,
     /// then the display's. One that no display has used yet, or that the hub didn't say, isn't there.
-    #[allow(dead_code)] // Not read yet.
     pub used: HashMap<String, String>,
 }
 
@@ -213,7 +212,6 @@ pub enum Op {
         /// Sample figures that suit it, for a page that shows those.
         sample: Option<serde_json::Value>,
     },
-    #[allow(dead_code)] // Not made yet.
     RenameDisplay {
         id: String,
         name: String,
@@ -253,7 +251,6 @@ pub enum Op {
         package: String,
     },
     /// Remembers, in `manager.json`, the code of the board that this display of this hub (by its key) is on.
-    #[allow(dead_code)] // Not made yet.
     SaveChipCode {
         hub: String,
         /// The display's id.
@@ -358,16 +355,13 @@ pub enum Outcome {
         /// What became of the owner's name for the maker's key. The install counts either way.
         label: MakerName,
         /// The id of the setup code it was sent, if the hub gave one.
-        #[allow(dead_code)] // Not read yet.
         grant: Option<String>,
         /// The name of the display whose place it was to take, if that one has checked in since the install
         /// began: it is still in use, so it keeps its place, and this one joins as another display.
-        #[allow(dead_code)] // Not read yet.
         still_in_use: Option<String>,
         /// The code of the board installed on, to remember the display by once the hub says which one it is.
         /// With [`AfterFlash::Sent`] it has been through [`crate::firmware::code_to_keep`]. Otherwise no display
         /// has answered since the install, so it has to go through that with the one that takes the details later.
-        #[allow(dead_code)] // Not read yet.
         chip_code: Option<ChipCode>,
     },
     /// A page has its new design.
@@ -480,7 +474,6 @@ pub enum Busy {
     /// Remembering that the hub has had it.
     SavingOfficial,
     /// Remembering which board a display is on.
-    #[allow(dead_code)] // Not made yet.
     SavingChipCode,
     /// Reading a package for a USB install.
     Loading,
@@ -494,7 +487,6 @@ pub enum Busy {
     /// Writing a page as a template file.
     Exporting,
     ReplacingDesign,
-    #[allow(dead_code)] // Not made yet.
     RenamingDisplay,
 }
 
@@ -731,16 +723,17 @@ impl Confirm {
                 format!(
                     "This is the old {name} card, from before its Display firmware was installed again. It hasn't \
                      checked in since. The new {name} stays. The pages ticked on the old one aren't copied to it. If \
-                     a display does still use this card, it loses access straight away. To use it again, hold its \
-                     BOOT button for 10 seconds, then add it over USB."
+                     a display does still use this card, it loses access straight away. To use it again, clear its \
+                     settings, then add it over USB. {}",
+                    guidance::CLEAR_SETTINGS
                 ),
                 "Remove old display",
             ),
             Confirm::RevokeDisplay { name, .. } => (
                 format!("Remove {name}?"),
                 format!(
-                    "{name} loses access straight away. To use it again, hold its BOOT button for 10 seconds, then \
-                     add it over USB."
+                    "{name} loses access straight away. To use it again, clear its settings, then add it over USB. {}",
+                    guidance::CLEAR_SETTINGS
                 ),
                 "Remove display",
             ),
@@ -1280,6 +1273,10 @@ pub struct Model {
     pub rename: Option<Rename>,
     /// Which board each display is on, as `manager.json` remembers it.
     chip_codes: ChipCodes,
+    /// The boards that setup codes went to, until the hub says which display used each.
+    boards_out: Vec<wizard::BoardOut>,
+    /// Displays whose board has just been learnt, still to be saved there.
+    chip_codes_unsaved: Vec<wizard::Learnt>,
 }
 
 /// The one command that sets the hub up, run on the Pi from the folder the files were copied into.
@@ -1343,7 +1340,6 @@ pub enum Picked {
     /// Save the page with this id here, as a template file.
     Export(PathBuf, String),
     /// Take the design in this template file for the page with this id.
-    #[allow(dead_code)] // Pages asks for it.
     Design(PathBuf, String),
 }
 
@@ -1440,6 +1436,8 @@ impl Model {
             design_for: None,
             rename: None,
             chip_codes: ChipCodes::new(),
+            boards_out: Vec::new(),
+            chip_codes_unsaved: Vec::new(),
         }
     }
 
@@ -1812,6 +1810,7 @@ impl Model {
         if self.hub.as_ref().is_none_or(|h| h.spki_sha256 != hub.spki_sha256) {
             self.forget_pages();
             self.names_out.clear();
+            self.boards_out.clear();
             self.leave_official();
         }
     }
@@ -2552,10 +2551,8 @@ impl Model {
     }
 
     /// The card left over from before a display's firmware was installed again, by its id and name, once
-    /// the display has come back as a new one. Not if that card has checked in since.
-    // Later: the hub could keep a reinstalled display's record, with its name and ticked pages, by taking
-    // the old display's id with the new enrolment (`enrol_device` in hubd always adds a new one). This then
-    // has nothing left to do.
+    /// the display has come back as a new one. Not if that card has checked in since. There is none once the new
+    /// display has taken the old one's place, as the hub then removes it.
     pub fn old_card(&self) -> Option<(String, String)> {
         let Replaced { id, since } = self.enrol.replaces.as_ref()?;
         let old = self.displays().iter().find(|d| d.id == *id)?;
@@ -2639,6 +2636,7 @@ impl Model {
             replaces: self.takes_place_of(),
         };
         let op = self.start_asked(Busy::Enrolling, asked)?;
+        self.enrol.name.set(&name);
         self.enrol.checked_wifi = Some(wifi);
         self.enrol.called = Some(name);
         Some(op)
@@ -2648,8 +2646,11 @@ impl Model {
     /// it, and whether a display already has one, the app can't tell.
     fn typed_details(&self) -> Result<(String, Wifi), FormError> {
         let e = &self.enrol;
-        let name = clean_title(e.name.trimmed())
-            .ok_or_else(|| FormError::new(Some(FieldId::EnrolName), NAME_A_DISPLAY))?;
+        let name = match self.name_kept() {
+            Some(name) => name.to_string(),
+            None => clean_title(e.name.trimmed())
+                .ok_or_else(|| FormError::new(Some(FieldId::EnrolName), NAME_A_DISPLAY))?,
+        };
         let wifi = wifi_of((FieldId::Ssid, &e.ssid), (FieldId::Password, &e.password))?;
         let why = if self.pending_firmware.is_some() {
             "Installing erased the display's Wi-Fi settings, so it needs them again."
@@ -3271,6 +3272,7 @@ impl Model {
             self.lists_told = false;
         }
         self.note_used(&r.used);
+        self.note_boards(&r.used, r.status.now);
         self.look_for_joined(&r.displays, r.status.now);
         self.setup_displays(&r.displays);
         self.follow_edited_pages(&r);
@@ -3582,6 +3584,8 @@ impl Model {
                     _ => (String::new(), None),
                 };
                 let unsure = self.installed_in_doubt();
+                let board = self.board_that_took(&port, &display);
+                self.details_on(board, true, now);
                 self.wait_for_it(
                     Some(&port),
                     format!("Sent to {port}"),
@@ -3680,11 +3684,14 @@ impl Model {
                 refresh,
                 label,
                 grant,
-                // Lane A2 says it, and lets go of the place.
-                still_in_use: _,
-                chip_code: _,
+                still_in_use,
+                chip_code,
             }) => {
                 self.enrol.grant = grant;
+                self.enrol.chip_code = chip_code;
+                if still_in_use.is_some() {
+                    self.keep_both(still_in_use);
+                }
                 unreadable = self.take_installed(after, refresh, label, now);
             }
             Ok(Outcome::DesignReplaced { page, refresh }) => {
@@ -3696,6 +3703,9 @@ impl Model {
             }
             Err(f) if busy == Some(Busy::CopyingOfficial) => self.official_not_copied(&f, now),
             Err(f) if busy == Some(Busy::SavingOfficial) => self.official_not_saved(&f),
+            // Nobody asked for it. It still holds until the app closes, and after that a reinstall is only as
+            // careful as for a display whose board was never remembered.
+            Err(_) if busy == Some(Busy::SavingChipCode) => {}
             Err(_) if busy == Some(Busy::SavingTemplate) => self.template_not_kept(),
             Err(f) if busy == Some(Busy::RemovingTemplate) => self.template_not_removed(&f),
             Err(f) => self.failed(f, busy, now),

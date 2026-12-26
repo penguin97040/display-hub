@@ -989,7 +989,12 @@ impl Model {
         ));
         let place = self.place_to_take(&port);
         let takes = place.as_ref().map_or(String::new(), |p| {
-            format!("\n\n{}", p.words(&format!("the display on {port}")))
+            // For a board known to be that display there is no "if", and the install checks it again.
+            let words = match self.is_the_one(&port) {
+                true => p.kept_words(),
+                false => p.words(&format!("the display on {port}")),
+            };
+            format!("\n\n{words}")
         });
         self.enrol.asked_place = place;
         self.clear_said();
@@ -1058,6 +1063,8 @@ impl Model {
             Err(e) => return self.refuse(super::Refusal::Field(e)),
         };
         let signer = loaded.signer(self.signer_labels());
+        // As it is called from here on, whatever was typed before the hub was to keep its name.
+        self.enrol.name.set(&name);
         // A name is saved only for a key the app doesn't name itself, and only when it changes.
         let label = maker
             .filter(|_| signer.kind != SignerKind::Official)
@@ -1097,6 +1104,8 @@ impl Model {
         let known = self.displays().iter().map(|d| d.id.clone()).collect();
         let e = &mut self.enrol;
         e.place = place;
+        e.beside = None;
+        e.chip_code = None;
         e.bundle = None;
         e.progress = progress;
         e.watch = watch;
@@ -1144,11 +1153,14 @@ impl Model {
             .map(|l| l.friendly_title(&labels))
             .unwrap_or_default();
         let maker = clean_title(self.enrol.maker.trimmed()).unwrap_or_default();
-        let unsaved = self.maker_not_saved(&maker, label);
+        let mut unsaved = self.maker_not_saved(&maker, label);
+        if let Some(old) = &self.enrol.beside {
+            unsaved.push_str(&format!(" {}", guidance::still_in_use(old, false)));
+        }
         let unreadable = self.take_refresh_opt(refresh, now);
         self.enrol.called = Some(name.clone());
         // Set up again after no check-in, it may already have a card from before.
-        if let Some(id) = self.enrol.display.clone() {
+        if let Some(id) = self.enrol.display.clone().filter(|_| self.enrol.beside.is_none()) {
             let since = self.enrol.began;
             self.enrol.replaces = Some(Replaced { id, since });
         }
@@ -1162,6 +1174,8 @@ impl Model {
         self.enrol.maker.clear();
         match after {
             AfterFlash::Sent(shown) => {
+                let board = self.enrol.chip_code.take();
+                self.details_on(board, true, now);
                 self.wait_for_it(
                     Some(&port),
                     format!("Installed Display firmware and sent the setup details to {port}"),
@@ -1266,12 +1280,21 @@ impl Model {
         self.enrol.known.clear();
         let wifi = self.enrol.wifi_kept.take();
         if matches!(self.enrol.stage, EnrolStage::Installing { .. }) {
-            // It never got as far as the display.
-            if let (Some((ssid, password)), false) = (wifi, matches!(f, super::Failure::Install(_))) {
+            use firmware::InstallError::{PortChanged, WrongBoard};
+            let wrong_board = matches!(f, super::Failure::Install(WrongBoard { .. }));
+            // It never got as far as the display, or only as far as finding that it is another.
+            if let (Some((ssid, password)), true) =
+                (wifi, wrong_board || !matches!(f, super::Failure::Install(_)))
+            {
                 (self.enrol.ssid, self.enrol.password) = (ssid, password);
             }
             self.enrol.stage = EnrolStage::Form;
-            if matches!(f, super::Failure::Install(firmware::InstallError::PortChanged)) {
+            if wrong_board {
+                // Its port stays chosen, to check again once the right one is on it.
+                let port = self.enrol.port.clone();
+                self.back_to_find();
+                self.enrol.port = port;
+            } else if matches!(f, super::Failure::Install(PortChanged)) {
                 self.back_to_find();
             }
         }
@@ -1295,6 +1318,11 @@ impl Model {
     /// then.
     pub(super) fn doubt_details(&mut self, port: &str, e: &UsbError) -> Option<String> {
         if may_have_arrived(e) {
+            let board = match self.keys_may_go(port) {
+                true => self.enrol.chip_code.clone(),
+                false => self.board_by_itself(port),
+            };
+            self.details_on(board, false, Instant::now());
             self.details_out(Some(port));
         }
         let installed = self.installed_port().filter(|p| super::same_port(p, port));
@@ -3798,7 +3826,11 @@ pub(super) mod tests {
             m.send_usb("COM5").unwrap();
             m.finish(Err(Failure::Usb(e)), now);
             let said = m.notice.clone().unwrap().detail;
-            assert_eq!(said.contains("appears under Displays"), unsure, "{words}: {said}");
+            assert_eq!(
+                said.contains("its own screen shows your pages"),
+                unsure,
+                "{words}: {said}"
+            );
             // Neither what it asks before closing, nor what closing leaves, claims to know.
             m.escape();
             let (_, detail, _) = m.confirm.as_ref().unwrap().question();
@@ -3816,7 +3848,7 @@ pub(super) mod tests {
                 "{words}: {detail}"
             );
             assert_eq!(
-                detail.contains("appears under Displays"),
+                detail.contains("its own screen shows your pages"),
                 unsure,
                 "{words}: {detail}"
             );
@@ -3835,7 +3867,10 @@ pub(super) mod tests {
         m.enrol.bundle.as_mut().unwrap().enrolment.expires_at = ts("2020-01-01T00:00:00Z");
         assert!(m.expire_setup(now));
         let n = m.notice.as_ref().unwrap();
-        assert!(!n.title.contains("before they were sent") && n.detail.contains("appears under Displays"));
+        assert!(
+            !n.title.contains("before they were sent")
+                && n.detail.contains("its own screen shows your pages")
+        );
 
         // Once in doubt, a later refusal doesn't settle it: another board may be on that port by then.
         let (mut m, now) = keys_waiting();
@@ -3873,7 +3908,11 @@ pub(super) mod tests {
         );
         let n = m.notice.clone().unwrap();
         assert!(!n.title.contains("weren't sent"), "{}", n.title);
-        assert!(n.detail.contains("appears under Displays"), "{}", n.detail);
+        assert!(
+            n.detail.contains("its own screen shows your pages"),
+            "{}",
+            n.detail
+        );
         assert!(m.joined_meanwhile().is_empty());
 
         // One joins: said, by its name on the hub, and not taken for the one being set up.

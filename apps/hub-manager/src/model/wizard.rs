@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use hub_client::usb::{UsbDisplay, UsbError};
+use hub_client::usb::{ChipCode, UsbDisplay, UsbError};
 use hub_core::api::DisplayView;
 use hub_protocol::device::DeviceInfo;
 use hub_protocol::provisioning::{Bundle, Wifi};
@@ -18,8 +18,9 @@ use super::{
     checked_in_since, same_port, Busy, Model, Moment, Op, PortInfo, Section, Watch, DISPLAYS_HUB, RESTARTS_IN,
 };
 use crate::field::Field;
-use crate::firmware::{BoardGuard, Loaded, ProgressCell};
+use crate::firmware::{self, BoardGuard, BoardIs, InstallError, Loaded, ProgressCell};
 use crate::guidance::{self, Guidance};
+use crate::settings;
 
 /// How often the ports are listed while the person may be plugging a display in.
 pub const LIST_EVERY: Duration = Duration::from_secs(2);
@@ -131,6 +132,10 @@ pub struct Enrol {
     pub(super) asked_place: Option<Place>,
     /// The hub's id for the code in the latest setup details, if it gives one: what to ask it about them by.
     pub(super) grant: Option<String>,
+    /// The code of the board just installed on, until it is known to have its setup details.
+    pub(super) chip_code: Option<ChipCode>,
+    /// The display this one was to take the place of, by name, once it turned out to be still in use.
+    pub beside: Option<String>,
     /// Tells these setup details from any others, for `Picked::SetupFile`.
     pub details: u32,
 }
@@ -206,6 +211,44 @@ pub(super) struct Left {
     pub device: Option<PortInfo>,
 }
 
+/// A setup code that went to a board, until the hub says which display used it or it runs out. It outlives the
+/// wizard, which can be closed meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BoardOut {
+    /// The hub's id for it.
+    grant: String,
+    /// `None` once it may have gone to more than one board, or to one that isn't known.
+    board: Option<ChipCode>,
+    /// The board said that it took it.
+    taken: bool,
+    /// When it runs out, by the hub's clock.
+    until: Option<Timestamp>,
+}
+
+impl BoardOut {
+    /// The board that whichever display used this is on, if that is certain.
+    fn known(&self) -> Option<&ChipCode> {
+        self.board.as_ref().filter(|_| self.taken)
+    }
+}
+
+/// The board a display is on, to save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Learnt {
+    /// The hub's key.
+    hub: String,
+    /// The display's id.
+    display: String,
+    code: ChipCode,
+}
+
+/// The code a display gave, if its firmware is for the board the official firmware is for.
+fn own_code(display: &UsbDisplay) -> Option<ChipCode> {
+    let d = &display.device;
+    firmware::known_board(&d.device_type, &d.hardware_revision)?;
+    display.chip_code.clone()
+}
+
 /// Whether these are one device for certain: they have its serial number.
 fn same_device(a: Option<&PortInfo>, b: Option<&PortInfo>) -> bool {
     match (a, b) {
@@ -233,6 +276,11 @@ pub(super) struct Place {
 }
 
 impl Place {
+    /// The same for a board known to be that display.
+    pub(super) fn kept_words(&self) -> String {
+        format!("This is {}. It keeps its name and pages.", self.name)
+    }
+
     /// What taking it means, and for whom if `which` is another display.
     pub(super) fn words(&self, which: &str) -> String {
         let name = &self.name;
@@ -293,6 +341,8 @@ impl Default for Enrol {
             place: None,
             asked_place: None,
             grant: None,
+            chip_code: None,
+            beside: None,
             details: 0,
         }
     }
@@ -433,10 +483,22 @@ impl Model {
     /// reinstall can still be removed once it is back. Its new details take the place of the old ones, so
     /// it isn't another display under the same name.
     pub fn set_up_again(&mut self) {
+        let made = self.ours(None).find_map(|o| o.used_by.clone());
         // The old details can't be used once it has new ones.
         self.names_out.retain(|o| !o.ours);
         let name = std::mem::take(&mut self.enrol.name);
-        let (replaces, place) = (self.enrol.replaces.take(), self.enrol.place.take());
+        let (mut replaces, mut place) = (self.enrol.replaces.take(), self.enrol.place.take());
+        // The hub may have made a display of it already, though it hasn't checked in: that is the one it is now, with
+        // the old one's place if it took that.
+        if let (Some(hub), Some(id), Some(old)) = (&self.last, made, &mut replaces) {
+            let on_hub = |id: &str| hub.displays.iter().any(|d| d.id == id);
+            if on_hub(&id) {
+                place = place
+                    .filter(|_| !on_hub(&old.id))
+                    .map(|p| Place { id: id.clone(), ..p });
+                (old.id, old.since) = (id, Some(hub.status.now));
+            }
+        }
         self.open_enrol();
         self.enrol.name = name;
         (self.enrol.replaces, self.enrol.place) = (replaces, place);
@@ -484,6 +546,7 @@ impl Model {
         match state {
             PortState::Checking | PortState::Away => FindNext::Nothing,
             PortState::Unsteady => FindNext::CheckAgain,
+            _ if self.wrong_board().is_some() => FindNext::CheckAgain,
             _ if self.enrol.display.is_some() => FindNext::Install,
             PortState::New(_) => FindNext::Details,
             PortState::Silent { .. } => FindNext::Install,
@@ -529,6 +592,7 @@ impl Model {
         match self.find_main() {
             FindNext::Nothing => return,
             FindNext::TakeTyped => return self.use_typed_port(),
+            _ if self.wrong_board().is_some() => return,
             _ => {}
         }
         self.clear_said();
@@ -993,7 +1057,7 @@ impl Model {
         if self.enrol.chose {
             return;
         }
-        // Which of several is to be reinstalled, the app can't tell.
+        // Which of several is to be reinstalled is the person's to say.
         let several = !only && self.enrol.display.is_some();
         let new = rows.iter().find(|r| matches!(r.state, PortState::New(_)));
         let set_up = rows.iter().find(|r| matches!(r.state, PortState::SetUp(_)));
@@ -1162,6 +1226,12 @@ impl Model {
         for grant in self.names_out.iter().filter(unused).flat_map(|o| &o.grants) {
             if !ask.contains(grant) {
                 ask.push(grant.clone());
+            }
+        }
+        // Its board is remembered only once the hub has named the display, however else that was worked out.
+        for out in self.boards_out.iter().filter(|b| b.known().is_some()) {
+            if !ask.contains(&out.grant) {
+                ask.push(out.grant.clone());
             }
         }
         ask
@@ -1442,6 +1512,10 @@ impl Model {
     /// it is being set up again, from the one it was to replace before. The question before an install and the
     /// install itself both go by this.
     pub(super) fn place_to_take(&self, port: &str) -> Option<Place> {
+        // It is known to be still in use, so what is on the port is another.
+        if self.enrol.beside.is_some() {
+            return None;
+        }
         if self.enrol.display.is_some() {
             return self.place_on(port);
         }
@@ -1496,6 +1570,43 @@ impl Model {
         })
     }
 
+    /// The name the display keeps, while its old place on the hub is taken: the hub gives it that name, whatever
+    /// is typed.
+    pub fn name_kept(&self) -> Option<&str> {
+        let port = self.enrol.port.as_deref();
+        let place = if self.installs() {
+            self.place_to_take(port.unwrap_or_default())
+        } else {
+            self.place_still_to_take(port).cloned()
+        };
+        let id = place?.id;
+        Some(&self.displays().iter().find(|d| d.id == id)?.name)
+    }
+
+    /// The display that was to be replaced is still in use: it keeps its place, and this one is another.
+    pub(super) fn keep_both(&mut self, old: Option<String>) {
+        let e = &mut self.enrol;
+        (e.place, e.replaces, e.beside) = (None, None, old);
+    }
+
+    /// Once this display has checked in: the name of the one whose place it was to take, if that is still in use, so
+    /// that this one was added beside it.
+    pub fn added_beside(&self) -> Option<&str> {
+        let e = &self.enrol;
+        if !matches!(e.stage, EnrolStage::Joined { .. }) {
+            return None;
+        }
+        if let Some(old) = &e.beside {
+            return Some(old);
+        }
+        // The hub leaves it alone too, if it checked in only after the setup details were made.
+        let (place, old) = (e.place.as_ref()?, e.replaces.as_ref()?);
+        let d = self.displays().iter().find(|d| d.id == place.id)?;
+        (old.since.is_some() && checked_in_since(d, old.since)).then_some(d.name.as_str())
+    }
+
+    // ---- which board it is, by the codes remembered on this computer -------------------------------
+
     /// What the board is checked against, for a reinstall started from a display's card, or for setting that
     /// display up again after one: the codes remembered for the displays on this hub.
     /// `None` for Add a display. The one place that reads the record.
@@ -1504,6 +1615,112 @@ impl Model {
         let again = self.enrol.replaces.as_ref().map(|r| &r.id);
         let id = self.enrol.display.as_ref().or(again)?;
         BoardGuard::new(id, self.displays(), codes)
+    }
+
+    /// The code that what is on this port gave.
+    fn code_on(&self, port: &str) -> Option<&ChipCode> {
+        self.answer(port)?.as_ref().ok()?.chip_code.as_ref()
+    }
+
+    /// Why a reinstall can't go on with the board on the port chosen, if it has said that it is another one. An
+    /// install checks again, whatever the board said.
+    pub fn wrong_board(&self) -> Option<InstallError> {
+        let port = self.enrol.port.as_deref()?;
+        self.board_guard()?.stops(self.code_on(port))
+    }
+
+    /// Whether the board on this port has said that it is the display being reinstalled.
+    pub(super) fn is_the_one(&self, port: &str) -> bool {
+        let guard = self.board_guard();
+        guard.is_some_and(|g| g.which(self.code_on(port)) == BoardIs::Same)
+    }
+
+    /// What to say of the board on the port chosen, if it is known to be the display being reinstalled: its name and
+    /// pages stay only if it takes its old place.
+    pub fn the_one_words(&self) -> Option<String> {
+        let port = self.enrol.port.as_deref()?;
+        if !self.is_the_one(port) {
+            return None;
+        }
+        Some(match self.place_to_take(port) {
+            Some(place) => place.kept_words(),
+            None => format!("This is {}.", self.display_name(self.enrol.display.as_ref()?)),
+        })
+    }
+
+    /// The code that the display on this port gave of itself, if that can be compared with one worked out from the
+    /// chip: another maker's firmware may work it out in a way of its own.
+    pub(super) fn board_by_itself(&self, port: &str) -> Option<ChipCode> {
+        own_code(self.answer(port)?.as_ref().ok()?)
+    }
+
+    /// The code of the board that has just taken its setup details on this port, if it can be known.
+    pub(super) fn board_that_took(&mut self, port: &str, display: &UsbDisplay) -> Option<ChipCode> {
+        // Only the board installed on, in sight ever since, has the code worked out then.
+        if self.keys_may_go(port) {
+            return firmware::code_to_keep(self.enrol.chip_code.take(), display);
+        }
+        own_code(display)
+    }
+
+    /// The latest setup details went to this board, or may have if it hasn't `taken` them. If they went to more than
+    /// one, or to one that isn't known, the hub's answer won't say which board the display is.
+    pub(super) fn details_on(&mut self, board: Option<ChipCode>, taken: bool, now: Instant) {
+        let Some(grant) = self.enrol.grant.clone() else {
+            return;
+        };
+        if let Some(out) = self.boards_out.iter_mut().find(|b| b.grant == grant) {
+            out.taken |= taken;
+            if out.board != board {
+                out.board = None;
+            }
+            return;
+        }
+        let made = self.enrol.bundle.as_ref().map(|b| b.enrolment.expires_at);
+        self.boards_out.push(BoardOut {
+            until: made.or_else(|| self.hub_now(now).map(|n| n.plus_seconds(CODE_LASTS))),
+            grant,
+            board,
+            taken,
+        });
+    }
+
+    /// Remembers the board of each display that the hub says used a setup code, and forgets the codes that have run
+    /// out. The one place that adds to the record.
+    pub(super) fn note_boards(&mut self, used: &HashMap<String, String>, now: Timestamp) {
+        let Some(hub) = self.hub.as_ref().map(|h| h.spki_sha256.clone()) else {
+            return;
+        };
+        for out in std::mem::take(&mut self.boards_out) {
+            if let Some(display) = used.get(&out.grant) {
+                let Some(code) = out.known().cloned() else {
+                    continue;
+                };
+                // What it was before this is over.
+                self.boards_out.retain(|b| b.board.as_ref() != Some(&code));
+                settings::note_chip_code(&mut self.chip_codes, &hub, display, &code);
+                self.chip_codes_unsaved.push(Learnt {
+                    hub: hub.clone(),
+                    display: display.clone(),
+                    code,
+                });
+            } else {
+                let until = out.until.unwrap_or_else(|| now.plus_seconds(CODE_LASTS));
+                if until.seconds_until(now) <= 0 {
+                    let until = Some(until);
+                    self.boards_out.push(BoardOut { until, ..out });
+                }
+            }
+        }
+    }
+
+    /// Saves what was learnt, once nothing else is running.
+    pub fn save_chip_code_due(&mut self) -> Option<Op> {
+        if self.busy.is_some() || self.chip_codes_unsaved.is_empty() {
+            return None;
+        }
+        let Learnt { hub, display, code } = self.chip_codes_unsaved.remove(0);
+        self.start(Busy::SavingChipCode, Op::SaveChipCode { hub, display, code })
     }
 
     /// Whether what answered on this port, if anything did, is the same kind of board as this display.
@@ -1673,7 +1890,7 @@ mod tests {
         m: &mut Model,
         now: Instant,
         ports: &[&str],
-        said: fn(&str) -> Result<UsbDisplay, UsbError>,
+        said: impl Fn(&str) -> Result<UsbDisplay, UsbError>,
     ) -> Vec<String> {
         let mut asked = Vec::new();
         while let Some(op) = m.port_work(now) {
@@ -3193,10 +3410,10 @@ mod tests {
         enrolment(&mut m, now);
         m.first_send().unwrap();
         m.finish(Err(Failure::Usb(UsbError::StorageFailed("full".into()))), now);
-        assert!(said(&m).contains("called Desk appears"), "{}", said(&m));
+        assert!(said(&m).contains("with the name Desk."), "{}", said(&m));
         m.send_chosen().unwrap();
         m.finish(Err(Failure::Usb(UsbError::Stopped)), now);
-        assert!(said(&m).contains("called Desk or Hall appears"), "{}", said(&m));
+        assert!(said(&m).contains("with the name Desk or Hall."), "{}", said(&m));
     }
 
     // ---- what was left undone
@@ -3656,5 +3873,536 @@ mod tests {
         assert!(m.keys_may_go("COM5"));
         plugged(&mut m, at(65), &[("COM5", KEA)]);
         assert!(!m.keys_may_go("COM5"));
+    }
+
+    // ---- which board it is
+
+    const DESKS: &str = "00000000000000d1";
+    const KITCHENS: &str = "00000000000000c2";
+    const ANOTHER: &str = "00000000000000a3";
+
+    fn code(digits: &str) -> ChipCode {
+        ChipCode::parse(digits).unwrap()
+    }
+
+    fn hub_key(m: &Model) -> String {
+        m.hub.as_ref().unwrap().spki_sha256.clone()
+    }
+
+    fn remembered(m: &Model, id: &str) -> Option<ChipCode> {
+        m.chip_codes.get(&hub_key(m))?.get(id).cloned()
+    }
+
+    fn remember(m: &mut Model, known: &[(&str, &str)]) {
+        let hub = hub_key(m);
+        for (id, digits) in known {
+            settings::note_chip_code(&mut m.chip_codes, &hub, id, &code(digits));
+        }
+    }
+
+    /// A display with the official firmware that gives this code, if any.
+    fn gives(digits: Option<&str>, provisioned: bool) -> UsbDisplay {
+        UsbDisplay {
+            device: DeviceInfo {
+                device_type: OFFICIAL_BOARD.device_type.into(),
+                hardware_revision: OFFICIAL_BOARD.hardware_revision.into(),
+                ..info()
+            },
+            provisioned,
+            chip_code: digits.map(code),
+        }
+    }
+
+    /// Desk and Kitchen on a hub that can say which display used a code and give back a place, with the boards
+    /// this computer remembers for them.
+    fn desk_and_kitchen(known: &[(&str, &str)]) -> (Model, Instant) {
+        let (mut m, now) = connected(vec![]);
+        let hub = m.last.as_mut().unwrap();
+        hub.status.version = DISPLAYS_HUB.into();
+        for (id, name) in [("desk", "Desk"), ("kitchen", "Kitchen")] {
+            let mut d = display(id, name);
+            d.last_seen_at = Some(hub.status.now);
+            d.device = Some(gives(None, true).device);
+            hub.displays.push(d);
+            hub.ticks.insert(id.into(), vec!["bus".into()]);
+        }
+        m.online = Some(true);
+        remember(&mut m, known);
+        (m, now)
+    }
+
+    /// Reinstalling Desk, with a display that is set up and gives this code on COM5.
+    fn reinstalling(known: &[(&str, &str)], digits: Option<&str>) -> (Model, Instant) {
+        let (mut m, now) = desk_and_kitchen(known);
+        m.open_reinstall("desk");
+        look(&mut m, now, &["COM5"], |_| Ok(gives(digits, true)));
+        (m, now)
+    }
+
+    /// Desk's reinstall under way, on a board that the app was told nothing against.
+    fn reinstall_running(known: &[(&str, &str)], digits: Option<&str>) -> (Model, Instant) {
+        let (mut m, now) = reinstalling(known, digits);
+        m.find_go_on();
+        m.take_loaded(usb_package("esp32s3", false).0);
+        m.enrol.ssid.set("Home");
+        m.enrol.password.set("made up words");
+        m.submit_details();
+        assert!(matches!(m.confirm_yes(), Some(Op::Install(_))), "{:?}", m.notice);
+        (m, now)
+    }
+
+    /// How an install ends on a board with this code, whose setup details have the grant "g".
+    fn done(after: crate::model::AfterFlash, digits: Option<&str>, in_use: Option<&str>) -> Outcome {
+        Outcome::Installed {
+            after,
+            refresh: None,
+            label: crate::model::MakerName::Done,
+            grant: Some("g".into()),
+            still_in_use: in_use.map(Into::into),
+            chip_code: digits.map(code),
+        }
+    }
+
+    /// The hub's answer at this time: the display that used "g", if one has, and the names of any new displays.
+    fn answers(m: &mut Model, now: Instant, used: Option<&str>, new: &[(&str, &str)]) {
+        let mut r = m.last.clone().unwrap();
+        r.status.now = m.hub_now(now).unwrap();
+        for (id, name) in new {
+            let mut d = display(id, name);
+            d.last_seen_at = Some(r.status.now);
+            d.device = Some(info());
+            r.displays.push(d);
+        }
+        r.used = used
+            .map(|id| ("g".to_string(), id.to_string()))
+            .into_iter()
+            .collect();
+        refreshed(m, r, now);
+    }
+
+    fn sent_to_board() -> crate::model::AfterFlash {
+        crate::model::AfterFlash::Sent(gives(None, false))
+    }
+
+    #[test]
+    fn a_reinstall_says_which_board_it_found_and_goes_on_only_with_one_that_may_be_it() {
+        let both = [("desk", DESKS), ("kitchen", KITCHENS)];
+        // Itself.
+        let (mut m, _) = reinstalling(&both, Some(DESKS));
+        let same = "This is Desk. It keeps its name and pages.";
+        assert_eq!(m.the_one_words().as_deref(), Some(same));
+        assert_eq!(m.find_next(), FindNext::Install);
+        // It is said only where the hub can do it.
+        m.last.as_mut().unwrap().status.version = "0.1.1".into();
+        assert_eq!(m.the_one_words().as_deref(), Some("This is Desk."));
+
+        // Another display on the hub, whether or not Desk's own board is known. Then one nothing is known of.
+        let kitchen = guidance::wrong_board("Desk", Some(&kitchens()), false);
+        let other = guidance::wrong_board("Desk", None, false);
+        for (known, digits, words) in [
+            (&both[..], KITCHENS, &kitchen),
+            (&both[1..], KITCHENS, &kitchen),
+            (&both[..], ANOTHER, &other),
+        ] {
+            let (mut m, now) = reinstalling(known, Some(digits));
+            let Some(InstallError::WrongBoard { wanted, is }) = m.wrong_board() else {
+                panic!("{digits}")
+            };
+            assert_eq!(&guidance::wrong_board(&wanted, is.as_ref(), false), words);
+            assert_eq!(m.the_one_words(), None);
+            // The only way on is to check again.
+            assert_eq!(m.find_next(), FindNext::CheckAgain);
+            m.find_install();
+            assert_eq!(m.enrol.stage, EnrolStage::Find);
+            m.find_go_on();
+            assert_eq!(m.enrol.stage, EnrolStage::Find);
+            // And with Desk itself there, it goes on.
+            look(&mut m, now + secs(10), &["COM5"], |_| {
+                Ok(gives(Some(DESKS), true))
+            });
+            assert_eq!(m.find_next(), FindNext::Install, "{digits}");
+        }
+
+        // Nothing to go by: as it was before.
+        for (known, digits) in [
+            (&both[..], None),
+            (&[][..], Some(DESKS)),
+            // A display that has gone from the hub doesn't count.
+            (&[("gone", ANOTHER)][..], Some(ANOTHER)),
+        ] {
+            let (m, _) = reinstalling(known, digits);
+            assert!(m.wrong_board().is_none() && m.the_one_words().is_none());
+            assert_eq!(m.find_next(), FindNext::Install);
+        }
+    }
+
+    fn kitchens() -> crate::firmware::KnownDisplay {
+        crate::firmware::KnownDisplay {
+            id: "kitchen".into(),
+            name: "Kitchen".into(),
+        }
+    }
+
+    #[test]
+    fn the_words_for_a_wrong_board_say_what_it_is_and_what_to_do() {
+        let (title, detail) = guidance::wrong_board("Desk", Some(&kitchens()), true);
+        assert_eq!(title, "This board was set up as Kitchen, not Desk.");
+        assert_eq!(
+            detail,
+            "Nothing was erased. If it isn't Kitchen any more, remove Kitchen under Displays, then try again."
+        );
+        let (title, detail) = guidance::wrong_board("Desk", None, true);
+        assert_eq!(title, "This isn't the board that was set up as Desk.");
+        assert_eq!(
+            detail,
+            "Nothing was erased. To add it as a new display, use Add a display."
+        );
+        // Two displays may have one name.
+        let twin = guidance::wrong_board("Kitchen", Some(&kitchens()), true).0;
+        assert_eq!(
+            twin,
+            "This board was set up as another display that is also called Kitchen."
+        );
+        // Before an install, nothing has been stopped yet.
+        for is in [Some(kitchens()), None] {
+            let early = guidance::wrong_board("Desk", is.as_ref(), false).1;
+            assert!(early.starts_with("Nothing has been erased. "), "{early}");
+        }
+    }
+
+    #[test]
+    fn adding_a_display_is_never_stopped_by_what_is_remembered() {
+        for provisioned in [false, true] {
+            let (mut m, now) = desk_and_kitchen(&[("desk", DESKS), ("kitchen", KITCHENS)]);
+            m.open_enrol();
+            look(&mut m, now, &["COM5"], |_| Ok(gives(Some(KITCHENS), provisioned)));
+            assert!(m.wrong_board().is_none() && m.board_guard().is_none());
+            m.find_install();
+            assert_eq!(m.enrol.stage, EnrolStage::Choose);
+        }
+    }
+
+    #[test]
+    fn the_erase_question_warns_unless_the_board_has_said_it_is_the_one() {
+        for (known, digits, sure) in [
+            (&[("desk", DESKS)][..], Some(DESKS), true),
+            (&[("desk", DESKS)][..], None, false),
+            (&[][..], Some(DESKS), false),
+        ] {
+            let (mut m, _) = reinstalling(known, digits);
+            m.find_go_on();
+            m.take_loaded(usb_package("esp32s3", false).0);
+            m.enrol.ssid.set("Home");
+            m.submit_details();
+            let asks = m.confirm.as_ref().expect("a question").question().1;
+            assert_eq!(asks.contains("This is Desk. It keeps its name and pages."), sure);
+            assert_eq!(asks.contains("Desk would lose access"), !sure, "{asks}");
+        }
+    }
+
+    #[test]
+    fn an_install_stopped_by_the_wrong_board_goes_back_with_everything_typed_and_can_check_again() {
+        for is in [Some(kitchens()), None] {
+            let (mut m, now) = reinstall_running(&[("desk", DESKS)], None);
+            let stopped = InstallError::WrongBoard {
+                wanted: "Desk".into(),
+                is: is.clone(),
+            };
+            m.finish(Err(Failure::Install(stopped)), now);
+            let n = m.notice.clone().unwrap();
+            let (title, detail) = guidance::wrong_board("Desk", is.as_ref(), true);
+            assert_eq!((n.title, n.detail), (title, detail));
+            assert_eq!(m.enrol.stage, EnrolStage::Find);
+            assert_eq!(m.enrol.port.as_deref(), Some("COM5"));
+            assert_eq!(
+                (m.enrol.ssid.text.as_str(), m.enrol.password.text.as_str()),
+                ("Home", "made up words")
+            );
+            assert!(m.pending_keys().is_none() && m.left.is_empty());
+            assert!(m.boards_out.is_empty() && m.names_out.is_empty());
+            // It is asked again what it is. That one can only be checked again, and Desk itself goes on.
+            let asked = look(&mut m, now + secs(10), &["COM5"], |_| {
+                Ok(gives(Some(ANOTHER), true))
+            });
+            assert_eq!(asked, ["COM5"]);
+            assert_eq!(m.find_next(), FindNext::CheckAgain);
+            m.find_go_on();
+            look(&mut m, now + secs(20), &["COM5"], |_| {
+                Ok(gives(Some(DESKS), true))
+            });
+            assert_eq!(m.find_next(), FindNext::Install);
+        }
+    }
+
+    #[test]
+    fn a_board_is_remembered_only_once_the_hub_names_the_display_on_it() {
+        let (mut m, now) = reinstall_running(&[("desk", DESKS)], Some(DESKS));
+        m.finish(Ok(done(sent_to_board(), Some(DESKS), None)), now);
+        assert!(remembered(&m, "new").is_none() && m.save_chip_code_due().is_none());
+        // Its name isn't enough, even for the wizard to be done, and the hub is asked on.
+        answers(&mut m, now + secs(5), None, &[("new", "Desk")]);
+        assert!(remembered(&m, "new").is_none() && m.save_chip_code_due().is_none());
+        assert_eq!(m.codes_to_ask(), ["g"]);
+        answers(&mut m, now + secs(10), Some("new"), &[]);
+        assert_eq!(remembered(&m, "new"), Some(code(DESKS)));
+        assert_eq!(remembered(&m, "desk"), None, "a board is one display");
+        let Some(Op::SaveChipCode {
+            hub,
+            display,
+            code: saved,
+        }) = m.save_chip_code_due()
+        else {
+            panic!("a save")
+        };
+        assert_eq!((hub, display, saved), (hub_key(&m), "new".into(), code(DESKS)));
+        // Once, and quietly even if it fails: it holds until the app closes.
+        let before = m.notice.clone();
+        m.finish(Err(Failure::Settings("made up".into())), now + secs(11));
+        assert_eq!(m.notice, before);
+        assert!(m.save_chip_code_due().is_none() && m.busy.is_none());
+        assert_eq!(remembered(&m, "new"), Some(code(DESKS)));
+        assert!(m.codes_to_ask().is_empty());
+    }
+
+    #[test]
+    fn a_display_that_keeps_its_firmware_is_remembered_by_the_code_it_gives() {
+        let other_makers = |digits: &str| UsbDisplay {
+            device: info(),
+            ..gives(Some(digits), false)
+        };
+        for (on_port, kept) in [
+            (gives(Some(ANOTHER), false), true),
+            (gives(None, false), false),
+            // Another maker's may work it out in a way of its own.
+            (other_makers(ANOTHER), false),
+        ] {
+            let (mut m, now) = desk_and_kitchen(&[]);
+            m.open_enrol();
+            look(&mut m, now, &["COM5"], |_| Ok(on_port.clone()));
+            m.find_go_on();
+            typed(&mut m, "Hall");
+            m.submit_details().unwrap();
+            enrolment(&mut m, now);
+            m.enrol.grant = Some("g".into());
+            m.first_send().unwrap();
+            m.finish(Ok(Outcome::Sent(on_port)), now);
+            answers(&mut m, now + secs(5), Some("new"), &[("new", "Hall")]);
+            assert_eq!(remembered(&m, "new").is_some(), kept);
+            assert_eq!(m.save_chip_code_due().is_some(), kept);
+        }
+    }
+
+    #[test]
+    fn details_that_may_have_gone_to_two_boards_say_nothing_of_either() {
+        for (first, taken, then, kept) in [
+            (Some(DESKS), true, None, true),
+            (Some(DESKS), false, None, false),
+            (Some(DESKS), false, Some(Some(DESKS)), true),
+            (Some(DESKS), false, Some(Some(ANOTHER)), false),
+            (Some(DESKS), true, Some(None), false),
+            (None, false, Some(Some(DESKS)), false),
+        ] {
+            let (mut m, now) = desk_and_kitchen(&[]);
+            m.enrol.grant = Some("g".into());
+            m.details_on(first.map(code), taken, now);
+            if let Some(then) = then {
+                m.details_on(then.map(code), true, now);
+            }
+            answers(&mut m, now, Some("kitchen"), &[]);
+            assert_eq!(remembered(&m, "kitchen").is_some(), kept, "{taken} {then:?}");
+        }
+    }
+
+    #[test]
+    fn the_installs_code_waits_for_the_display_that_takes_the_details_later() {
+        // What it says itself is as good, or it says nothing. Another code means it works them out differently.
+        for (says, kept) in [(Some(DESKS), true), (None, true), (Some(ANOTHER), false)] {
+            let (mut m, now) = reinstall_running(&[], None);
+            m.finish(Ok(done(no_details(), Some(DESKS), None)), now);
+            assert!(m.boards_out.is_empty(), "no display has them yet");
+            look(&mut m, now + secs(2), &["COM5"], |_| Ok(gives(says, false)));
+            m.enrol.ssid.set("Home");
+            m.submit_details().unwrap();
+            enrolment(&mut m, now + secs(2));
+            m.enrol.grant = Some("g".into());
+            assert!(m.first_send().or_else(|| m.send_chosen()).is_some());
+            m.finish(Ok(Outcome::Sent(gives(says, false))), now + secs(3));
+            answers(&mut m, now + secs(5), Some("new"), &[("new", "Desk")]);
+            assert_eq!(remembered(&m, "new").is_some(), kept, "{says:?}");
+        }
+    }
+
+    #[test]
+    fn closing_the_wizard_keeps_only_a_board_that_has_its_details_until_they_run_out() {
+        // Before any display has them, what the install learnt goes with the wizard.
+        let (mut m, now) = reinstall_running(&[], None);
+        m.finish(Ok(done(no_details(), Some(DESKS), None)), now);
+        m.escape();
+        m.confirm_yes();
+        assert!(!m.enrol.open && m.enrol.chip_code.is_none() && m.boards_out.is_empty());
+
+        // While it waits for the first check-in, the code stays.
+        for (after, kept) in [(300, true), (700, false)] {
+            let (mut m, now) = reinstall_running(&[], None);
+            m.finish(Ok(done(sent_to_board(), Some(DESKS), None)), now);
+            m.escape();
+            assert!(!m.enrol.open && m.enrol.chip_code.is_none());
+            assert_eq!(m.codes_to_ask(), ["g"]);
+            answers(&mut m, now + secs(after), None, &[]);
+            assert_eq!(!m.boards_out.is_empty(), kept, "{after}");
+            answers(&mut m, now + secs(after + 5), Some("new"), &[("new", "Desk")]);
+            assert_eq!(remembered(&m, "new").is_some(), kept, "{after}");
+        }
+    }
+
+    #[test]
+    fn disconnecting_forgets_the_boards_of_that_hub_and_any_being_waited_for() {
+        let (mut m, now) = reinstall_running(&[("desk", DESKS)], Some(DESKS));
+        settings::note_chip_code(&mut m.chip_codes, "another hub", "hall", &code(KITCHENS));
+        let hub = hub_key(&m);
+        m.finish(Ok(done(sent_to_board(), Some(DESKS), None)), now);
+        answers(&mut m, now + secs(5), Some("new"), &[("new", "Desk")]);
+        assert!(!m.chip_codes_unsaved.is_empty());
+        m.finish(Ok(Outcome::Forgotten), now + secs(6));
+        assert!(!m.chip_codes.contains_key(&hub));
+        assert!(m.chip_codes.contains_key("another hub"));
+        assert!(m.boards_out.is_empty() && m.save_chip_code_due().is_none());
+    }
+
+    #[test]
+    fn a_display_set_up_again_is_checked_as_the_one_the_hub_made_of_it() {
+        let (mut m, now) = reinstall_running(&[("desk", DESKS)], Some(DESKS));
+        m.finish(Ok(done(sent_to_board(), Some(DESKS), None)), now);
+        m.set_up_again();
+        look(&mut m, now + secs(10), &["COM5"], |_| {
+            Ok(gives(Some(DESKS), false))
+        });
+        assert!(m.is_the_one("COM5"));
+        // Another board is still the wrong one.
+        look(&mut m, now + secs(20), &[], silent);
+        look(&mut m, now + secs(30), &["COM5"], |_| {
+            Ok(gives(Some(ANOTHER), false))
+        });
+        assert_eq!(m.find_next(), FindNext::CheckAgain);
+        m.find_install();
+        assert_eq!(m.enrol.stage, EnrolStage::Find);
+
+        // Desk's old card may still be there beside the new one, which now has the board.
+        let (mut m, now) = reinstall_running(&[("desk", DESKS)], Some(DESKS));
+        m.finish(Ok(done(sent_to_board(), Some(DESKS), None)), now);
+        let mut r = m.last.clone().unwrap();
+        let mut d = display("new", "Desk");
+        d.device = Some(gives(None, true).device);
+        r.displays.push(d);
+        r.used = [("g".to_string(), "new".to_string())].into();
+        refreshed(&mut m, r, now + secs(5));
+        assert_eq!(remembered(&m, "new"), Some(code(DESKS)));
+        m.set_up_again();
+        look(&mut m, now + secs(10), &["COM5"], |_| {
+            Ok(gives(Some(DESKS), true))
+        });
+        assert!(m.is_the_one("COM5") && m.wrong_board().is_none());
+        assert_eq!(m.takes_place_of(), None, "Desk's place was never its own");
+
+        // Or it took Desk's place, which it then keeps.
+        let (mut m, now) = reinstall_running(&[("desk", DESKS)], Some(DESKS));
+        m.finish(Ok(done(sent_to_board(), Some(DESKS), None)), now);
+        let mut r = m.last.clone().unwrap();
+        let d = r.displays.iter_mut().find(|d| d.id == "desk").unwrap();
+        (d.id, d.last_seen_at) = ("new".into(), None);
+        r.used = [("g".to_string(), "new".to_string())].into();
+        refreshed(&mut m, r, now + secs(5));
+        m.set_up_again();
+        look(&mut m, now + secs(10), &["COM5"], |_| {
+            Ok(gives(Some(DESKS), false))
+        });
+        assert!(m.is_the_one("COM5"));
+        assert_eq!(m.takes_place_of().as_deref(), Some("new"));
+        assert_eq!(m.name_kept(), Some("Desk"));
+    }
+
+    #[test]
+    fn a_display_that_takes_its_old_place_keeps_its_name_whatever_is_typed() {
+        let (mut m, now) = reinstalling(&[], None);
+        m.find_go_on();
+        m.take_loaded(usb_package("esp32s3", false).0);
+        assert_eq!(m.name_kept(), Some("Desk"));
+        typed(&mut m, "Hall");
+        m.submit_details();
+        let Some(Op::Install(job)) = m.confirm_yes() else {
+            panic!("an install")
+        };
+        assert_eq!(
+            (job.name.as_str(), job.replaces.as_deref()),
+            ("Desk", Some("desk"))
+        );
+        // Its later details too, until the old one turns out to be in use.
+        m.finish(Ok(done(no_details(), None, None)), now);
+        assert_eq!(m.name_kept(), Some("Desk"));
+        m.enrol.name.set("Hall");
+        m.enrol.ssid.set("Home");
+        assert!(matches!(m.submit_details(), Some(Op::NewEnrolment { name, .. }) if name == "Desk"));
+
+        // Where it can't take its place, its name is for the person to choose.
+        let (mut m, _) = reinstalling(&[], None);
+        m.last.as_mut().unwrap().status.version = "0.1.1".into();
+        assert_eq!(m.name_kept(), None);
+        let (mut m, now) = desk_and_kitchen(&[]);
+        m.open_enrol();
+        look(&mut m, now, &["COM5"], |_| Ok(gives(None, false)));
+        assert_eq!(m.name_kept(), None);
+    }
+
+    #[test]
+    fn an_old_display_still_in_use_keeps_its_place_and_the_new_one_is_said_to_be_another() {
+        let words = "Desk is still in use, so this was added as another display.";
+        assert_eq!(guidance::still_in_use("Desk", true), words);
+        // The worker found out, as the install ended.
+        let (mut m, now) = reinstall_running(&[], None);
+        m.finish(Ok(done(sent_to_board(), None, Some("Desk"))), now);
+        assert_eq!(m.added_beside(), None, "it hasn't been added yet");
+        assert!(m.takes_place_of().is_none() && m.name_kept().is_none());
+        answers(&mut m, now + secs(5), Some("new"), &[("new", "Desk")]);
+        assert_eq!(m.added_beside(), Some("Desk"));
+        assert!(m.kept_its_place().is_none() && m.old_card().is_none());
+
+        // Its details are still to be sent, or to be sent again: that is said, and they take no place.
+        let not_taken = crate::model::AfterFlash::Usb {
+            error: Some(UsbError::StorageFailed("full".into())),
+            bundle: Box::new(sent().0.enrol.bundle.unwrap()),
+        };
+        for after in [no_details(), not_taken] {
+            let (mut m, now) = reinstall_running(&[], None);
+            m.finish(Ok(done(after, None, Some("Desk"))), now);
+            assert!(said(&m).contains("Desk is still in use, so this is being added as another display."));
+            assert!(m.takes_place_of().is_none() && m.place_warning().is_none());
+            assert!(m.name_kept().is_none() && m.old_card().is_none());
+        }
+
+        // The hub kept it, as it checked in after the details were made.
+        let (mut m, now) = reinstall_running(&[], None);
+        m.finish(Ok(done(sent_to_board(), None, None)), now);
+        let hub = m.last.as_mut().unwrap();
+        hub.displays[0].last_seen_at = Some(hub.status.now.plus_seconds(60));
+        answers(&mut m, now + secs(90), Some("new"), &[("new", "Desk")]);
+        assert_eq!(m.added_beside(), Some("Desk"));
+
+        // It took the place.
+        let (mut m, now) = reinstall_running(&[], None);
+        m.finish(Ok(done(sent_to_board(), None, None)), now);
+        m.last.as_mut().unwrap().displays.remove(0);
+        answers(&mut m, now + secs(5), Some("new"), &[("new", "Desk")]);
+        assert!(checked_in(&m).is_some() && m.added_beside().is_none());
+    }
+
+    #[test]
+    fn a_boards_code_is_never_shown() {
+        let (mut m, now) = reinstalling(&[("desk", DESKS), ("kitchen", KITCHENS)], Some(KITCHENS));
+        let wrong = m.wrong_board().unwrap();
+        let shown = format!("{wrong:?} {:?}", guidance::from_install(&wrong, "COM5"));
+        m.enrol.grant = Some("g".into());
+        m.details_on(Some(code(DESKS)), true, now);
+        let shown = format!("{shown} {:?}", m.boards_out);
+        assert!(!shown.contains(DESKS) && !shown.contains(KITCHENS), "{shown}");
     }
 }

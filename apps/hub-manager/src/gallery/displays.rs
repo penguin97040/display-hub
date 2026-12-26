@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, AnyView, App, Window};
-use hub_client::usb::{UsbDisplay, UsbError};
+use hub_client::usb::{ChipCode, UsbDisplay, UsbError};
 use hub_client::ClientError;
 use hub_core::api::{
     DisplayFirmware, DisplayView, EnrolmentGrant, FirmwareOfferView, FirmwarePackageView, HubIdentity,
@@ -19,15 +19,15 @@ use hub_protocol::{DataQuality, Page, Snapshot};
 use super::sample::{now, number, page, pages, words, DAY, HOUR, MINUTE};
 use crate::app::Manager;
 use crate::firmware::{
-    bundle_firmware, fingerprint, BoardError, Bundled, Loaded, ProgressCell, Step, OFFICIAL_BOARD,
-    OFFICIAL_KEYS,
+    bundle_firmware, fingerprint, BoardError, Bundled, InstallError, KnownDisplay, Loaded, ProgressCell,
+    Step, OFFICIAL_BOARD, OFFICIAL_KEYS,
 };
 use crate::kit;
 use crate::model::{
     AfterFlash, Busy, EnrolStage, Failure, MakerName, Model, Moment, Outcome, PendingKeys, PortInfo,
     PortNews, PortOp, Refresh, Replaced, Route, Shelf, Watch,
 };
-use crate::settings::SavedHub;
+use crate::settings::{note_chip_code, ChipCodes, SavedHub};
 
 pub(super) const OLD: &str = "0.1.0";
 pub(super) const NEW: &str = "0.1.1";
@@ -1310,6 +1310,121 @@ fn reinstall_on(version: &'static str, cx: &mut App) -> AnyView {
                 said.device.firmware_version = OLD.into();
             }
             plug(m, vec![("COM5", true, Some(kitchen))]);
+        },
+        cx,
+    )
+}
+
+/// Made-up codes for the boards that Desk and Kitchen are on, and for one the app knows nothing of.
+const BOARDS: [&str; 3] = ["00000000000000d1", "00000000000000c2", "00000000000000a3"];
+
+/// Desk's firmware is being installed again, with the boards of both displays remembered: the one on COM5 gives
+/// this code, if any.
+fn on_board(m: &mut Model, code: Option<&str>) {
+    m.fw.bundled = Some(bundled());
+    let mut known = ChipCodes::new();
+    let hub = m.hub.as_ref().expect("a hub").spki_sha256.clone();
+    for (id, code) in ["desk", "kitchen"].into_iter().zip(BOARDS) {
+        note_chip_code(&mut known, &hub, id, &ChipCode::parse(code).expect("a code"));
+    }
+    *m = std::mem::replace(m, Model::new(None, "")).with_chip_codes(known);
+    m.open_reinstall("desk");
+    let mut found = on_usb(true);
+    if let Ok(said) = &mut found {
+        said.chip_code = code.and_then(ChipCode::parse);
+    }
+    plug(m, vec![("COM5", true, Some(found))]);
+}
+
+/// Up to the details, on that board.
+fn on_board_details(m: &mut Model, code: Option<&str>) {
+    on_board(m, code);
+    m.find_go_on();
+    m.use_bundled();
+}
+
+fn board(code: &'static str, cx: &mut App) -> AnyView {
+    after(|_, _| {}, move |m| on_board(m, Some(code)), cx)
+}
+
+/// Desk's own board is on the port.
+pub fn reinstall_match(_: &mut Window, cx: &mut App) -> AnyView {
+    board(BOARDS[0], cx)
+}
+
+/// Kitchen's is.
+pub fn reinstall_other(_: &mut Window, cx: &mut App) -> AnyView {
+    board(BOARDS[1], cx)
+}
+
+/// Neither's.
+pub fn reinstall_not_it(_: &mut Window, cx: &mut App) -> AnyView {
+    board(BOARDS[2], cx)
+}
+
+/// The question before Desk's own board is erased.
+pub fn reinstall_match_asking(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            on_board_details(m, Some(BOARDS[0]));
+            fill_in(m);
+            m.enrol.name.set("Desk");
+            m.submit_details();
+        },
+        cx,
+    )
+}
+
+/// The name can't be changed while Desk takes its old place.
+pub fn reinstall_name_kept(_: &mut Window, cx: &mut App) -> AnyView {
+    after(|_, _| {}, |m| on_board_details(m, Some(BOARDS[0])), cx)
+}
+
+/// The board gave no code before the install, which then found that it isn't Desk's.
+fn stopped_by(is: Option<KnownDisplay>, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        move |m| {
+            on_board_details(m, None);
+            fill_in(m);
+            m.submit_details();
+            m.confirm_yes();
+            let wrong = InstallError::WrongBoard {
+                wanted: "Desk".into(),
+                is,
+            };
+            m.finish(Err(Failure::Install(wrong)), Instant::now());
+            // Once COM5 can be asked again.
+            let later = Instant::now() + Duration::from_secs(10);
+            plug_at(m, vec![("COM5", true, Some(on_usb(true)))], later);
+        },
+        cx,
+    )
+}
+
+pub fn reinstall_stopped_other(_: &mut Window, cx: &mut App) -> AnyView {
+    let kitchen = KnownDisplay {
+        id: "kitchen".into(),
+        name: "Kitchen".into(),
+    };
+    stopped_by(Some(kitchen), cx)
+}
+
+pub fn reinstall_stopped_not_it(_: &mut Window, cx: &mut App) -> AnyView {
+    stopped_by(None, cx)
+}
+
+/// Desk checked in while another board was being installed on as Desk.
+pub fn reinstall_still_in_use(_: &mut Window, cx: &mut App) -> AnyView {
+    after(
+        |_, _| {},
+        |m| {
+            reinstalled(m);
+            m.enrol.replaces = None;
+            m.enrol.beside = Some("Desk".into());
+            let hub = m.last.as_mut().expect("the hub's answer");
+            hub.displays[0].last_seen_at = Some(now().plus_seconds(-MINUTE));
         },
         cx,
     )

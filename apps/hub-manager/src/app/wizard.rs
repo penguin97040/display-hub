@@ -7,7 +7,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, Div, SharedString, Window};
 
 use super::dialogs::{column, maker_note, signed_by};
 use super::{FieldId, Manager};
-use crate::firmware::{hardware_words, Signer, SignerKind};
+use crate::firmware::{hardware_words, InstallError, Signer, SignerKind};
 use crate::guidance;
 use crate::kit::tokens::*;
 use crate::kit::{
@@ -101,7 +101,7 @@ impl Manager {
         };
         let mut dialog = Dialog::new("enrol", title).width(Width::Wide);
         if file {
-            dialog = dialog.start_on(field_key::<Self>(FieldId::EnrolName));
+            dialog = dialog.start_on(field_key::<Self>(self.first_detail()));
         } else {
             dialog = dialog.steps(&["Connect", "Name and Wi-Fi", "Set up", "Done"], step);
         }
@@ -126,6 +126,11 @@ impl Manager {
                         .children(this.model.kept_its_place().map(|name| {
                             text::body(format!("{name} keeps its name and pages."))
                         }))
+                        .children(
+                            this.model
+                                .added_beside()
+                                .map(|old| text::body(guidance::still_in_use(old, true))),
+                        )
                         .child(text::muted(
                             "If this display is showing your pages, you can unplug it, and power it from any USB charger \
                              within reach of your Wi-Fi. To choose which pages it shows, use its card under Displays.",
@@ -302,7 +307,15 @@ impl Manager {
     /// Puts the caret in the first field, once the details step is there.
     pub(super) fn start_details(&mut self) {
         if self.model.enrol.stage == EnrolStage::Form {
-            self.kit.focus_on(field_key::<Self>(FieldId::EnrolName));
+            self.kit.focus_on(field_key::<Self>(self.first_detail()));
+        }
+    }
+
+    /// The first field there that can be typed in.
+    fn first_detail(&self) -> FieldId {
+        match self.model.name_kept() {
+            Some(_) => FieldId::Ssid,
+            None => FieldId::EnrolName,
         }
     }
 
@@ -453,11 +466,33 @@ impl Manager {
                     .into_any_element(),
                 )
             }
-            PortState::New(d) | PortState::SetUp(d) if reinstall => Notice::new(
-                kit::Tone::Good,
-                format!("Display found on {port}."),
-                format!("{}. Check it is the one to reinstall: everything on it is erased.", runs(&d)),
-            ),
+            PortState::New(_) | PortState::SetUp(_) if self.model.wrong_board().is_some() => {
+                let Some(InstallError::WrongBoard { wanted, is }) = self.model.wrong_board() else {
+                    return None;
+                };
+                // Just after an install that it stopped, that is still being said.
+                let told = guidance::wrong_board(&wanted, is.as_ref(), true).0;
+                if self.model.notice.as_ref().is_some_and(|n| n.title == told) {
+                    return None;
+                }
+                let (lead, rest) = guidance::wrong_board(&wanted, is.as_ref(), false);
+                Notice::warning(lead, rest)
+            }
+            PortState::New(d) | PortState::SetUp(d) if reinstall => match self.model.the_one_words() {
+                Some(words) => Notice::new(
+                    kit::Tone::Good,
+                    words,
+                    format!(
+                        "{}. Installing erases everything on it, so it needs its Wi-Fi details again.",
+                        runs(&d)
+                    ),
+                ),
+                None => Notice::new(
+                    kit::Tone::Good,
+                    format!("Display found on {port}."),
+                    format!("{}. Check it is the one to reinstall: everything on it is erased.", runs(&d)),
+                ),
+            },
             PortState::New(d) => Notice::new(
                 kit::Tone::Good,
                 format!("Display found on {port}."),
@@ -466,9 +501,10 @@ impl Manager {
             PortState::SetUp(d) => Notice::warning(
                 format!("The display on {port} is already set up."),
                 format!(
-                    "{}. To set it up again as it is, hold its BOOT button for 10 seconds, which clears its settings, \
-                     then check again. Or install its Display firmware again.",
-                    runs(&d)
+                    "{}. To set it up again as it is, clear its settings, then check again. {} Or install its Display \
+                     firmware again.",
+                    runs(&d),
+                    guidance::CLEAR_SETTINGS
                 ),
             ),
             PortState::Silent { answered } => Notice::warning(
@@ -517,6 +553,8 @@ impl Manager {
         let link = match (self.model.port_state(port), self.model.find_next()) {
             (PortState::Checking | PortState::Away, _) => return None,
             (_, FindNext::Install) => check,
+            // The main button checks again, and nothing installs on it.
+            _ if self.model.wrong_board().is_some() => return None,
             (PortState::Failed(_) | PortState::Unsteady, _) => install("Install Display firmware anyway…"),
             _ => install("Install Display firmware again…"),
         };
@@ -527,15 +565,30 @@ impl Manager {
 
     fn details_step(&mut self, out: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let keys = self.pending_keys(window, cx);
+        // Those of a maker the app doesn't know have to be seen before the main button is pressed, so they go
+        // where even a small window shows them.
+        let unknown = |p: &crate::model::PendingKeys| p.keys.iter().any(|k| k.kind == SignerKind::Unknown);
+        let first = self.model.pending_keys().is_some_and(unknown);
         let installs = self.model.installs();
         let port = self.model.enrol.port.clone().unwrap_or_default();
+        // The hub gives it that name, whatever was typed before.
+        let kept = self.model.name_kept().map(str::to_string);
+        if let Some(name) = kept.as_ref().filter(|n| **n != self.model.enrol.name.text) {
+            self.model.enrol.name.set(name);
+        }
         let name = TextField::new(FieldId::EnrolName, "Display name")
+            .enabled(kept.is_none())
+            .hint(match kept {
+                Some(_) => "It takes its old place on the hub, so it keeps this name. To change it afterwards, choose Rename… \
+                            in its … menu.",
+                None => "",
+            })
             .error(self.wrong_with(FieldId::EnrolName))
             .draw(self, window, cx);
         let ssid = TextField::new(FieldId::Ssid, "Wi-Fi network")
             .hint(if installs {
                 "Needed: installing erases the display's Wi-Fi settings. Displays use 2.4 GHz Wi-Fi only."
-            } else if keys.is_some() {
+            } else if self.model.pending_keys().is_some() {
                 "Needed: installing erased the display's Wi-Fi settings. Displays use 2.4 GHz Wi-Fi only."
             } else {
                 "Needed to reach the hub. Displays use 2.4 GHz Wi-Fi only."
@@ -547,9 +600,11 @@ impl Manager {
             .error(self.wrong_with(FieldId::Password))
             .draw(self, window, cx);
         let words = if self.model.enrol.route == Route::File {
-            "The file holds the hub's details, a one-time secret and your Wi-Fi password, so keep it to yourself. Over \
-             a USB cable, Add a display needs no file."
-                .to_string()
+            format!(
+                "Only for a display whose maker's instructions say it can load a setup file. {} The file holds the \
+                 hub's details, a one-time secret and your Wi-Fi password, so keep it to yourself.",
+                guidance::OFFICIAL_NEEDS_USB
+            )
         } else {
             format!(
                 "Keep the display plugged in on {port}. The app sends it this name and network, the hub's details and a \
@@ -564,14 +619,16 @@ impl Manager {
             (None, None)
         };
         let file = self.model.enrol.route == Route::File;
+        let (above, below) = if first { (keys, None) } else { (None, keys) };
         out.children(why)
+            .children(above)
             .children(self.takes_a_place())
             .children(file.then(|| text::muted(words.clone())))
             .children(firmware)
             .child(name)
             .child(side_by_side(ssid, password))
             .children((!file).then(|| text::small(words)))
-            .children(keys)
+            .children(below)
             .children(about)
     }
 
@@ -753,7 +810,13 @@ impl Manager {
                     .into_any_element(),
             );
         }
-        let keys: Vec<String> = p.keys.iter().map(guidance::signer_words).collect();
+        let mut keys: Vec<String> = Vec::new();
+        for words in p.keys.iter().map(guidance::signer_words) {
+            // Several may go by one name, as the official ones do.
+            if !keys.contains(&words) {
+                keys.push(words);
+            }
+        }
         // In the order they are named. The app vouches for the official ones itself.
         let prints: Vec<Div> = p
             .keys
@@ -863,8 +926,9 @@ impl Manager {
         let left = hub_core::short_duration(left.max(0));
         if self.model.enrol.route == Route::File {
             return out.child(text::muted(format!(
-                "The setup details are ready, and work for {left} more. Save them as a file, then load it on the \
-                 display before they run out. For how to do that, see the display maker's instructions."
+                "The setup details are ready, and work for {left} more. Save them as a file, then load it as the \
+                 display maker's instructions say, before they run out. {}",
+                guidance::OFFICIAL_NEEDS_USB
             )))
             .children(self.takes_a_place());
         }
@@ -947,11 +1011,16 @@ impl Manager {
         }
         // What to expect is part of what it says about a display left without its details.
         let told = self.model.says_whats_left();
+        let again = self.model.enrol.replaces.is_some();
         out.children((!told).then(|| {
-            text::muted(
+            text::muted(if again {
+                // Its card from before is there already, so that would say nothing.
+                "It should join Wi-Fi and check in within a minute or so, and this says so once it has. You can close \
+                 this meanwhile."
+            } else {
                 "It should join Wi-Fi and check in within a minute or so. Once it has, its card is under Displays. \
-                 You can close this meanwhile.",
-            )
+                 You can close this meanwhile."
+            })
         }))
     }
 

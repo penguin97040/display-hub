@@ -8,8 +8,8 @@ use hub_protocol::pairing::PairingError;
 use hub_protocol::ErrorCode;
 
 use crate::firmware::{
-    official_title, BoardError, CheckingIn, DisplayFirmware, InstallError, Phase, Progress, Retry, Signer,
-    SignerKind, Step, UnderWay, LONG_UPDATE_MINUTES,
+    official_title, BoardError, CheckingIn, DisplayFirmware, InstallError, KnownDisplay, Phase, Progress,
+    Retry, Signer, SignerKind, Step, UnderWay, LONG_UPDATE_MINUTES,
 };
 use crate::model::{OfficialRoom, OfficialState, PairingHelp, SHELF_KEEPS};
 
@@ -399,6 +399,15 @@ pub fn credential_missing() -> Guidance {
     )
 }
 
+/// How to clear a display's settings. The app can say it for certain only of its own official firmware.
+pub const CLEAR_SETTINGS: &str =
+    "With official Display firmware, holding its BOOT button for 10 seconds clears them. With another maker's, follow \
+     the maker's instructions.";
+
+/// Beside setting a display up from a file.
+pub const OFFICIAL_NEEDS_USB: &str =
+    "Official Display firmware can't load one: it takes its setup only over a USB cable, with Add a display.";
+
 /// Why setup details didn't get to a display over USB. The heading says what happened, and the rest adds
 /// the reason or what to do, never the same again. `stay` is for a display that maker's keys wait for: unplugging it
 /// would lose them.
@@ -413,10 +422,7 @@ pub fn from_usb(e: &UsbError, stay: bool) -> Guidance {
         "Unplug it, plug it back in and try again."
     };
     let (title, detail) = match e {
-        UsbError::Port(why) => (
-            "The USB port didn't work",
-            port_failed(why, stay),
-        ),
+        UsbError::Port(why) => ("The USB port didn't work", port_failed(why, stay)),
         UsbError::NoAnswer => (
             "No display answered on that port",
             "Check that it's the display's port and that the display is switched on, then try again.".into(),
@@ -427,12 +433,13 @@ pub fn from_usb(e: &UsbError, stay: bool) -> Guidance {
         ),
         UsbError::AlreadyProvisioned => (
             "That display is already set up",
-            "To point it at this hub, hold its BOOT button for 10 seconds, which clears its settings, then try again."
-                .into(),
+            format!("To point it at this hub, clear its settings, then try again. {CLEAR_SETTINGS}"),
         ),
         UsbError::Incompatible(version) => (
             "That Display firmware doesn't match this app",
-            format!("It uses version {version} of the way the app and a display talk, which this app doesn't."),
+            format!(
+                "It uses version {version} of the way the app and a display talk, which this app doesn't."
+            ),
         ),
         UsbError::Unexpected => (
             "The display's answer wasn't understood",
@@ -452,12 +459,13 @@ pub fn from_usb(e: &UsbError, stay: bool) -> Guidance {
     Guidance::problem(title, detail, Next::None)
 }
 
+/// How to tell that a display has all it needs. A card under Displays doesn't say so: after a reinstall, the one from
+/// before is still there.
+const SHOWS_PAGES: &str = "If its own screen shows your pages in a few minutes, nothing more is needed.";
+
 /// What to look for once the display may have its setup details, though no answer said so.
 pub fn look_for(name: &str) -> String {
-    format!(
-        "The details may have reached the display all the same: if a new one called {name} appears under Displays in \
-         a few minutes, nothing more is needed."
-    )
+    format!("The details may have reached the display all the same, with the name {name}. {SHOWS_PAGES}")
 }
 
 /// What is still there of what was typed, when the port chosen has changed.
@@ -516,8 +524,8 @@ pub fn not_set_up(name: &str, unsure: bool) -> String {
                  maker's trusted firmware keys.";
     if unsure {
         return format!(
-            "{name}'s Display firmware is installed, but it may not have received its Wi-Fi and hub details. If it \
-             appears under Displays in a few minutes, nothing more is needed. If it doesn't, {again}"
+            "{name}'s Display firmware is installed, but it may not have received its Wi-Fi and hub details. \
+             {SHOWS_PAGES} If it doesn't, {again}"
         );
     }
     format!(
@@ -597,8 +605,8 @@ pub fn sent_elsewhere(name: &str, from: &str, called: &str, to: &str, unsure: bo
     };
     let other = if unsure {
         format!(
-            "{other} may not have its setup details. Wait a few minutes. If no other new display appears under \
-             Displays, choose"
+            "{other} may not have its setup details. Wait a few minutes. If its own screen doesn't show your \
+             pages, choose"
         )
     } else {
         format!("{other} still has no setup details. Choose")
@@ -625,13 +633,15 @@ pub fn wrong_hardware(whose: &str) -> String {
 
 /// A display that hasn't checked in after a few minutes: what is so, then what to do. The app only knows
 /// that nothing came.
-pub fn not_checked_in() -> (&'static str, &'static str) {
+pub fn not_checked_in() -> (&'static str, String) {
     (
         "Not checked in yet.",
-        "Look at the display's own screen for how it is getting on. If it hasn't joined your Wi-Fi, the network's \
-         name or password may be mistyped, or the network may be 5 GHz only. To type them again, hold the display's \
-         BOOT button for 10 seconds, which clears its settings, then set it up again. That doesn't install its \
-         Display firmware again.",
+        format!(
+            "Look at the display's own screen for how it is getting on. If it hasn't joined your Wi-Fi, the network's \
+             name or password may be mistyped, or the network may be 5 GHz only. To type them again, clear the \
+             display's settings, then set it up again. {CLEAR_SETTINGS} That doesn't install its Display firmware \
+             again."
+        ),
     )
 }
 
@@ -701,6 +711,41 @@ pub fn install_needs_hub() -> Guidance {
     )
 }
 
+/// The board isn't the display that a reinstall was started for: what it is, as far as this computer remembers, then
+/// what to do. `stopped` is whether an install was stopped by it, or it was noticed before one was asked for.
+pub fn wrong_board(wanted: &str, is: Option<&KnownDisplay>, stopped: bool) -> (String, String) {
+    let nothing = if stopped {
+        "Nothing was erased."
+    } else {
+        "Nothing has been erased."
+    };
+    match is {
+        // Another computer may have set it up as something else since.
+        Some(is) if is.name != wanted => (
+            format!("This board was set up as {}, not {wanted}.", is.name),
+            format!(
+                "{nothing} If it isn't {0} any more, remove {0} under Displays, then try again.",
+                is.name
+            ),
+        ),
+        Some(_) => (
+            format!("This board was set up as another display that is also called {wanted}."),
+            format!("{nothing} If it isn't that display any more, remove that one under Displays, then try again."),
+        ),
+        None => (
+            format!("This isn't the board that was set up as {wanted}."),
+            format!("{nothing} To add it as a new display, use Add a display."),
+        ),
+    }
+}
+
+/// After a reinstall whose old display has checked in since it began, so another board was on the port: that both
+/// are kept. `joined` is whether the new one has.
+pub fn still_in_use(old: &str, joined: bool) -> String {
+    let was = if joined { "was" } else { "is being" };
+    format!("{old} is still in use, so this {was} added as another display.")
+}
+
 /// What to do when a first install over USB stops.
 pub fn from_install(e: &InstallError, port: &str) -> Guidance {
     let on = if port.is_empty() {
@@ -731,14 +776,10 @@ pub fn from_install(e: &InstallError, port: &str) -> Guidance {
             ),
         ),
         InstallError::PortChanged => return port_changed(port, Kept::ButWifi),
-        // Lane A2 writes these words.
-        InstallError::WrongBoard { wanted, is } => (
-            format!("This isn't {wanted}"),
-            match is {
-                Some(is) => format!("This board was set up as {}, not {wanted}.", is.name),
-                None => format!("This isn't the board that was set up as {wanted}."),
-            },
-        ),
+        InstallError::WrongBoard { wanted, is } => {
+            let (title, detail) = wrong_board(wanted, is.as_ref(), true);
+            return Guidance::problem(&title, detail, Next::None);
+        }
         InstallError::SecureDownload => (
             "This board is locked against USB installs".to_string(),
             "Its chip is in Secure Download Mode, so only its maker's own tools can install on it.".to_string(),
@@ -896,7 +937,7 @@ pub fn last_known(phase: &Phase, offer: &FirmwareOfferView, paused: bool) -> Str
             format!("Was downloading and installing Display firmware {v} when the hub last answered")
         }
         Phase::Sent => {
-            format!("Was restarting with Display firmware {v} when the hub last answered")
+            format!("Had been sent Display firmware {v} and was waiting for it to restart when the hub last answered")
         }
         _ => format!("Was updating to Display firmware {v} when the hub last answered"),
     }

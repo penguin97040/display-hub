@@ -57,6 +57,26 @@ const SCENES: &[(&str, Scene)] = &[
     ("displays-install-same", displays::install_done_same),
     ("displays-reinstall", displays::reinstall),
     ("displays-reinstall-old-hub", displays::reinstall_old_hub),
+    ("displays-reinstall-match", displays::reinstall_match),
+    (
+        "displays-reinstall-match-asking",
+        displays::reinstall_match_asking,
+    ),
+    ("displays-reinstall-other", displays::reinstall_other),
+    ("displays-reinstall-not-it", displays::reinstall_not_it),
+    (
+        "displays-reinstall-stopped-other",
+        displays::reinstall_stopped_other,
+    ),
+    (
+        "displays-reinstall-stopped-not-it",
+        displays::reinstall_stopped_not_it,
+    ),
+    ("displays-reinstall-name-kept", displays::reinstall_name_kept),
+    (
+        "displays-reinstall-still-in-use",
+        displays::reinstall_still_in_use,
+    ),
     ("displays-install-ready", displays::install_ready),
     ("displays-install-typed-port", displays::install_typed_port),
     ("displays-install-official", displays::install_official),
