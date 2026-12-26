@@ -54,7 +54,7 @@
    - a 128-bit one-time secret.
 
    The hub stores only the secret's hash. The secret expires after 10 minutes and works once.
-2. Paste the code into the app. The app connects, pins the key from the code, and exchanges the secret for a long-lived admin token (`dha_…`, 256 bits). It keeps the token in the operating system's credential store (Windows Credential Manager).
+2. Paste the code into the app. The app connects, pins the key from the code, and exchanges the secret for a long-lived admin token (`dha_…`, 256 bits). It keeps the token in the operating system's credential store (Windows Credential Manager, the macOS keychain, or the Secret Service keyring on Linux).
 3. **Why this resists a man in the middle:** the key pin travels with the secret, out of band, over SSH. The guarantee is only as good as SSH's own host-key check, so accept the Pi's SSH host key with care the first time.
 4. **Code reuse:** a code used a second time is refused, logged as a warning and recorded as an `ALARM_` event in the audit log. It may mean someone else saw the code.
 5. **Revoking admins:** `hubd admin list` shows every admin. `hubd admin revoke <id>` and `hubd admin revoke-all` cut them off immediately, for example after losing a computer.
@@ -96,7 +96,7 @@ What it doesn't stop: a helper can reach other devices on your network, as any p
 
 ## The desktop app
 
-- **The admin token** goes to the operating system's credential store: Windows Credential Manager, or the Secret Service on Linux. The app checks the store works before connecting, so the hub never issues a token the computer can't keep, and it never falls back to a file.
+- **The admin token** goes to the operating system's credential store: Windows Credential Manager, the macOS keychain, or the Secret Service on Linux. The app checks the store works before connecting, so the hub never issues a token the computer can't keep, and it never falls back to a file.
 - **`manager.json`** (in `%AppData%\display-hub\` on Windows) holds no token or password: the hub's address, port and key hash, the computer's name, when it connected, whether you hid the setup checklist, and which official Display firmware files the app has copied to the hub. A test checks no token reaches it. It also holds the codes described in [The chip's id](#the-chips-id).
 - **The pairing code** is cleared from the clipboard as soon as it's pasted, and from the field once used.
 - **Wi-Fi passwords** show as dots, can't be copied out of the field, and are wiped from memory once the setup details are built. **Copy diagnostics** includes no credential, secret or Wi-Fi detail.
@@ -149,7 +149,7 @@ A template file made by someone else is untrusted ([templates.md](templates.md#i
 
 In its answer to `hello` over USB, a display may give `chip_id`: a code of 16 lower-case hexadecimal characters worked out from the chip's id, not the id itself, so that the same board can be recognised again over the cable. It goes over USB only. It is never sent to the hub, written to a log or put in a package.
 
-**The app also keeps this code on your computer.** It works the code out itself from the chip over the cable, and keeps it in its settings file (`manager.json`), beside the display it set up, so that it can notice a wrong board before a reinstall erases it. It isn't sent to the hub. The code is not anonymous: it is worked out from the chip's network address (MAC) with no secret, so someone holding a code could find that address by trying them all. A wrong board is noticed only for a display that this app, version 0.2.0 or newer, set up or reinstalled from this computer. Displays set up before that aren't covered until they are next reinstalled. It also needs hub software 0.2.0 or newer, which is what tells the app which display a setup became. **Disconnect from hub** deletes the codes kept for that hub's displays.
+**The app also keeps this code on your computer.** It works the code out itself from the chip over the cable, and keeps it in its settings file (`manager.json`), beside the display it set up, so that it can notice a wrong board before a reinstall erases it. It isn't sent to the hub. The code is not anonymous: it is worked out from the chip's network address (MAC) with no secret, so someone holding a code could find that address by trying them all. A wrong board is noticed only for a display that this app, version 0.2.0 or newer, set up or reinstalled from this computer. Displays set up before that aren't covered until they are next reinstalled. It also needs hub software 0.2.0 or newer, which is what tells the app which display a setup became, so leave the app open until it says that the display has checked in: if you quit it before then, it doesn't remember that board. **Disconnect from hub** deletes the codes kept for that hub's displays.
 
 ## Network exposure
 

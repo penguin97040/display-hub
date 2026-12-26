@@ -263,7 +263,7 @@ A USB install from the app (**Add a display**, or **Reinstall firmware over USB*
 
 1. Checks the package in full. It must have `usb_install`.
 2. Shows who signed it, and every key in its `key_set`, with fingerprints, before writing anything.
-3. Connects to the chip's built-in loader through `espflash` at 115200 baud. It checks the chip is `usb_install.chip`, the flash is at least `min_flash_bytes`, and the chip isn't in Secure Download Mode. On a reinstall from a display's menu, it also stops here, before erasing, if it can tell that a different board is plugged in. It can tell only for a display that this app, version 0.2.0 or newer, set up or reinstalled from this computer. Displays set up before that aren't covered until they are next reinstalled. See [security.md](security.md#the-chips-id).
+3. Connects to the chip's built-in loader through `espflash` at 115200 baud. It checks the chip is `usb_install.chip`, the flash is at least `min_flash_bytes`, and the chip isn't in Secure Download Mode. On a reinstall from a display's menu, it also stops here, before erasing, if it can tell that a different board is plugged in. It can tell only for a display that this app, version 0.2.0 or newer, set up or reinstalled from this computer, with hub software 0.2.0 or newer. Displays set up before that aren't covered until they are next reinstalled. See [security.md](security.md#the-chips-id).
 4. **Erases the whole flash.**
 5. Writes each USB part at its offset, in the manifest's order, then the app image at `app_offset`. All are written as raw bytes and read back.
 6. Restarts the board once, at the end, and lets go of the port.
