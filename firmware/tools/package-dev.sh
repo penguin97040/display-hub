@@ -47,6 +47,8 @@ layout=$(python3 -I - "$build" "$CHIP" "$FLASH_SIZE" << 'EOF'
 import json, os, struct, sys
 
 build, chip, flash_size = sys.argv[1:4]
+# Windows' Python would end each line with \r\n, and bash would keep the \r.
+sys.stdout.reconfigure(newline="\n")
 with open(os.path.join(build, "flasher_args.json"), encoding="utf-8") as f:
     args = json.load(f)
 

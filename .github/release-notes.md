@@ -1,5 +1,5 @@
-{{PREVIEW}}**Display Hub {{VERSION}}**, a preview. It works, but it's young: expect rough edges. The installer backs your hub up before an upgrade. The downloads include the official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) display: the app offers it when you choose **Add a display**.
-{{STABLE}}**Display Hub {{VERSION}}**. The installer backs your hub up before an upgrade. The downloads include the official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) display: the app offers it when you choose **Add a display**.
+{{PREVIEW}}**Display Hub {{VERSION}}**, a preview. It works, but it's young: expect rough edges. The installer backs your hub up before an upgrade. The app downloads include the official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) display: the app offers it when you choose **Add a display**.
+{{STABLE}}**Display Hub {{VERSION}}**. The installer backs your hub up before an upgrade. The app downloads include the official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) display: the app offers it when you choose **Add a display**.
 
 <!-- Write what's new in this release here, then publish. -->
 
@@ -11,6 +11,8 @@
 | A Mac with Apple silicon, macOS 11 or later | `display-hub-macos-arm64-{{VERSION}}.zip` |
 | Linux, 64-bit, a recent distribution such as Ubuntu 24.04 | `display-hub-linux-x64-{{VERSION}}.tar.gz` |
 | The hub, for a Raspberry Pi with 64-bit Raspberry Pi OS (the line below fetches it) | `{{PI_TARBALL}}` |
+
+**Linux downloads get automatic checks only: no person has opened the Linux app on a real desktop.**
 
 `SHA256SUMS` lists every file's checksum: [how to check a download]({{REPO_URL}}/blob/{{TAG}}/docs/install.md#2-check-the-download).
 
