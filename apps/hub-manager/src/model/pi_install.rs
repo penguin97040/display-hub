@@ -249,7 +249,10 @@ mod tests {
     /// The docs and the release notes show the same line, with stand-ins for what each release fills in.
     #[test]
     fn the_docs_and_release_notes_show_this_line() {
-        let example = line(NAME, URL, "<checksum>");
+        // Without a version, so that they are never out of date.
+        let any = |of: &str| of.replace("0.1.0", "<version>");
+        let example = line(&any(NAME), &any(URL), "<checksum>");
+        assert!(!example.contains("0.1.0") && example.contains("/v<version>/"));
         for (path, text) in [
             ("docs/install.md", include_str!("../../../../docs/install.md")),
             (
