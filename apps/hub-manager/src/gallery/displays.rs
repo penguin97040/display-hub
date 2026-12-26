@@ -834,6 +834,7 @@ fn on_usb(provisioned: bool) -> Result<UsbDisplay, UsbError> {
     Ok(UsbDisplay {
         device: device.expect("what it says of itself"),
         provisioned,
+        chip_code: None,
     })
 }
 
@@ -1210,6 +1211,8 @@ pub fn install_no_details(_: &mut Window, cx: &mut App) -> AnyView {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             };
             m.finish(Ok(installed), Instant::now());
         },
@@ -1795,6 +1798,7 @@ pub fn sent_elsewhere(_: &mut Window, cx: &mut App) -> AnyView {
             let on_usb = UsbDisplay {
                 device: info.expect("what Desk says of itself"),
                 provisioned: false,
+                chip_code: None,
             };
             m.send_usb("COM9");
             m.finish(Ok(Outcome::Sent(on_usb)), Instant::now());

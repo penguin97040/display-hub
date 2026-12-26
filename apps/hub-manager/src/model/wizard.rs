@@ -18,7 +18,7 @@ use super::{
     checked_in_since, same_port, Busy, Model, Moment, Op, PortInfo, Section, Watch, DISPLAYS_HUB, RESTARTS_IN,
 };
 use crate::field::Field;
-use crate::firmware::{Loaded, ProgressCell};
+use crate::firmware::{BoardGuard, Loaded, ProgressCell};
 use crate::guidance::{self, Guidance};
 
 /// How often the ports are listed while the person may be plugging a display in.
@@ -1496,6 +1496,16 @@ impl Model {
         })
     }
 
+    /// What the board is checked against, for a reinstall started from a display's card, or for setting that
+    /// display up again after one: the codes remembered for the displays on this hub.
+    /// `None` for Add a display. The one place that reads the record.
+    pub(super) fn board_guard(&self) -> Option<BoardGuard> {
+        let codes = self.chip_codes.get(&self.hub.as_ref()?.spki_sha256);
+        let again = self.enrol.replaces.as_ref().map(|r| &r.id);
+        let id = self.enrol.display.as_ref().or(again)?;
+        BoardGuard::new(id, self.displays(), codes)
+    }
+
     /// Whether what answered on this port, if anything did, is the same kind of board as this display.
     fn may_be_board_of(&self, d: &DisplayView, port: &str) -> bool {
         match (self.answer(port), &d.device) {
@@ -1646,6 +1656,7 @@ mod tests {
         Ok(UsbDisplay {
             device: info(),
             provisioned: false,
+            chip_code: None,
         })
     }
 
@@ -1653,6 +1664,7 @@ mod tests {
         Ok(UsbDisplay {
             device: info(),
             provisioned: true,
+            chip_code: None,
         })
     }
 
@@ -2374,6 +2386,8 @@ mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -2808,6 +2822,8 @@ mod tests {
             refresh: None,
             label: crate::model::MakerName::Done,
             grant: None,
+            still_in_use: None,
+            chip_code: None,
         };
         m.finish(Ok(installed(after)), now);
         m.set_up_another();
@@ -2864,6 +2880,8 @@ mod tests {
             refresh,
             label: crate::model::MakerName::Done,
             grant: None,
+            still_in_use: None,
+            chip_code: None,
         })
     }
 

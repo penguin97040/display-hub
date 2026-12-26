@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hub_client::usb::UsbDisplay;
+use hub_client::usb::{ChipCode, UsbDisplay};
 use hub_client::ClientError;
 use hub_core::api::{
     DisplayView, EnrolmentGrant, HelperInvite, HelperView, HubStatus, NewHelper, NewPage, PageChange,
@@ -33,7 +33,7 @@ use crate::field::{Field, FieldId};
 use crate::firmware::official_title;
 use crate::forms::{FormError, HelperPageForm, TemplateForm};
 use crate::guidance::{self, Doing, Guidance, Next, Tone};
-use crate::settings::SavedHub;
+use crate::settings::{ChipCodes, SavedHub};
 use crate::shown::{kind_label, origin_text, Shown};
 use crate::templates_store::{LeftOut, ReadRefusal};
 
@@ -252,6 +252,14 @@ pub enum Op {
         hub: String,
         package: String,
     },
+    /// Remembers, in `manager.json`, the code of the board that this display of this hub (by its key) is on.
+    #[allow(dead_code)] // Not made yet.
+    SaveChipCode {
+        hub: String,
+        /// The display's id.
+        display: String,
+        code: ChipCode,
+    },
     RemoveFirmware {
         id: String,
     },
@@ -329,6 +337,7 @@ pub enum Outcome {
     },
     GuideSaved,
     OfficialSaved,
+    ChipCodeSaved,
     Sent(UsbDisplay),
     Saved(PathBuf),
     Forgotten,
@@ -351,6 +360,15 @@ pub enum Outcome {
         /// The id of the setup code it was sent, if the hub gave one.
         #[allow(dead_code)] // Not read yet.
         grant: Option<String>,
+        /// The name of the display whose place it was to take, if that one has checked in since the install
+        /// began: it is still in use, so it keeps its place, and this one joins as another display.
+        #[allow(dead_code)] // Not read yet.
+        still_in_use: Option<String>,
+        /// The code of the board installed on, to remember the display by once the hub says which one it is.
+        /// With [`AfterFlash::Sent`] it has been through [`crate::firmware::code_to_keep`]. Otherwise no display
+        /// has answered since the install, so it has to go through that with the one that takes the details later.
+        #[allow(dead_code)] // Not read yet.
+        chip_code: Option<ChipCode>,
     },
     /// A page has its new design.
     DesignReplaced {
@@ -461,6 +479,9 @@ pub enum Busy {
     CopyingOfficial,
     /// Remembering that the hub has had it.
     SavingOfficial,
+    /// Remembering which board a display is on.
+    #[allow(dead_code)] // Not made yet.
+    SavingChipCode,
     /// Reading a package for a USB install.
     Loading,
     Installing {
@@ -495,7 +516,7 @@ impl Busy {
             Busy::Forgetting => "Disconnecting from the hub",
             Busy::Uploading => "Uploading Display firmware",
             Busy::CopyingOfficial => "Copying Display firmware to the hub, not to a display",
-            Busy::SavingOfficial => "Saving",
+            Busy::SavingOfficial | Busy::SavingChipCode => "Saving",
             Busy::Loading => "Checking the Display firmware file",
             Busy::Installing { .. } => "Installing Display firmware",
             Busy::ReadingTemplate => "Checking the template file",
@@ -1257,6 +1278,8 @@ pub struct Model {
     design_for: Option<String>,
     /// Rename a display is open.
     pub rename: Option<Rename>,
+    /// Which board each display is on, as `manager.json` remembers it.
+    chip_codes: ChipCodes,
 }
 
 /// The one command that sets the hub up, run on the Pi from the folder the files were copied into.
@@ -1416,12 +1439,19 @@ impl Model {
             replace: None,
             design_for: None,
             rename: None,
+            chip_codes: ChipCodes::new(),
         }
     }
 
     /// Starts with the setup checklist already closed or not, as `manager.json` says.
     pub fn with_guide_dismissed(mut self, dismissed: bool) -> Self {
         self.guide_dismissed = dismissed;
+        self
+    }
+
+    /// Starts with the codes of displays' boards that `manager.json` remembers.
+    pub fn with_chip_codes(mut self, codes: ChipCodes) -> Self {
+        self.chip_codes = codes;
         self
     }
 
@@ -3193,7 +3223,11 @@ impl Model {
         !matches!(
             self.busy,
             None | Some(
-                Busy::Refreshing | Busy::Ticking { .. } | Busy::SavingOfficial | Busy::SavingTemplate
+                Busy::Refreshing
+                    | Busy::Ticking { .. }
+                    | Busy::SavingOfficial
+                    | Busy::SavingChipCode
+                    | Busy::SavingTemplate
             )
         )
     }
@@ -3529,7 +3563,7 @@ impl Model {
                     }
                 }
             }
-            Ok(Outcome::GuideSaved | Outcome::OfficialSaved) => {}
+            Ok(Outcome::GuideSaved | Outcome::OfficialSaved | Outcome::ChipCodeSaved) => {}
             Ok(Outcome::TemplateRead { file, result }) => match self.design_for.take() {
                 Some(page) => self.take_design(&page, file, result),
                 None => self.take_template(file, result),
@@ -3594,6 +3628,11 @@ impl Model {
                 let bundled = self.fw.bundled.take();
                 // Pairing with it again mustn't put back firmware that was removed from it.
                 let copied = self.official_copies();
+                // The codes of this hub's displays go with it, as they do from `manager.json`.
+                let mut codes = std::mem::take(&mut self.chip_codes);
+                if let Some(hub) = &self.hub {
+                    codes.remove(&hub.spki_sha256);
+                }
                 // A file window opened before this may still be open.
                 let numbered = self.numbered;
                 // And the ports may still be being looked at.
@@ -3604,7 +3643,8 @@ impl Model {
                 let kept = self.imported_kept();
                 *self = Model::new(None, &name)
                     .with_bundled(bundled)
-                    .with_official_copied(copied);
+                    .with_official_copied(copied)
+                    .with_chip_codes(codes);
                 self.put_back_imported(kept);
                 (self.numbered, self.left) = (numbered, left);
                 (self.listing, self.probing) = (listing, probing);
@@ -3640,6 +3680,9 @@ impl Model {
                 refresh,
                 label,
                 grant,
+                // Lane A2 says it, and lets go of the place.
+                still_in_use: _,
+                chip_code: _,
             }) => {
                 self.enrol.grant = grant;
                 unreadable = self.take_installed(after, refresh, label, now);
@@ -5264,6 +5307,7 @@ pub(crate) mod tests {
         let display = UsbDisplay {
             device: display_simulator_like(),
             provisioned: false,
+            chip_code: None,
         };
         m.finish(Ok(Outcome::Sent(display)), now);
         assert!(matches!(m.enrol.stage, EnrolStage::Waiting { .. }));
@@ -5426,6 +5470,7 @@ pub(crate) mod tests {
             Ok(Outcome::Sent(UsbDisplay {
                 device: display_simulator_like(),
                 provisioned: false,
+                chip_code: None,
             })),
             now,
         );

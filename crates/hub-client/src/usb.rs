@@ -13,15 +13,55 @@ use std::time::{Duration, Instant};
 use hub_protocol::device::DeviceInfo;
 use hub_protocol::provisioning::Bundle;
 use hub_protocol::usb::{
-    encode, FromDisplay, Line, LineReader, ToDisplay, UsbErrorCode, ANSWER_TIMEOUT_SECONDS,
+    encode, FromDisplay, Line, LineReader, ToDisplay, UsbErrorCode, ANSWER_TIMEOUT_SECONDS, CHIP_ID_HEX_LEN,
 };
 use hub_protocol::PROTOCOL_VERSION;
+
+/// What the firmware puts before the chip's address when it works out its code.
+const CHIP_CODE_PREFIX: &[u8] = b"display-hub chip id\0";
+
+/// A short code worked out from a display's chip, to tell one board from another: [`CHIP_ID_HEX_LEN`] lower-case
+/// hexadecimal characters. It stays on this computer: never in a log, an error or a request to a hub. So its
+/// `Debug` doesn't show it, and it can't be serialised by itself.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChipCode(String);
+
+impl ChipCode {
+    /// A code as a display or a file gives it. `None` for anything of another shape.
+    pub fn parse(s: &str) -> Option<Self> {
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        (s.len() == CHIP_ID_HEX_LEN && s.bytes().all(hex)).then(|| Self(s.to_string()))
+    }
+
+    /// The code of the chip with this factory MAC address, worked out as the Display firmware does.
+    pub fn of_mac(mac: &[u8; 6]) -> Self {
+        let digest = ring::digest::digest(
+            &ring::digest::SHA256,
+            &[CHIP_CODE_PREFIX, mac.as_slice()].concat(),
+        );
+        let bytes = &digest.as_ref()[..CHIP_ID_HEX_LEN / 2];
+        Self(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// The characters, to keep in this computer's own settings and nowhere else.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ChipCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChipCode(..)")
+    }
+}
 
 /// The display that answered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsbDisplay {
     pub device: DeviceInfo,
     pub provisioned: bool,
+    /// Which board it is, if it says so in a form this app knows. Firmware before 0.2.0 doesn't.
+    pub chip_code: Option<ChipCode>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -170,12 +210,18 @@ fn hello_on<P: Read + Write>(conn: &mut Conn<'_, P>) -> Result<UsbDisplay, UsbEr
         match conn.next(deadline, Some(&msg))? {
             None => return Err(UsbError::NoAnswer),
             Some(FromDisplay::Hello {
-                device, provisioned, ..
+                device,
+                provisioned,
+                chip_id,
             }) => {
                 if device.protocol_version != PROTOCOL_VERSION {
                     return Err(UsbError::Incompatible(device.protocol_version));
                 }
-                return Ok(UsbDisplay { device, provisioned });
+                return Ok(UsbDisplay {
+                    device,
+                    provisioned,
+                    chip_code: chip_id.as_deref().and_then(ChipCode::parse),
+                });
             }
             // A late answer to an earlier session. Keep waiting for the hello.
             Some(_) => continue,

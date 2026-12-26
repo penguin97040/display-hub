@@ -731,6 +731,14 @@ pub fn from_install(e: &InstallError, port: &str) -> Guidance {
             ),
         ),
         InstallError::PortChanged => return port_changed(port, Kept::ButWifi),
+        // Lane A2 writes these words.
+        InstallError::WrongBoard { wanted, is } => (
+            format!("This isn't {wanted}"),
+            match is {
+                Some(is) => format!("This board was set up as {}, not {wanted}.", is.name),
+                None => format!("This isn't the board that was set up as {wanted}."),
+            },
+        ),
         InstallError::SecureDownload => (
             "This board is locked against USB installs".to_string(),
             "Its chip is in Secure Download Mode, so only its maker's own tools can install on it.".to_string(),

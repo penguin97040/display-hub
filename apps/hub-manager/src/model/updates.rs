@@ -17,8 +17,8 @@ use zeroize::Zeroizing;
 use super::{minutes, Busy, Confirm, EnrolStage, Model, Op, PackageSays, Refresh, Replaced, Route, Watch};
 use crate::field::{Field, FieldId};
 use crate::firmware::{
-    self, bundle_firmware, display_firmware, friendly_title, title_in_sentence, Bundled, CheckingIn,
-    DisplayFirmware, Loaded, Phase, Plan, Progress, ProgressCell, Signer, SignerKind,
+    self, bundle_firmware, display_firmware, friendly_title, title_in_sentence, BoardGuard, Bundled,
+    CheckingIn, DisplayFirmware, Loaded, Phase, Plan, Progress, ProgressCell, Signer, SignerKind,
 };
 use crate::forms::FormError;
 use crate::guidance::{self, signer_phrase, Guidance, Next, Tone};
@@ -71,6 +71,9 @@ pub struct InstallJob {
     pub watch: Watch,
     /// The id of the display on the hub that this one takes the place of.
     pub replaces: Option<String>,
+    /// What the board is checked against before it is erased, for an install started from a display's card.
+    /// `None` for Add a display, which nothing remembered ever stops.
+    pub guard: Option<BoardGuard>,
 }
 
 impl std::fmt::Debug for InstallJob {
@@ -1081,6 +1084,7 @@ impl Model {
             label,
             progress: progress.clone(),
             replaces: place.as_ref().map(|p| p.id.clone()),
+            guard: self.board_guard(),
         };
         let op = self.start_asked(
             Busy::Installing { port: port.clone() },
@@ -2511,6 +2515,7 @@ pub(super) mod tests {
                 firmware: None,
             },
             provisioned: false,
+            chip_code: None,
         }
     }
 
@@ -2524,6 +2529,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -2559,6 +2566,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Failed(refused),
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -2601,6 +2610,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Failed(refused()),
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -2623,6 +2634,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Unreachable,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -2668,6 +2681,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -2711,6 +2726,8 @@ pub(super) mod tests {
                 refresh: answered.then(|| m.last.clone().unwrap()),
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             };
             m.finish(Ok(installed), now);
             m.online
@@ -2737,6 +2754,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -2793,6 +2812,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -3845,6 +3866,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -4059,6 +4082,8 @@ pub(super) mod tests {
                     refresh: None,
                     label: MakerName::Unreachable,
                     grant: None,
+                    still_in_use: None,
+                    chip_code: None,
                 }),
                 now,
             );
@@ -4250,6 +4275,8 @@ pub(super) mod tests {
                     refresh: None,
                     label: MakerName::Done,
                     grant: None,
+                    still_in_use: None,
+                    chip_code: None,
                 }),
                 now,
             );
@@ -4283,6 +4310,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -4331,6 +4360,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: Some("g".into()),
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -4379,6 +4410,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -4402,6 +4435,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -4490,6 +4525,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -4612,6 +4649,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );
@@ -4655,6 +4694,8 @@ pub(super) mod tests {
             refresh: None,
             label: MakerName::Done,
             grant: None,
+            still_in_use: None,
+            chip_code: None,
         }
     }
 
@@ -4743,6 +4784,8 @@ pub(super) mod tests {
                 refresh: None,
                 label: MakerName::Done,
                 grant: None,
+                still_in_use: None,
+                chip_code: None,
             }),
             now,
         );

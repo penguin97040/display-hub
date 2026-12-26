@@ -4,10 +4,12 @@
 //! tested without hardware. The view's wording for these is in `guidance.rs`.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use firmware_package::{CheckedPackage, PackageError};
+use hub_client::usb::{ChipCode, UsbDisplay};
 use hub_core::api::{DisplayView, FirmwareOfferView, FirmwarePackageView, SignerView};
 use hub_protocol::firmware::{BundleFirmware, ReportReason};
 use hub_protocol::Timestamp;
@@ -861,6 +863,103 @@ pub struct BoardInfo {
     pub flash_bytes: u64,
     /// The chip only accepts its maker's signed loader commands (Secure Download Mode).
     pub secure_download: bool,
+    /// Which board it is, worked out from its chip, whatever firmware is on it.
+    pub chip_code: Option<ChipCode>,
+}
+
+/// What an install started from a display's own card checks the board against, before anything is erased: the
+/// codes remembered on this computer, which may be none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardGuard {
+    /// The name of the display it was started for.
+    name: String,
+    /// The code remembered for that display.
+    code: Option<ChipCode>,
+    /// The other displays on the hub whose codes are remembered.
+    others: Vec<(KnownDisplay, ChipCode)>,
+}
+
+/// A display on the hub that a board is remembered as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownDisplay {
+    pub id: String,
+    pub name: String,
+}
+
+/// Which display a board is, by the remembered codes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoardIs {
+    /// The one the install was started for.
+    Same,
+    /// Another one on the hub.
+    Another(KnownDisplay),
+    /// Not the one the install was started for, whose code is remembered, nor any other that is.
+    NotIt,
+    /// Nothing remembered says.
+    Unknown,
+}
+
+impl BoardGuard {
+    /// For an install started from the card of the display with this id. `displays` are those on the hub now,
+    /// and `codes` those remembered for that hub, by display id: one whose display has gone counts for nothing.
+    /// `None` if this display has gone itself.
+    pub fn new(
+        id: &str,
+        displays: &[DisplayView],
+        codes: Option<&BTreeMap<String, ChipCode>>,
+    ) -> Option<Self> {
+        let name = displays.iter().find(|d| d.id == id)?.name.clone();
+        let code_of = |id: &str| codes.and_then(|c| c.get(id)).cloned();
+        let others = displays.iter().filter(|d| d.id != id);
+        Some(Self {
+            name,
+            code: code_of(id),
+            others: others
+                .filter_map(|d| {
+                    let code = code_of(&d.id)?;
+                    let (id, name) = (d.id.clone(), d.name.clone());
+                    Some((KnownDisplay { id, name }, code))
+                })
+                .collect(),
+        })
+    }
+
+    /// Which display the board with this code is. The one place that decides it, for what is said before an
+    /// install and for the check in [`install`].
+    pub fn which(&self, code: Option<&ChipCode>) -> BoardIs {
+        let Some(code) = code else {
+            return BoardIs::Unknown;
+        };
+        if self.code.as_ref() == Some(code) {
+            return BoardIs::Same;
+        }
+        match self.others.iter().find(|(_, c)| c == code) {
+            Some((d, _)) => BoardIs::Another(d.clone()),
+            None if self.code.is_some() => BoardIs::NotIt,
+            None => BoardIs::Unknown,
+        }
+    }
+
+    /// Why an install on the board with this code must stop, if it must.
+    pub fn stops(&self, code: Option<&ChipCode>) -> Option<InstallError> {
+        let is = match self.which(code) {
+            BoardIs::Another(d) => Some(d),
+            BoardIs::NotIt => None,
+            BoardIs::Same | BoardIs::Unknown => return None,
+        };
+        Some(InstallError::WrongBoard {
+            wanted: self.name.clone(),
+            is,
+        })
+    }
+}
+
+/// The code to remember a display by, once `display` has answered `hello` after the install and taken its setup
+/// details: the one worked out from the chip, unless the display gives another. Its firmware then works its code
+/// out in a way of its own, and a later `hello` would seem to come from the wrong board.
+#[allow(dead_code)] // Not used yet.
+pub fn code_to_keep(from_chip: Option<ChipCode>, display: &UsbDisplay) -> Option<ChipCode> {
+    from_chip.filter(|c| display.chip_code.as_ref().is_none_or(|said| said == c))
 }
 
 /// A board went wrong, in kinds a person can act on.
@@ -973,6 +1072,14 @@ pub enum InstallError {
         found: u64,
     },
     SecureDownload,
+    /// By the remembered codes, the board isn't the display the install was started for. It was restarted, and
+    /// nothing was erased.
+    WrongBoard {
+        /// The name of the display the install was started for.
+        wanted: String,
+        /// The display it is remembered as. `None` if only the wanted one's code is remembered, and differs.
+        is: Option<KnownDisplay>,
+    },
     /// What is on the port isn't what was there when it was chosen. Nothing was opened.
     PortChanged,
 }
@@ -985,12 +1092,13 @@ impl InstallError {
 
 /// Installs a package on a board: connect to its loader, check the chip and flash size, erase the
 /// whole flash, write each part and then the app image at its offset, and restart into the new
-/// firmware, which lets go of the port. Nothing is written before both checks pass. Then `after`
-/// runs (provisioning), once the port is free.
+/// firmware, which lets go of the port. Nothing is written before the checks pass, `guard`'s among them.
+/// Then `after` runs (provisioning), once the port is free.
 pub fn install<T>(
     mut board: Box<dyn Board>,
     loaded: &Loaded,
     plan: &Plan,
+    guard: Option<&BoardGuard>,
     progress: &ProgressCell,
     after: impl FnOnce() -> T,
 ) -> Result<T, InstallError> {
@@ -1012,6 +1120,11 @@ pub fn install<T>(
     // The bootloader and partition table sit below 0x8000, which a locked loader won't write.
     if info.secure_download {
         return Err(InstallError::SecureDownload);
+    }
+    if let Some(stop) = guard.and_then(|g| g.stops(info.chip_code.as_ref())) {
+        // Out of its loader, or it would stay dark. Nothing was changed on it, whether or not that works.
+        let _ = board.restart();
+        return Err(stop);
     }
     progress.set(Step::Erasing);
     board.erase_all().map_err(|e| fail(e, true))?;
@@ -1794,6 +1907,7 @@ pub(crate) mod tests {
                         chip: chip.into(),
                         flash_bytes: flash,
                         secure_download: false,
+                        chip_code: None,
                     }),
                     fail_write: None,
                     log: log.clone(),
@@ -1847,7 +1961,7 @@ pub(crate) mod tests {
         let (board, log) = FakeBoard::new("esp32s3", 16 * 1024 * 1024);
         let progress = ProgressCell::default();
         let l = log.clone();
-        let r = install(Box::new(board), &loaded, &plan, &progress, || {
+        let r = install(Box::new(board), &loaded, &plan, None, &progress, || {
             l.lock().unwrap().push("provision".into());
             7
         });
@@ -1873,8 +1987,16 @@ pub(crate) mod tests {
     fn the_wrong_chip_or_too_little_flash_stops_before_anything_is_written() {
         let (loaded, _) = usb_package("esp32s3", false);
         let plan = Plan::of(&loaded.checked).unwrap();
-        let run =
-            |board: FakeBoard| install(Box::new(board), &loaded, &plan, &ProgressCell::default(), || ());
+        let run = |board: FakeBoard| {
+            install(
+                Box::new(board),
+                &loaded,
+                &plan,
+                None,
+                &ProgressCell::default(),
+                || (),
+            )
+        };
 
         let (board, log) = FakeBoard::new("esp32c3", 16 << 20);
         assert_eq!(
@@ -1899,6 +2021,7 @@ pub(crate) mod tests {
         let (mut board, log) = FakeBoard::new("esp32s3", 16 << 20);
         board.info = Ok(BoardInfo {
             secure_download: true,
+            chip_code: None,
             ..board.info.clone().unwrap()
         });
         assert_eq!(run(board), Err(InstallError::SecureDownload));
@@ -1923,9 +2046,14 @@ pub(crate) mod tests {
         let plan = Plan::of(&loaded.checked).unwrap();
         let (mut board, log) = FakeBoard::new("esp32s3", 16 << 20);
         board.fail_write = Some(BoardError::Lost("cable".into()));
-        let e = install(Box::new(board), &loaded, &plan, &ProgressCell::default(), || {
-            panic!("no provisioning after a failed write")
-        })
+        let e = install(
+            Box::new(board),
+            &loaded,
+            &plan,
+            None,
+            &ProgressCell::default(),
+            || panic!("no provisioning after a failed write"),
+        )
         .unwrap_err();
         assert!(e.erased());
         assert_eq!(

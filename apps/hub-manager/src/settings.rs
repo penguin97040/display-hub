@@ -7,6 +7,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use hub_client::usb::ChipCode;
 use hub_protocol::pairing::{fingerprint, hex};
 use hub_protocol::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,46 @@ impl SavedHub {
 /// The app copies none of them there by itself again.
 pub type OfficialCopied = BTreeMap<String, BTreeSet<String>>;
 
+/// The code of each display's board, by the hub's key (`spki_sha256`) and then by the display's id on that hub.
+pub type ChipCodes = BTreeMap<String, BTreeMap<String, ChipCode>>;
+
+/// Notes that this display is on the board with this code. A board is one display at most, so any other display
+/// of the same hub that had the code loses it.
+pub fn note_chip_code(codes: &mut ChipCodes, hub: &str, display: &str, code: &ChipCode) {
+    let of_hub = codes.entry(hub.into()).or_default();
+    of_hub.retain(|_, c| c != code);
+    of_hub.insert(display.into(), code.clone());
+}
+
+/// How [`ChipCodes`] are kept in the file. One that isn't a code is left out, and spoils nothing else.
+mod chip_codes {
+    use super::*;
+
+    type Kept<S> = BTreeMap<String, BTreeMap<String, S>>;
+
+    pub fn serialize<S: serde::Serializer>(codes: &ChipCodes, s: S) -> Result<S::Ok, S::Error> {
+        let kept: Kept<&str> = codes
+            .iter()
+            .map(|(hub, of_hub)| {
+                let of_hub = of_hub.iter().map(|(id, c)| (id.clone(), c.as_str()));
+                (hub.clone(), of_hub.collect())
+            })
+            .collect();
+        kept.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ChipCodes, D::Error> {
+        let kept = Kept::<String>::deserialize(d)?;
+        Ok(kept
+            .into_iter()
+            .map(|(hub, of_hub)| {
+                let read = |(id, c): (String, String)| ChipCode::parse(&c).map(|c| (id, c));
+                (hub, of_hub.into_iter().filter_map(read).collect())
+            })
+            .collect())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct FileV1 {
     version: u32,
@@ -75,6 +116,9 @@ struct FileV1 {
     /// Older files don't have this, and older versions of the app read past it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     official_copied: OfficialCopied,
+    /// The same goes for this.
+    #[serde(default, with = "chip_codes", skip_serializing_if = "BTreeMap::is_empty")]
+    chip_codes: ChipCodes,
 }
 
 /// Where settings live: `dir` if given (for testing), else the user's configuration folder.
@@ -118,14 +162,27 @@ pub fn load_guide_dismissed(dir: &Path) -> bool {
 /// Saves the paired hub. Forgetting it (`None`) also brings the setup guide back, for the next hub.
 pub fn save(dir: &Path, hub: Option<&SavedHub>) -> Result<(), String> {
     let guide_dismissed = hub.is_some() && load_guide_dismissed(dir);
-    // Which firmware each hub has had stays, so that pairing with one again brings back nothing removed.
-    write(dir, hub, guide_dismissed, load_official_copied(dir))
+    // Which firmware each hub has had stays, so that pairing with one again brings back nothing removed. The
+    // codes of a hub's displays are forgotten with that hub.
+    let mut codes = load_chip_codes(dir);
+    if hub.is_none() {
+        if let Ok(Some(old)) = load(dir) {
+            codes.remove(&old.spki_sha256);
+        }
+    }
+    write(dir, hub, guide_dismissed, load_official_copied(dir), codes)
 }
 
 /// Remembers whether the setup checklist was closed, keeping the paired hub as it is.
 pub fn save_guide_dismissed(dir: &Path, dismissed: bool) -> Result<(), String> {
     let hub = read(dir)?.and_then(|f| f.hub);
-    write(dir, hub.as_ref(), dismissed, load_official_copied(dir))
+    write(
+        dir,
+        hub.as_ref(),
+        dismissed,
+        load_official_copied(dir),
+        load_chip_codes(dir),
+    )
 }
 
 /// A missing or unreadable file has none. Then there is no paired hub to copy anything to either.
@@ -139,12 +196,27 @@ pub fn load_official_copied(dir: &Path) -> OfficialCopied {
 
 /// Remembers that this hub has had this official package.
 pub fn save_official_copied(dir: &Path, hub: &str, package: &str) -> Result<(), String> {
-    let (saved, dismissed, mut copied) = match read(dir)? {
-        Some(f) => (f.hub, f.guide_dismissed, f.official_copied),
+    let (saved, dismissed, mut copied, codes) = match read(dir)? {
+        Some(f) => (f.hub, f.guide_dismissed, f.official_copied, f.chip_codes),
         None => Default::default(),
     };
     copied.entry(hub.into()).or_default().insert(package.into());
-    write(dir, saved.as_ref(), dismissed, copied)
+    write(dir, saved.as_ref(), dismissed, copied, codes)
+}
+
+/// A missing or unreadable file has none.
+pub fn load_chip_codes(dir: &Path) -> ChipCodes {
+    read(dir).ok().flatten().map(|f| f.chip_codes).unwrap_or_default()
+}
+
+/// Remembers which board this display of this hub is on, as [`note_chip_code`] does.
+pub fn save_chip_code(dir: &Path, hub: &str, display: &str, code: &ChipCode) -> Result<(), String> {
+    let (saved, dismissed, copied, mut codes) = match read(dir)? {
+        Some(f) => (f.hub, f.guide_dismissed, f.official_copied, f.chip_codes),
+        None => Default::default(),
+    };
+    note_chip_code(&mut codes, hub, display, code);
+    write(dir, saved.as_ref(), dismissed, copied, codes)
 }
 
 /// Writes atomically, so a crash leaves the old file or the new one.
@@ -153,6 +225,7 @@ fn write(
     hub: Option<&SavedHub>,
     guide_dismissed: bool,
     official_copied: OfficialCopied,
+    chip_codes: ChipCodes,
 ) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("couldn't save settings in {}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(fail)?;
@@ -163,6 +236,7 @@ fn write(
         hub: hub.cloned(),
         guide_dismissed,
         official_copied,
+        chip_codes,
     })
     .expect("serialises");
     write_then_rename(&owner_only(), &tmp, &path, &body).map_err(fail)

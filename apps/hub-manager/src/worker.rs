@@ -648,6 +648,13 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 .map_err(Failure::Settings)?;
             Ok(Outcome::OfficialSaved)
         }
+        Op::SaveChipCode { hub, display, code } => {
+            let dir = ctx.settings_dir.clone();
+            blocking(move || settings::save_chip_code(&dir, &hub, &display, &code))
+                .await
+                .map_err(Failure::Settings)?;
+            Ok(Outcome::ChipCodeSaved)
+        }
         Op::SendUsb {
             port,
             listed,
@@ -823,6 +830,8 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 refresh: refresh_after(&s).await,
                 label,
                 grant,
+                still_in_use: None,
+                chip_code: None,
             })
         }
     }
@@ -840,7 +849,15 @@ fn install_on<T>(
     if now != job.listed {
         return Err(InstallError::PortChanged);
     }
-    firmware::install(boards(&job.port), &job.loaded, &job.plan, &job.progress, after)
+    let guard = job.guard.as_ref();
+    firmware::install(
+        boards(&job.port),
+        &job.loaded,
+        &job.plan,
+        guard,
+        &job.progress,
+        after,
+    )
 }
 
 fn list_ports() -> Vec<PortInfo> {
@@ -1312,6 +1329,7 @@ mod tests {
                 firmware: None,
             },
             provisioned: false,
+            chip_code: None,
         };
         let loaded = crate::firmware::tests::usb_package("esp32s3", false).0;
         let (mut m, _) = crate::model::tests::connected(vec![]);
@@ -2491,6 +2509,7 @@ mod install_tests {
                 chip: "esp32s3".into(),
                 flash_bytes: 16 << 20,
                 secure_download: false,
+                chip_code: None,
             })
         }
         fn erase_all(&mut self) -> Result<(), BoardError> {

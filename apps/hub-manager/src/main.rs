@@ -123,6 +123,7 @@ fn main() {
     };
     let guide_dismissed = settings::load_guide_dismissed(&dir);
     let copied = settings::load_official_copied(&dir);
+    let codes = settings::load_chip_codes(&dir);
     let imported = templates_store::load(&dir);
     let ctx = worker::Ctx::new(
         Arc::new(os_secrets::OsStore {
@@ -136,6 +137,7 @@ fn main() {
         // Opening the window to see that it opens must copy nothing to a hub.
         .with_bundled(firmware::bundled().filter(|_| !smoke_test))
         .with_official_copied(copied)
+        .with_chip_codes(codes)
         .with_imported(imported);
     if problem.is_some() {
         // It says to pair again: there was a hub.

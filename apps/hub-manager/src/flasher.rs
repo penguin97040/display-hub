@@ -210,6 +210,7 @@ impl Board for EspBoard {
             chip: info.chip.to_string().to_lowercase(),
             flash_bytes: u64::from(info.flash_size.size()),
             secure_download,
+            chip_code: None,
         })
     }
 
