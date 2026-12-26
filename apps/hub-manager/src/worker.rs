@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hub_client::usb::{UsbDisplay, UsbError};
+use hub_client::usb::{ChipCode, UsbDisplay, UsbError};
 use hub_client::HubClient;
-use hub_core::api::{NewPage, PageContentInput};
+use hub_core::api::{DisplayView, EnrolmentGrant, NewPage, PageContentInput};
 use hub_core::{Clock, Source, SystemClock};
 use hub_protocol::pairing::hex;
 use hub_protocol::provisioning::Bundle;
@@ -404,23 +404,56 @@ fn send_after_install(
     }
 }
 
+/// The display on the hub whose place `job` is to take. `None` if it takes none, if that display has gone, or if
+/// the hub couldn't be asked.
+async fn old_display(s: &Session, job: &InstallJob) -> Option<DisplayView> {
+    let id = job.replaces.as_ref()?;
+    let displays = s.client.displays(&s.token).await.ok()?;
+    displays.into_iter().find(|d| d.id == *id)
+}
+
+/// The name of a display that has checked in between these two looks at it. Both times are the hub's own.
+fn in_use_since(before: &DisplayView, after: DisplayView) -> Option<String> {
+    (after.last_seen_at != before.last_seen_at).then_some(after.name)
+}
+
+/// What came of [`provision_installed`].
+struct Provisioned {
+    after: AfterFlash,
+    /// The id of the setup code, if the hub gave one.
+    grant: Option<String>,
+    /// The display whose place wasn't taken after all, by name, as it is still in use.
+    still_in_use: Option<String>,
+}
+
 /// The provisioning half of a first install, once the board has restarted and the port is free:
-/// setup details from the hub, with the package's keys, sent over USB. Also gives the id of their setup code,
-/// if the hub gave one.
+/// setup details from the hub, with the package's keys, sent over USB. `before` is what the hub said, before the
+/// install, of the display whose place this one is to take.
 fn provision_installed(
     rt: &tokio::runtime::Handle,
     s: &Session,
     ports: &dyn Ports,
     job: &InstallJob,
-) -> (AfterFlash, Option<String>) {
+    before: Option<&DisplayView>,
+) -> Provisioned {
     job.watch.begin(Moment::of(Instant::now()));
-    let grant = match rt.block_on(
-        s.client
-            .new_enrolment(&s.token, &job.name, job.replaces.as_deref()),
-    ) {
-        Ok(g) => g,
-        Err(e) => return (AfterFlash::Hub(e), None),
+    // The one installed on has been in its loader or blank since, so one that checks in is another board.
+    let still_in_use = before.and_then(|before| in_use_since(before, rt.block_on(old_display(s, job))?));
+    let replaces = job.replaces.as_deref().filter(|_| still_in_use.is_none());
+    let (after, grant) = match rt.block_on(s.client.new_enrolment(&s.token, &job.name, replaces)) {
+        Ok(grant) => send_grant(ports, job, grant),
+        Err(e) => (AfterFlash::Hub(e), None),
     };
+    Provisioned {
+        after,
+        grant,
+        still_in_use,
+    }
+}
+
+/// Makes setup details of what the hub gave and sends them. Also gives the id of their setup code, if the hub gave
+/// one.
+fn send_grant(ports: &dyn Ports, job: &InstallJob, grant: EnrolmentGrant) -> (AfterFlash, Option<String>) {
     let code = grant.id.clone();
     let mut bundle =
         match hub_client::provisioning::bundle(&grant, job.hosts.clone(), job.hub_port, job.wifi.clone()) {
@@ -805,14 +838,27 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
             let (boards, ports) = (ctx.boards.clone(), ctx.ports.clone());
             let rt = tokio::runtime::Handle::current();
             let session = s.clone();
-            let (after, job) = blocking(move || {
-                let after = install_on(&boards, &*ports, &job, || {
-                    provision_installed(&rt, &session, &*ports, &job)
+            let (done, job) = blocking(move || {
+                // As late as can be: if the board is that display after all, it may check in until it is put
+                // into its loader, and would then be taken for another.
+                let before = rt.block_on(old_display(&session, &job));
+                let done = install_on(&boards, &*ports, &job, |chip_code| {
+                    let done = provision_installed(&rt, &session, &*ports, &job, before.as_ref());
+                    (done, chip_code)
                 });
-                (after, job)
+                (done, job)
             })
             .await;
-            let (after, grant) = after.map_err(Failure::Install)?;
+            let (done, chip_code) = done.map_err(Failure::Install)?;
+            let Provisioned {
+                after,
+                grant,
+                still_in_use,
+            } = done;
+            let chip_code = match &after {
+                AfterFlash::Sent(display) => firmware::code_to_keep(chip_code, display),
+                _ => chip_code,
+            };
             // The owner's name for the maker's key, after any install the hub can be told about,
             // whether or not the setup details went: the hub keeps it by key id, so it is harmless
             // before a display trusts the key. A failure here doesn't undo the install: the model
@@ -830,20 +876,20 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 refresh: refresh_after(&s).await,
                 label,
                 grant,
-                still_in_use: None,
-                chip_code: None,
+                still_in_use,
+                chip_code,
             })
         }
     }
 }
 
-/// Installs firmware on the port of `job`, then runs `after`. Nothing is opened if what is on that port isn't
-/// what was there when it was chosen.
+/// Installs firmware on the port of `job`, then runs `after` with the code of the board. Nothing is opened
+/// if what is on that port isn't what was there when it was chosen.
 fn install_on<T>(
     boards: &Boards,
     ports: &dyn Ports,
     job: &InstallJob,
-    after: impl FnOnce() -> T,
+    after: impl FnOnce(Option<ChipCode>) -> T,
 ) -> Result<T, InstallError> {
     let now = ports.list().into_iter().find(|p| p.name == job.port);
     if now != job.listed {
@@ -1018,6 +1064,7 @@ mod tests {
     use hub_protocol::pairing::PairingString;
 
     use super::*;
+    use crate::firmware::tests::FakeBoard;
     use crate::forms::{ContentEdit, Input, Shape};
     use crate::guidance::Next;
     use crate::model::{EnrolStage, Model, Outcome, Replaced};
@@ -1155,7 +1202,7 @@ mod tests {
         // The last moment before it is erased.
         for on in [None, Some("printer")] {
             let boards: Boards = Arc::new(|_: &str| panic!("the port is opened"));
-            let after = install_on(&boards, &Swapped(on), &job, || ());
+            let after = install_on(&boards, &Swapped(on), &job, |_| ());
             assert_eq!(after, Err(InstallError::PortChanged));
         }
         m.finish(Err(Failure::Install(InstallError::PortChanged)), now);
@@ -1172,7 +1219,7 @@ mod tests {
             seen.store(true, std::sync::atomic::Ordering::Relaxed);
             Box::new(NoBoard)
         });
-        assert!(install_on(&boards, &Swapped(Some("board")), &job, || ()).is_err());
+        assert!(install_on(&boards, &Swapped(Some("board")), &job, |_| ()).is_err());
         assert!(opened.load(std::sync::atomic::Ordering::Relaxed));
     }
 
@@ -1242,6 +1289,304 @@ mod tests {
         assert_eq!(m.online, Some(false));
         assert_eq!(m.enrol.stage, crate::model::EnrolStage::Form);
         assert_eq!(m.enrol.password.text, "correct horse", "as the notice says");
+    }
+
+    /// A board that does something while it is being erased.
+    struct Meanwhile {
+        board: FakeBoard,
+        does: Box<dyn Fn() + Send>,
+    }
+
+    impl Board for Meanwhile {
+        fn connect(&mut self) -> Result<firmware::BoardInfo, firmware::BoardError> {
+            self.board.connect()
+        }
+        fn erase_all(&mut self) -> Result<(), firmware::BoardError> {
+            (self.does)();
+            self.board.erase_all()
+        }
+        fn write(
+            &mut self,
+            offset: u32,
+            bytes: &[u8],
+            progress: &mut dyn FnMut(u64),
+        ) -> Result<(), firmware::BoardError> {
+            self.board.write(offset, bytes, progress)
+        }
+        fn restart(self: Box<Self>) -> Result<(), firmware::BoardError> {
+            Box::new(self.board).restart()
+        }
+    }
+
+    /// COM5 with the board on it, until it has restarted and been seen once more. Then it is something else, so
+    /// that nothing is ever sent, and no real port is opened.
+    struct ThenGone {
+        log: Arc<Mutex<Vec<String>>>,
+        looks: AtomicUsize,
+    }
+
+    impl Ports for ThenGone {
+        fn list(&self) -> Vec<PortInfo> {
+            let restarted = self.log.lock().unwrap().contains(&"restart".to_string());
+            let gone = restarted && self.looks.fetch_add(1, Ordering::Relaxed) > 0;
+            Swapped(Some(if gone { "printer" } else { "board" })).list()
+        }
+        fn hello(&self, _: &str) -> Result<UsbDisplay, UsbError> {
+            Err(UsbError::NoAnswer)
+        }
+    }
+
+    /// Whether any file in this folder, or in one inside it, holds this text.
+    fn holds(dir: &Path, text: &str) -> bool {
+        std::fs::read_dir(dir).unwrap().any(|e| {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                return holds(&path, text);
+            }
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            bytes.windows(text.len()).any(|w| w == text.as_bytes())
+        })
+    }
+
+    /// What Desk, whose place is to be taken, does while a board is being installed on.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Desk {
+        /// It checks in while another board is being installed on.
+        ChecksIn,
+        Quiet,
+        /// Another computer removes it meanwhile.
+        Removed,
+        /// The hub stops answering meanwhile.
+        HubAway,
+        /// Its board is remembered, and isn't the one on the port.
+        AnotherBoard,
+    }
+
+    /// Reinstalls Desk against a hub of its own, and checks what came of it.
+    async fn reinstall_while(case: Desk) {
+        let code = |last: u8| ChipCode::of_mac(&[2, 0, 0, 0, 0, last]);
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::parse("2026-11-10T20:00:00Z");
+        let hub = hubd::open_hub(
+            hubd::config::Config {
+                data_dir: dir.path().join("hub"),
+                ..Default::default()
+            },
+            Arc::new(clock.clone()),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pairing = PairingString {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            spki_sha256: hub.identity.spki_sha256,
+            secret: hub.new_admin_pairing("test").unwrap(),
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(hubd::serve_https(hub.clone(), listener, async {
+            let _ = rx.await;
+        }));
+        let stop = Arc::new(Mutex::new(Some((tx, server))));
+
+        let (mut fake, log) = FakeBoard::new("esp32s3", 16 << 20);
+        fake.info.as_mut().unwrap().chip_code = Some(code(1));
+        let board: Arc<Mutex<Option<Box<dyn Board>>>> = Arc::default();
+        let on_port = board.clone();
+        let ctx = Ctx::with_boards(
+            Arc::new(MemoryStore::default()),
+            dir.path().join("pc"),
+            Arc::new(move |_: &str| on_port.lock().unwrap().take().expect("opened once")),
+            Arc::new(ThenGone {
+                log: log.clone(),
+                looks: AtomicUsize::new(0),
+            }),
+        );
+        let mut m = Model::new(None, "Study");
+        m.pairing.set(&pairing.encode());
+        let op = m.submit_pairing();
+        run(&mut m, &ctx, op).await;
+        m.open_enrol();
+        m.enrol.ssid.set("Home");
+        let op = m.create_setup();
+        run(&mut m, &ctx, op).await;
+        let mut bundle = m.enrol.bundle.clone().expect("a bundle");
+        bundle.hub.hosts.retain(|h| h == "127.0.0.1");
+        let desk = paired::enrol(&bundle, &dir.path().join("desk")).await.unwrap();
+        paired::snapshot(&desk).await.unwrap();
+        let old = desk.device_id.clone();
+        let op = m.refresh();
+        run(&mut m, &ctx, op).await;
+        m.close_enrol();
+
+        m.open_install();
+        let loaded = crate::firmware::tests::usb_package("esp32s3", false).0;
+        m.finish(Ok(Outcome::PackageLoaded(Box::new(loaded))), Instant::now());
+        m.enrol.ports = Swapped(Some("board")).list();
+        m.enrol.ssid.set("Home");
+        m.ask_install("COM5");
+        let Some(Op::Install(mut job)) = m.confirm_yes() else {
+            panic!("an install")
+        };
+        job.replaces = Some(old.clone());
+        job.hosts = vec!["127.0.0.1".into()];
+        let desks = if case == Desk::AnotherBoard { 2 } else { 1 };
+        let codes = [(old.clone(), code(desks))].into();
+        job.guard = firmware::BoardGuard::new(&old, m.displays(), Some(&codes));
+        assert!(job.guard.is_some());
+        let op = Op::Install(job);
+        assert!(!format!("{op:?}").contains(code(desks).as_str()));
+
+        // It last checked in a while before the install, by the hub's clock.
+        clock.advance(60);
+        let rt = tokio::runtime::Handle::current();
+        let (session, id, stop_hub) = (ctx.session().unwrap(), old.clone(), stop.clone());
+        let does = Box::new(move || match case {
+            Desk::ChecksIn => {
+                rt.block_on(paired::snapshot(&desk)).unwrap();
+            }
+            Desk::Removed => {
+                let removed = session.client.revoke_display(&session.token, &id);
+                rt.block_on(removed).unwrap();
+            }
+            Desk::HubAway => {
+                let (tx, server) = stop_hub.lock().unwrap().take().unwrap();
+                let _ = tx.send(());
+                rt.block_on(server).unwrap().unwrap();
+            }
+            Desk::Quiet | Desk::AnotherBoard => {}
+        });
+        *board.lock().unwrap() = Some(Box::new(Meanwhile { board: fake, does }));
+
+        let ended = execute(ctx.clone(), op).await;
+        let log = log.lock().unwrap().clone();
+        if case == Desk::AnotherBoard {
+            assert!(
+                matches!(&ended, Err(Failure::Install(InstallError::WrongBoard { wanted, is: None })) if wanted == "Desk"),
+                "{ended:?}"
+            );
+            assert_eq!(log, ["connect", "restart", "port closed"]);
+        } else {
+            assert!(!format!("{ended:?}").contains(code(1).as_str()));
+            let Ok(Outcome::Installed {
+                after,
+                still_in_use,
+                chip_code,
+                ..
+            }) = ended
+            else {
+                panic!("{case:?}: {ended:?}")
+            };
+            assert_eq!(chip_code, Some(code(1)));
+            let in_use = (case == Desk::ChecksIn).then_some("Desk");
+            assert_eq!(still_in_use.as_deref(), in_use, "{case:?}");
+            match after {
+                AfterFlash::Hub(e) => assert!(case == Desk::HubAway && e.is_connection(), "{e:?}"),
+                AfterFlash::Usb { error: None, bundle } => {
+                    // The display joins with them: beside Desk if that is in use, or else in its place.
+                    paired::enrol(&bundle, &dir.path().join("new")).await.unwrap();
+                    let s = ctx.session().unwrap();
+                    let now = s.client.displays(&s.token).await.unwrap();
+                    assert_eq!(
+                        now.iter().any(|d| d.id == old),
+                        case == Desk::ChecksIn,
+                        "{case:?}"
+                    );
+                    assert_eq!(now.len(), if case == Desk::ChecksIn { 2 } else { 1 }, "{case:?}");
+                }
+                other => panic!("{case:?}: {other:?}"),
+            }
+        }
+        let running = stop.lock().unwrap().take();
+        if let Some((tx, server)) = running {
+            let _ = tx.send(());
+            server.await.unwrap().unwrap();
+        }
+        // The hub never hears of a code.
+        assert!(holds(&dir.path().join("hub"), "Desk"), "it is there to be found");
+        for c in [code(1), code(2)] {
+            assert!(!holds(&dir.path().join("hub"), c.as_str()), "{case:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reinstall_takes_a_place_only_from_a_display_that_has_gone_quiet() {
+        tokio::join!(
+            reinstall_while(Desk::ChecksIn),
+            reinstall_while(Desk::Quiet),
+            reinstall_while(Desk::Removed),
+            reinstall_while(Desk::HubAway),
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reinstall_of_another_board_never_reaches_the_hub_or_the_erase() {
+        reinstall_while(Desk::AnotherBoard).await;
+    }
+
+    #[test]
+    fn only_the_hubs_own_times_say_that_a_display_is_in_use() {
+        let seen = |at: Option<&str>| -> DisplayView {
+            serde_json::from_value(serde_json::json!({
+                "id": "d", "name": "Desk", "enrolled_at": "2020-01-01T00:00:00Z", "last_seen_at": at,
+            }))
+            .unwrap()
+        };
+        // Far from this computer's clock, as a hub that has lost its own may be.
+        let (first, later) = (Some("2020-01-01T00:00:10Z"), Some("2020-01-01T00:00:11Z"));
+        let in_use = |before, after| in_use_since(&seen(before), seen(after));
+        assert_eq!(in_use(first, later).as_deref(), Some("Desk"));
+        assert_eq!(in_use(None, first).as_deref(), Some("Desk"));
+        assert_eq!(in_use(first, first), None);
+        assert_eq!(in_use(None, None), None);
+    }
+
+    #[test]
+    fn a_code_isnt_shown_by_what_carries_it() {
+        let code = ChipCode::of_mac(&[2, 0, 0, 0, 0, 1]);
+        let display = UsbDisplay {
+            device: hub_protocol::device::DeviceInfo {
+                device_type: "desk".into(),
+                firmware_version: "1.0.0".into(),
+                hardware_revision: "x".into(),
+                protocol_version: 1,
+                firmware: None,
+            },
+            provisioned: true,
+            chip_code: Some(code.clone()),
+        };
+        let save = Op::SaveChipCode {
+            hub: "h".into(),
+            display: "d".into(),
+            code: code.clone(),
+        };
+        let probe = PortNews::Probe {
+            port: "COM5".into(),
+            said: Ok(display.clone()),
+        };
+        for said in [
+            format!("{save:?}"),
+            format!("{probe:?}"),
+            format!("{:?}", Outcome::Sent(display)),
+        ] {
+            assert!(
+                said.contains("ChipCode(..)") && !said.contains(code.as_str()),
+                "{said}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_saved_code_is_there_when_the_app_starts_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(Arc::new(MemoryStore::default()), dir.path().into());
+        let code = ChipCode::of_mac(&[2, 0, 0, 0, 0, 1]);
+        let op = Op::SaveChipCode {
+            hub: "h".into(),
+            display: "d".into(),
+            code: code.clone(),
+        };
+        assert!(matches!(execute(ctx, op).await, Ok(Outcome::ChipCodeSaved)));
+        assert_eq!(settings::load_chip_codes(dir.path())["h"]["d"], code);
     }
 
     #[tokio::test]

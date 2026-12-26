@@ -957,7 +957,6 @@ impl BoardGuard {
 /// The code to remember a display by, once `display` has answered `hello` after the install and taken its setup
 /// details: the one worked out from the chip, unless the display gives another. Its firmware then works its code
 /// out in a way of its own, and a later `hello` would seem to come from the wrong board.
-#[allow(dead_code)] // Not used yet.
 pub fn code_to_keep(from_chip: Option<ChipCode>, display: &UsbDisplay) -> Option<ChipCode> {
     from_chip.filter(|c| display.chip_code.as_ref().is_none_or(|said| said == c))
 }
@@ -1093,14 +1092,14 @@ impl InstallError {
 /// Installs a package on a board: connect to its loader, check the chip and flash size, erase the
 /// whole flash, write each part and then the app image at its offset, and restart into the new
 /// firmware, which lets go of the port. Nothing is written before the checks pass, `guard`'s among them.
-/// Then `after` runs (provisioning), once the port is free.
+/// Then `after` runs (provisioning), once the port is free, with the code of the board.
 pub fn install<T>(
     mut board: Box<dyn Board>,
     loaded: &Loaded,
     plan: &Plan,
     guard: Option<&BoardGuard>,
     progress: &ProgressCell,
-    after: impl FnOnce() -> T,
+    after: impl FnOnce(Option<ChipCode>) -> T,
 ) -> Result<T, InstallError> {
     let fail = |error: BoardError, erased: bool| InstallError::Board { error, erased };
     progress.set(Step::Connecting);
@@ -1155,7 +1154,7 @@ pub fn install<T>(
     progress.set(Step::Restarting);
     board.restart().map_err(|e| fail(e, erased))?;
     progress.set(Step::SettingUp);
-    Ok(after())
+    Ok(after(info.chip_code))
 }
 
 #[cfg(test)]
@@ -1895,6 +1894,7 @@ pub(crate) mod tests {
     pub(crate) struct FakeBoard {
         pub info: Result<BoardInfo, BoardError>,
         pub fail_write: Option<BoardError>,
+        pub fail_restart: bool,
         pub log: Arc<Mutex<Vec<String>>>,
     }
 
@@ -1910,6 +1910,7 @@ pub(crate) mod tests {
                         chip_code: None,
                     }),
                     fail_write: None,
+                    fail_restart: false,
                     log: log.clone(),
                 },
                 log,
@@ -1944,7 +1945,10 @@ pub(crate) mod tests {
         }
         fn restart(self: Box<Self>) -> Result<(), BoardError> {
             self.log.lock().unwrap().push("restart".into());
-            Ok(())
+            match self.fail_restart {
+                true => Err(BoardError::Lost("cable".into())),
+                false => Ok(()),
+            }
         }
     }
 
@@ -1961,7 +1965,7 @@ pub(crate) mod tests {
         let (board, log) = FakeBoard::new("esp32s3", 16 * 1024 * 1024);
         let progress = ProgressCell::default();
         let l = log.clone();
-        let r = install(Box::new(board), &loaded, &plan, None, &progress, || {
+        let r = install(Box::new(board), &loaded, &plan, None, &progress, |_| {
             l.lock().unwrap().push("provision".into());
             7
         });
@@ -1994,7 +1998,7 @@ pub(crate) mod tests {
                 &plan,
                 None,
                 &ProgressCell::default(),
-                || (),
+                |_| (),
             )
         };
 
@@ -2052,7 +2056,7 @@ pub(crate) mod tests {
             &plan,
             None,
             &ProgressCell::default(),
-            || panic!("no provisioning after a failed write"),
+            |_| panic!("no provisioning after a failed write"),
         )
         .unwrap_err();
         assert!(e.erased());
@@ -2060,5 +2064,122 @@ pub(crate) mod tests {
             *log.lock().unwrap(),
             ["connect", "erase", "write 0x0 300 1", "port closed"]
         );
+    }
+
+    fn code(last: u8) -> ChipCode {
+        ChipCode::of_mac(&[2, 0, 0, 0, 0, last])
+    }
+
+    /// A reinstall started from Desk's card, with Kitchen on the hub too, and these codes remembered.
+    fn from_desks_card(codes: &[(&str, u8)]) -> BoardGuard {
+        let mut kitchen = display(None, "1.0.0", None);
+        (kitchen.id, kitchen.name) = ("k".into(), "Kitchen".into());
+        let displays = [display(None, "1.0.0", None), kitchen];
+        let codes = codes.iter().map(|(id, c)| (id.to_string(), code(*c))).collect();
+        BoardGuard::new("d", &displays, Some(&codes)).unwrap()
+    }
+
+    fn kitchen() -> KnownDisplay {
+        KnownDisplay {
+            id: "k".into(),
+            name: "Kitchen".into(),
+        }
+    }
+
+    #[test]
+    fn a_board_is_told_by_the_codes_of_displays_still_on_the_hub() {
+        let which = |codes: &[(&str, u8)], board: Option<u8>| {
+            let board = board.map(code);
+            from_desks_card(codes).which(board.as_ref())
+        };
+        assert_eq!(which(&[("d", 1), ("k", 2)], Some(1)), BoardIs::Same);
+        assert_eq!(which(&[("d", 1), ("k", 2)], Some(2)), BoardIs::Another(kitchen()));
+        assert_eq!(which(&[("k", 2)], Some(2)), BoardIs::Another(kitchen()));
+        assert_eq!(which(&[("d", 1), ("k", 2)], Some(3)), BoardIs::NotIt);
+        assert_eq!(
+            which(&[("k", 2)], Some(3)),
+            BoardIs::Unknown,
+            "Desk's isn't known"
+        );
+        assert_eq!(which(&[], Some(1)), BoardIs::Unknown);
+        assert_eq!(which(&[("d", 1), ("k", 2)], None), BoardIs::Unknown);
+        // One whose display has gone from the hub counts for nothing.
+        assert_eq!(which(&[("gone", 3)], Some(3)), BoardIs::Unknown);
+        assert_eq!(which(&[("d", 1), ("gone", 3)], Some(3)), BoardIs::NotIt);
+        let displays = [display(None, "1.0.0", None)];
+        assert_eq!(BoardGuard::new("gone", &displays, None), None);
+        assert!(BoardGuard::new("d", &displays, None).is_some());
+    }
+
+    #[test]
+    fn the_wrong_board_is_restarted_and_nothing_on_it_is_erased() {
+        let (loaded, _) = usb_package("esp32s3", false);
+        let plan = Plan::of(&loaded.checked).unwrap();
+        // Known as Kitchen, or only known not to be Desk.
+        for (board_code, is) in [(2, Some(kitchen())), (3, None)] {
+            for fail_restart in [false, true] {
+                let guard = from_desks_card(&[("d", 1), ("k", 2)]);
+                let (mut board, log) = FakeBoard::new("esp32s3", 16 << 20);
+                board.info.as_mut().unwrap().chip_code = Some(code(board_code));
+                board.fail_restart = fail_restart;
+                let progress = ProgressCell::default();
+                let e = install(Box::new(board), &loaded, &plan, Some(&guard), &progress, |_| {
+                    panic!("nothing is set up on the wrong board")
+                })
+                .unwrap_err();
+                assert_eq!(
+                    e,
+                    InstallError::WrongBoard {
+                        wanted: "Desk".into(),
+                        is: is.clone()
+                    }
+                );
+                assert!(!e.erased());
+                assert_eq!(*log.lock().unwrap(), ["connect", "restart", "port closed"]);
+                assert_eq!(
+                    progress.get().step,
+                    Step::Connecting,
+                    "it never said it was erasing"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_right_board_and_one_nothing_is_known_of_are_installed_on() {
+        let (loaded, _) = usb_package("esp32s3", false);
+        let plan = Plan::of(&loaded.checked).unwrap();
+        let known = || Some(from_desks_card(&[("d", 1), ("k", 2)]));
+        for (guard, board_code) in [
+            (known(), Some(1)),
+            // The chip gave no address.
+            (known(), None),
+            (Some(from_desks_card(&[("k", 2)])), Some(3)),
+            (Some(from_desks_card(&[])), Some(1)),
+            // Add a display: Kitchen's own board is no reason to stop.
+            (None, Some(2)),
+        ] {
+            let (mut board, log) = FakeBoard::new("esp32s3", 16 << 20);
+            let board_code = board_code.map(code);
+            board.info.as_mut().unwrap().chip_code = board_code.clone();
+            let progress = ProgressCell::default();
+            let after = install(Box::new(board), &loaded, &plan, guard.as_ref(), &progress, |c| c);
+            assert_eq!(after, Ok(board_code), "the code of the board goes on: {guard:?}");
+            assert!(log.lock().unwrap().contains(&"erase".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_code_is_kept_only_if_the_display_gives_no_other() {
+        let says = |chip_code: Option<u8>| UsbDisplay {
+            device: display(None, "1.0.0", None).device.unwrap(),
+            provisioned: false,
+            chip_code: chip_code.map(code),
+        };
+        assert_eq!(code_to_keep(Some(code(1)), &says(Some(1))), Some(code(1)));
+        assert_eq!(code_to_keep(Some(code(1)), &says(None)), Some(code(1)));
+        assert_eq!(code_to_keep(Some(code(1)), &says(Some(2))), None);
+        // Nothing says that a display's own is made the same way.
+        assert_eq!(code_to_keep(None, &says(Some(1))), None);
     }
 }

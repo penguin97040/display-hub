@@ -5,7 +5,7 @@
 //! a blocking thread.
 //!
 //! The framing is in `docs/protocol-v1.md`, "Over USB"; `display-simulator usb` is the reference
-//! display for it. Real firmware speaking it hasn't been tried yet.
+//! display for it.
 
 use std::io::{ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
@@ -75,8 +75,9 @@ pub enum UsbError {
     #[error("the display uses version {0} of the way the app and a display talk, which this app doesn't")]
     Incompatible(u32),
     #[error(
-        "the display is already set up. To point it at this hub, hold its BOOT button for 10 seconds, \
-         which clears its settings, then try again."
+        "the display is already set up. To point it at this hub, clear its settings, then try again. With \
+         official Display firmware, holding its BOOT button for 10 seconds clears them. With another \
+         maker's, follow the maker's instructions."
     )]
     AlreadyProvisioned,
     #[error("the display refused the setup details: {0}")]
@@ -134,7 +135,7 @@ impl<P: Read + Write> Conn<'_, P> {
                     Line::Json(s) => {
                         // Any message, even a late one from an earlier session, shows the port is read.
                         self.answered = true;
-                        return Ok(Some(serde_json::from_str(&s).map_err(|_| UsbError::Unexpected)?));
+                        return Ok(Some(read_answer(&s)?));
                     }
                     Line::Overlong => return Err(UsbError::Unexpected),
                 }
@@ -163,6 +164,20 @@ impl<P: Read + Write> Conn<'_, P> {
             }
         }
     }
+}
+
+/// One answer from a display. A `chip_id` that isn't even text spoils nothing else, as [`ChipCode::parse`] sees to
+/// for any other that isn't a code.
+fn read_answer(line: &str) -> Result<FromDisplay, UsbError> {
+    let without = || {
+        let mut v: serde_json::Value = serde_json::from_str(line).ok()?;
+        v.as_object_mut()?.remove("chip_id")?;
+        serde_json::from_value(v).ok()
+    };
+    serde_json::from_str(line)
+        .ok()
+        .or_else(without)
+        .ok_or(UsbError::Unexpected)
 }
 
 fn port_error(e: std::io::Error) -> UsbError {
@@ -295,6 +310,73 @@ mod tests {
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn a_code_is_worked_out_as_the_firmware_does_and_never_shown() {
+        // Worked out apart from the app: the start of SHA-256("display-hub chip id\0" + the address).
+        for (last, code) in [(1, "b57a0520211e51e5"), (2, "6df2fcb2a7b2d392")] {
+            let made = ChipCode::of_mac(&[2, 0, 0, 0, 0, last]);
+            assert_eq!(made.as_str(), code);
+            assert_eq!(ChipCode::parse(code), Some(made.clone()));
+            assert_eq!(format!("{made:?}"), "ChipCode(..)");
+        }
+        for wrong in [
+            "",
+            "b57a0520211e51e",
+            "b57a0520211e51e55",
+            "B57A0520211E51E5",
+            "b57a0520211e51eg",
+            " 57a0520211e51e5",
+            "ééééééé5a",
+        ] {
+            assert_eq!(ChipCode::parse(wrong), None, "{wrong:?}");
+        }
+    }
+
+    /// This compiles only while a code can't be serialised, so none can be put in a request to a hub: with
+    /// `Serialize`, which of the two traits is meant couldn't be told.
+    #[test]
+    fn a_code_cant_be_put_in_a_request() {
+        trait Unclear<A> {
+            fn is_clear() {}
+        }
+        struct Serialises;
+        impl<T> Unclear<()> for T {}
+        impl<T: serde::Serialize> Unclear<Serialises> for T {}
+        <ChipCode as Unclear<_>>::is_clear();
+        <UsbDisplay as Unclear<_>>::is_clear();
+    }
+
+    #[test]
+    fn hello_gives_a_code_and_one_of_another_shape_is_ignored() {
+        let said = |chip_id: &str| {
+            let line = format!(
+                "{{\"type\":\"hello\",\"device_type\":\"d\",\"firmware_version\":\"1\",\"hardware_revision\":\"r\",\
+                 \"protocol_version\":1,\"provisioned\":true{chip_id}}}\n"
+            );
+            let mut port = Scripted {
+                reads: VecDeque::from([line.into_bytes()]),
+                written: Vec::new(),
+            };
+            let display = hello(&mut port).unwrap();
+            assert!(display.provisioned, "{chip_id}");
+            display.chip_code
+        };
+        let code = said(r#","chip_id":"b57a0520211e51e5""#);
+        assert_eq!(code, Some(ChipCode::of_mac(&[2, 0, 0, 0, 0, 1])));
+        for ignored in [
+            "",
+            r#","chip_id":null"#,
+            ",\"chip_id\":\"\"",
+            r#","chip_id":"B57A0520211E51E5""#,
+            r#","chip_id":"b57a0520211e51e5 ""#,
+            r#","chip_id":"02:00:00:00:00:01""#,
+            r#","chip_id":12"#,
+            r#","chip_id":["b57a0520211e51e5"]"#,
+        ] {
+            assert_eq!(said(ignored), None, "{ignored}");
         }
     }
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 use espflash::connection::{Connection, ResetAfterOperation, ResetBeforeOperation};
 use espflash::flasher::Flasher;
 use espflash::target::{Chip, ProgressCallbacks};
-use hub_client::usb::UsbError;
+use hub_client::usb::{ChipCode, UsbError};
 use serialport::{SerialPortType, UsbPortInfo};
 
 use crate::firmware::{Board, BoardError, BoardInfo};
@@ -59,7 +59,19 @@ fn usb_info(port: &str) -> UsbPortInfo {
         })
 }
 
-/// Whether an installed board is restarted by the chip's own watchdog, a timer that resets the whole chip. On the
+/// The code of the chip with this MAC address, as espflash writes one: `02:00:00:00:00:01`. `None` for anything
+/// else, and for the all-zeros or all-ones of a chip whose address couldn't be read, which many could share.
+fn chip_code(mac: &str) -> Option<ChipCode> {
+    let byte = |s: &str| {
+        let hex = s.len() == 2 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        hex.then(|| u8::from_str_radix(s, 16).ok()).flatten()
+    };
+    let bytes = mac.split(':').map(byte).collect::<Option<Vec<u8>>>()?;
+    let mac: [u8; 6] = bytes.try_into().ok()?;
+    (mac != [0; 6] && mac != [0xff; 6]).then(|| ChipCode::of_mac(&mac))
+}
+
+/// Whether a board is restarted by the chip's own watchdog, a timer that resets the whole chip. On the
 /// chip's own USB, a reset over the port's lines doesn't look at the BOOT button again, so a board that was put in
 /// download mode by hand would stay in it. A USB serial chip's lines reset the board in full, so it needs none.
 fn by_watchdog(chip: Chip, usb_pid: u16) -> bool {
@@ -210,7 +222,7 @@ impl Board for EspBoard {
             chip: info.chip.to_string().to_lowercase(),
             flash_bytes: u64::from(info.flash_size.size()),
             secure_download,
-            chip_code: None,
+            chip_code: info.mac_address.as_deref().and_then(chip_code),
         })
     }
 
@@ -236,8 +248,8 @@ impl Board for EspBoard {
         // the board directly.
         let result = if by_watchdog(chip, connection.usb_pid()) {
             // The watchdog goes off about 30 ms after it is set, and the port goes with it. That can be before
-            // its last reply is read, so an error here doesn't mean the board didn't restart, and every part has
-            // been checked by now. If the board has gone, sending its setup details says so.
+            // its last reply is read, so an error here doesn't mean the board didn't restart. After an install,
+            // every part has been checked by now, and if the board has gone, sending its setup details says so.
             if chip.rtc_wdt_reset(connection).is_err() {
                 let _ = connection.reset();
             }
@@ -403,6 +415,25 @@ mod tests {
         assert!(!by_watchdog(Chip::Esp32s3, 0));
         // espflash can't set this one's watchdog.
         assert!(!by_watchdog(Chip::Esp32c6, 0x1001));
+    }
+
+    #[test]
+    fn a_chip_is_known_by_its_address_and_one_that_cant_be_read_has_no_code() {
+        // Worked out apart from the app: the start of SHA-256("display-hub chip id\0" + the address).
+        let code = ChipCode::parse("b57a0520211e51e5");
+        assert!(code.is_some());
+        assert_eq!(chip_code("02:00:00:00:00:01"), code);
+        for unreadable in [
+            "",
+            "00:00:00:00:00:00",
+            "ff:ff:ff:ff:ff:ff",
+            "02:00:00:00:00",
+            "02:00:00:00:00:01:02",
+            "02:00:00:00:00:+1",
+            "020000000001",
+        ] {
+            assert_eq!(chip_code(unreadable), None, "{unreadable:?}");
+        }
     }
 
     #[test]

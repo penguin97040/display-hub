@@ -1,4 +1,5 @@
-//! The paired hub's details, which aren't secret: where it is and which key it has. They live in
+//! The paired hub's details, which aren't secret: where it is and which key it has. With them are what the
+//! app remembers for each hub, such as which board each display is on. They live in
 //! `manager.json` in the user's configuration folder (`%AppData%\display-hub\` on Windows). The admin
 //! token is kept separately, in the OS credential store (`secrets`).
 
@@ -367,5 +368,104 @@ mod tests {
         old["hub"] = "x".into();
         std::fs::write(dir.path().join(FILE), old.to_string()).unwrap();
         assert!(save_official_copied(dir.path(), key, "p3").is_err());
+    }
+
+    fn code(last: u8) -> ChipCode {
+        ChipCode::of_mac(&[2, 0, 0, 0, 0, last])
+    }
+
+    /// The displays of a hub that have a code, by id.
+    fn known(dir: &Path, hub: &SavedHub) -> Vec<(String, ChipCode)> {
+        let codes = load_chip_codes(dir).remove(&hub.spki_sha256);
+        codes.unwrap_or_default().into_iter().collect()
+    }
+
+    #[test]
+    fn codes_outlive_every_save_but_disconnecting_from_their_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let at = Timestamp::from_unix(0).unwrap();
+        let hub = SavedHub::new("pi.local", 8443, &[1; 32], "Study", at);
+        let other = SavedHub::new("other.local", 8443, &[2; 32], "Study", at);
+        // A file from before these were kept still loads.
+        let old = serde_json::json!({
+            "version": 1, "hub": hub, "guide_dismissed": true, "official_copied": { "h": ["p1"] },
+        });
+        std::fs::write(dir.join(FILE), old.to_string()).unwrap();
+        assert!(load_chip_codes(dir).is_empty());
+        save_chip_code(dir, &hub.spki_sha256, "desk", &code(1)).unwrap();
+        save_chip_code(dir, &hub.spki_sha256, "hall", &code(2)).unwrap();
+        // The same display id on another hub is another display.
+        save_chip_code(dir, &other.spki_sha256, "desk", &code(1)).unwrap();
+        assert_eq!(load(dir).unwrap(), Some(hub.clone()), "the rest is kept");
+        assert!(load_guide_dismissed(dir));
+        let copied = OfficialCopied::from([("h".to_string(), ["p1".to_string()].into())]);
+        assert_eq!(load_official_copied(dir), copied);
+
+        let of_hub = [("desk".to_string(), code(1)), ("hall".to_string(), code(2))];
+        let of_other = [("desk".to_string(), code(1))];
+        save_guide_dismissed(dir, false).unwrap();
+        save_official_copied(dir, "h", "p2").unwrap();
+        save(dir, Some(&hub)).unwrap();
+        save(dir, Some(&other)).unwrap();
+        save(dir, Some(&hub)).unwrap();
+        assert_eq!(known(dir, &hub), of_hub);
+        assert_eq!(known(dir, &other), of_other);
+
+        // Disconnecting forgets those of that hub, and nothing else.
+        let copied = load_official_copied(dir);
+        save(dir, None).unwrap();
+        assert!(known(dir, &hub).is_empty());
+        assert_eq!(known(dir, &other), of_other);
+        assert_eq!(load_official_copied(dir), copied);
+        save(dir, Some(&hub)).unwrap();
+        assert!(known(dir, &hub).is_empty(), "connecting again brings none back");
+
+        // As version 0.1.1 of the app reads the file: what it doesn't know, it reads past.
+        #[derive(Deserialize)]
+        struct Released {
+            version: u32,
+            hub: Option<SavedHub>,
+        }
+        let read: Released = serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!((read.version, read.hub), (1, Some(hub)));
+    }
+
+    #[test]
+    fn a_board_is_one_display_at_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let at = Timestamp::from_unix(0).unwrap();
+        let hub = SavedHub::new("pi.local", 8443, &[1; 32], "Study", at);
+        for (display, last) in [("desk", 1), ("hall", 2), ("new", 1), ("hall", 3)] {
+            save_chip_code(dir, &hub.spki_sha256, display, &code(last)).unwrap();
+        }
+        // Desk's board came back as a new display, and Hall was put on another board.
+        assert_eq!(
+            known(dir, &hub),
+            [("hall".to_string(), code(3)), ("new".to_string(), code(1))]
+        );
+    }
+
+    #[test]
+    fn what_isnt_a_code_in_the_file_is_left_out_and_spoils_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let hub = SavedHub::new(
+            "pi.local",
+            8443,
+            &[1; 32],
+            "Study",
+            Timestamp::from_unix(0).unwrap(),
+        );
+        let file = serde_json::json!({
+            "version": 1, "hub": hub,
+            "chip_codes": { &hub.spki_sha256: {
+                "desk": code(1).as_str(), "hall": "ABCDEFABCDEFABCD", "shed": "", "loft": "02:00:00:00:00:01",
+            } },
+        });
+        std::fs::write(dir.join(FILE), file.to_string()).unwrap();
+        assert_eq!(load(dir).unwrap(), Some(hub.clone()));
+        assert_eq!(known(dir, &hub), [("desk".to_string(), code(1))]);
     }
 }
