@@ -902,18 +902,21 @@ pub enum BoardIs {
 impl BoardGuard {
     /// For an install started from the card of the display with this id. `displays` are those on the hub now,
     /// and `codes` those remembered for that hub, by display id: one whose display has gone counts for nothing.
-    /// `None` if this display has gone itself.
+    /// That goes for this display's own too, which is then called `name`, but the others still count. One that
+    /// `may_be_it` says may have been made of this very board is no reason to stop.
     pub fn new(
         id: &str,
+        name: &str,
         displays: &[DisplayView],
         codes: Option<&BTreeMap<String, ChipCode>>,
-    ) -> Option<Self> {
-        let name = displays.iter().find(|d| d.id == id)?.name.clone();
+        may_be_it: impl Fn(&DisplayView) -> bool,
+    ) -> Self {
+        let here = displays.iter().find(|d| d.id == id);
         let code_of = |id: &str| codes.and_then(|c| c.get(id)).cloned();
-        let others = displays.iter().filter(|d| d.id != id);
-        Some(Self {
-            name,
-            code: code_of(id),
+        let others = displays.iter().filter(|d| d.id != id && !may_be_it(d));
+        Self {
+            name: here.map_or(name, |d| &d.name).to_string(),
+            code: here.and_then(|d| code_of(&d.id)),
             others: others
                 .filter_map(|d| {
                     let code = code_of(&d.id)?;
@@ -921,7 +924,7 @@ impl BoardGuard {
                     Some((KnownDisplay { id, name }, code))
                 })
                 .collect(),
-        })
+        }
     }
 
     /// Which display the board with this code is. The one place that decides it, for what is said before an
@@ -2076,7 +2079,7 @@ pub(crate) mod tests {
         (kitchen.id, kitchen.name) = ("k".into(), "Kitchen".into());
         let displays = [display(None, "1.0.0", None), kitchen];
         let codes = codes.iter().map(|(id, c)| (id.to_string(), code(*c))).collect();
-        BoardGuard::new("d", &displays, Some(&codes)).unwrap()
+        BoardGuard::new("d", "Desk", &displays, Some(&codes), |_| false)
     }
 
     fn kitchen() -> KnownDisplay {
@@ -2106,9 +2109,27 @@ pub(crate) mod tests {
         // One whose display has gone from the hub counts for nothing.
         assert_eq!(which(&[("gone", 3)], Some(3)), BoardIs::Unknown);
         assert_eq!(which(&[("d", 1), ("gone", 3)], Some(3)), BoardIs::NotIt);
-        let displays = [display(None, "1.0.0", None)];
-        assert_eq!(BoardGuard::new("gone", &displays, None), None);
-        assert!(BoardGuard::new("d", &displays, None).is_some());
+    }
+
+    #[test]
+    fn a_board_known_as_another_is_told_though_the_cards_own_display_has_gone() {
+        let mut others = [display(None, "1.0.0", None), display(None, "1.0.0", None)];
+        (others[0].id, others[0].name) = ("k".into(), "Kitchen".into());
+        (others[1].id, others[1].name) = ("new".into(), "Desk".into());
+        let codes = [("d", 1), ("k", 2), ("new", 3)].map(|(id, c)| (id.to_string(), code(c)));
+        let guard = BoardGuard::new("d", "Desk", &others, Some(&codes.into()), |d| d.id == "new");
+        assert_eq!(
+            guard.stops(Some(&code(2))),
+            Some(InstallError::WrongBoard {
+                wanted: "Desk".into(),
+                is: Some(kitchen())
+            })
+        );
+        // Desk's own code went with it, so no board is known not to be Desk.
+        assert_eq!(guard.which(Some(&code(1))), BoardIs::Unknown);
+        assert_eq!(guard.which(Some(&code(4))), BoardIs::Unknown);
+        // The one the hub made of this board at the first try.
+        assert_eq!(guard.which(Some(&code(3))), BoardIs::Unknown);
     }
 
     #[test]

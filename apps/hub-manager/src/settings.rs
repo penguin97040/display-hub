@@ -82,10 +82,8 @@ pub fn note_chip_code(codes: &mut ChipCodes, hub: &str, display: &str, code: &Ch
 mod chip_codes {
     use super::*;
 
-    type Kept<S> = BTreeMap<String, BTreeMap<String, S>>;
-
     pub fn serialize<S: serde::Serializer>(codes: &ChipCodes, s: S) -> Result<S::Ok, S::Error> {
-        let kept: Kept<&str> = codes
+        let kept: BTreeMap<String, BTreeMap<String, &str>> = codes
             .iter()
             .map(|(hub, of_hub)| {
                 let of_hub = of_hub.iter().map(|(id, c)| (id.clone(), c.as_str()));
@@ -96,12 +94,15 @@ mod chip_codes {
     }
 
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ChipCodes, D::Error> {
-        let kept = Kept::<String>::deserialize(d)?;
-        Ok(kept
-            .into_iter()
+        let kept = serde_json::Value::deserialize(d)?;
+        let hubs = kept.as_object().into_iter().flatten();
+        Ok(hubs
             .map(|(hub, of_hub)| {
-                let read = |(id, c): (String, String)| ChipCode::parse(&c).map(|c| (id, c));
-                (hub, of_hub.into_iter().filter_map(read).collect())
+                let read = |(id, c): (&String, &serde_json::Value)| {
+                    Some((id.clone(), ChipCode::parse(c.as_str()?)?))
+                };
+                let codes = of_hub.as_object().into_iter().flatten().filter_map(read);
+                (hub.clone(), codes.collect())
             })
             .collect())
     }
@@ -255,6 +256,20 @@ pub(crate) fn owner_only() -> OpenOptions {
     opts
 }
 
+/// Renames `tmp` over `path`. On Windows another program, such as a virus scanner, may have either open for a
+/// moment just after it was written, and the rename is refused meanwhile: so it is tried for up to two seconds.
+fn rename_over(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    // "Access is denied" and "being used by another process".
+    let held = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32));
+    for _ in 0..40 {
+        match std::fs::rename(tmp, path) {
+            Err(e) if held(&e) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            ended => return ended,
+        }
+    }
+    std::fs::rename(tmp, path)
+}
+
 /// Writes `body` to `tmp`, opened with `opts`, then renames it over `path`, so that a crash or a failure
 /// leaves the old file or the new one. A temporary file that can't be finished is removed.
 pub(crate) fn write_then_rename(
@@ -267,7 +282,7 @@ pub(crate) fn write_then_rename(
     let written = f.write_all(body).and_then(|_| f.sync_all());
     // Closed before it is renamed.
     drop(f);
-    let written = written.and_then(|_| std::fs::rename(tmp, path));
+    let written = written.and_then(|_| rename_over(tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(tmp);
     }
@@ -458,14 +473,50 @@ mod tests {
             "Study",
             Timestamp::from_unix(0).unwrap(),
         );
-        let file = serde_json::json!({
-            "version": 1, "hub": hub,
-            "chip_codes": { &hub.spki_sha256: {
+        let write = |codes: serde_json::Value| {
+            let file = serde_json::json!({ "version": 1, "hub": hub, "chip_codes": codes });
+            std::fs::write(dir.join(FILE), file.to_string()).unwrap();
+            assert_eq!(load(dir).unwrap(), Some(hub.clone()));
+        };
+        write(serde_json::json!({
+            &hub.spki_sha256: {
                 "desk": code(1).as_str(), "hall": "ABCDEFABCDEFABCD", "shed": "", "loft": "02:00:00:00:00:01",
-            } },
-        });
-        std::fs::write(dir.join(FILE), file.to_string()).unwrap();
-        assert_eq!(load(dir).unwrap(), Some(hub.clone()));
+                "attic": null, "porch": 12, "cellar": [code(2).as_str()],
+            },
+            "other": null,
+        }));
         assert_eq!(known(dir, &hub), [("desk".to_string(), code(1))]);
+        for spoilt in [serde_json::Value::Null, 12.into(), "x".into()] {
+            write(spoilt);
+            assert!(known(dir, &hub).is_empty());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_for_a_program_that_has_the_file_open_for_a_moment() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        save_guide_dismissed(dir.path(), false).unwrap();
+        // Open with nothing shared, as a scanner may have it.
+        let open = || {
+            let mut opts = OpenOptions::new();
+            opts.read(true).share_mode(0).open(dir.path().join(FILE)).unwrap()
+        };
+        let held = open();
+        let (tmp, path) = (dir.path().join("new"), dir.path().join(FILE));
+        let let_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        write_then_rename(&owner_only(), &tmp, &path, b"new").unwrap();
+        let_go.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        // Held for good, it fails, and leaves the old file and no other.
+        let held = open();
+        assert!(write_then_rename(&owner_only(), &tmp, &path, b"newer").is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(!tmp.exists());
     }
 }

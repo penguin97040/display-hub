@@ -414,7 +414,8 @@ async fn old_display(s: &Session, job: &InstallJob) -> Option<DisplayView> {
 
 /// The name of a display that has checked in between these two looks at it. Both times are the hub's own.
 fn in_use_since(before: &DisplayView, after: DisplayView) -> Option<String> {
-    (after.last_seen_at != before.last_seen_at).then_some(after.name)
+    // Only later says so: a hub that lost power may have lost its last check-ins.
+    (after.last_seen_at > before.last_seen_at).then_some(after.name)
 }
 
 /// What came of [`provision_installed`].
@@ -843,7 +844,10 @@ pub async fn execute(ctx: Arc<Ctx>, op: Op) -> Result<Outcome, Failure> {
                 // into its loader, and would then be taken for another.
                 let before = rt.block_on(old_display(&session, &job));
                 let done = install_on(&boards, &*ports, &job, |chip_code| {
-                    let done = provision_installed(&rt, &session, &*ports, &job, before.as_ref());
+                    // A board known to be that display is no other, whenever it checked in.
+                    let is = job.guard.as_ref().map(|g| g.which(chip_code.as_ref()));
+                    let before = before.as_ref().filter(|_| is != Some(firmware::BoardIs::Same));
+                    let done = provision_installed(&rt, &session, &*ports, &job, before);
                     (done, chip_code)
                 });
                 (done, job)
@@ -1353,6 +1357,8 @@ mod tests {
     enum Desk {
         /// It checks in while another board is being installed on.
         ChecksIn,
+        /// So it does here, but its board is remembered and is the one on the port: it did so just before.
+        IsTheBoard,
         Quiet,
         /// Another computer removes it meanwhile.
         Removed,
@@ -1429,20 +1435,27 @@ mod tests {
         };
         job.replaces = Some(old.clone());
         job.hosts = vec!["127.0.0.1".into()];
-        let desks = if case == Desk::AnotherBoard { 2 } else { 1 };
-        let codes = [(old.clone(), code(desks))].into();
-        job.guard = firmware::BoardGuard::new(&old, m.displays(), Some(&codes));
-        assert!(job.guard.is_some());
+        let codes = match case {
+            Desk::AnotherBoard => [(old.clone(), code(2))].into(),
+            Desk::IsTheBoard => [(old.clone(), code(1))].into(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        let guard = firmware::BoardGuard::new(&old, "Desk", m.displays(), Some(&codes), |_| false);
+        job.guard = Some(guard);
         let op = Op::Install(job);
-        assert!(!format!("{op:?}").contains(code(desks).as_str()));
+        for c in [code(1), code(2)] {
+            assert!(!format!("{op:?}").contains(c.as_str()));
+        }
 
         // It last checked in a while before the install, by the hub's clock.
         clock.advance(60);
         let rt = tokio::runtime::Handle::current();
         let (session, id, stop_hub) = (ctx.session().unwrap(), old.clone(), stop.clone());
         let does = Box::new(move || match case {
-            Desk::ChecksIn => {
+            Desk::ChecksIn | Desk::IsTheBoard => {
                 rt.block_on(paired::snapshot(&desk)).unwrap();
+                // An install takes a while from here.
+                clock.advance(60);
             }
             Desk::Removed => {
                 let removed = session.client.revoke_display(&session.token, &id);
@@ -1512,6 +1525,7 @@ mod tests {
     async fn a_reinstall_takes_a_place_only_from_a_display_that_has_gone_quiet() {
         tokio::join!(
             reinstall_while(Desk::ChecksIn),
+            reinstall_while(Desk::IsTheBoard),
             reinstall_while(Desk::Quiet),
             reinstall_while(Desk::Removed),
             reinstall_while(Desk::HubAway),
@@ -1521,6 +1535,109 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reinstall_of_another_board_never_reaches_the_hub_or_the_erase() {
         reinstall_while(Desk::AnotherBoard).await;
+    }
+
+    /// The check that an install started now on COM5 would make.
+    fn guard_now(m: &mut Model) -> firmware::BoardGuard {
+        m.enrol.stage = EnrolStage::Choose;
+        let loaded = crate::firmware::tests::usb_package("esp32s3", false).0;
+        m.finish(Ok(Outcome::PackageLoaded(Box::new(loaded))), Instant::now());
+        m.enrol.ports = Swapped(Some("board")).list();
+        m.enrol.port = Some("COM5".into());
+        m.enrol.ssid.set("Home");
+        m.enrol.password.set("made up words");
+        m.ask_install("COM5");
+        let Some(Op::Install(job)) = m.confirm_yes() else {
+            panic!("an install: {:?}", m.notice)
+        };
+        job.guard.expect("an install from a card is always checked")
+    }
+
+    #[test]
+    fn a_reinstall_is_checked_though_its_card_goes_and_never_stops_at_what_it_made_itself() {
+        use crate::firmware::BoardIs;
+        let code = |last: u8| ChipCode::of_mac(&[2, 0, 0, 0, 0, last]);
+        // These displays on the hub: by id, name and how long after the start they joined.
+        let on_hub = |m: &mut Model, displays: &[(&str, &str, i64)]| {
+            let mut r = m.last.clone().unwrap();
+            let start = r.status.now;
+            let view = |(id, name, joined): &(&str, &str, i64)| {
+                let at = start.plus_seconds(*joined);
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "name": name, "enrolled_at": at, "last_seen_at": at,
+                }))
+                .unwrap()
+            };
+            r.displays = displays.iter().map(view).collect();
+            m.finish(Ok(Outcome::Refreshed(Some(r))), Instant::now());
+        };
+        let remember = |m: Model, codes: &[(&str, u8)]| {
+            let hub = m.hub.as_ref().unwrap().spki_sha256.clone();
+            let codes = codes.iter().map(|(id, c)| (id.to_string(), code(*c))).collect();
+            m.with_chip_codes([(hub, codes)].into())
+        };
+        let (desk, kitchen) = (("d", "Desk", -9000), ("k", "Kitchen", -9000));
+        let start = || {
+            let (mut m, _) = crate::model::tests::connected(vec![]);
+            on_hub(&mut m, &[desk, kitchen]);
+            let mut m = remember(m, &[("d", 1), ("k", 2)]);
+            m.open_reinstall("d");
+            m
+        };
+        let is_kitchen = |guard: &firmware::BoardGuard| {
+            let stop = guard.stops(Some(&code(2)));
+            matches!(stop, Some(InstallError::WrongBoard { wanted, is: Some(is) })
+                if wanted == "Desk" && is.id == "k" && is.name == "Kitchen")
+        };
+
+        // Another computer removes Desk while its reinstall is open.
+        let mut m = start();
+        on_hub(&mut m, &[kitchen]);
+        let guard = guard_now(&mut m);
+        assert!(is_kitchen(&guard), "{guard:?}");
+        assert_eq!(guard.which(Some(&code(1))), BoardIs::Unknown);
+
+        // Installed, and set up again as nothing was seen of it. By then it has joined after all, its board
+        // remembered, in Desk's place or beside it.
+        for hub_has in [
+            vec![kitchen, ("n", "Desk", 600)],
+            vec![desk, kitchen, ("n", "Desk", 600)],
+        ] {
+            let mut m = start();
+            assert_eq!(guard_now(&mut m).which(Some(&code(1))), BoardIs::Same);
+            let took = UsbDisplay {
+                device: hub_protocol::device::DeviceInfo {
+                    device_type: "desk".into(),
+                    firmware_version: "1.0.0".into(),
+                    hardware_revision: "simulated".into(),
+                    protocol_version: 1,
+                    firmware: None,
+                },
+                provisioned: false,
+                chip_code: None,
+            };
+            let done = Outcome::Installed {
+                after: AfterFlash::Sent(took),
+                refresh: None,
+                label: MakerName::Done,
+                grant: Some("grant".into()),
+                still_in_use: None,
+                chip_code: Some(code(1)),
+            };
+            m.finish(Ok(done), Instant::now());
+            m.set_up_again();
+            on_hub(&mut m, &hub_has);
+            let mut m = remember(m, &[("k", 2), ("n", 1)]);
+            let guard = guard_now(&mut m);
+            assert_eq!(guard.stops(Some(&code(1))), None, "the right board: {guard:?}");
+            assert!(is_kitchen(&guard), "{guard:?}");
+        }
+
+        // Add a display is never checked.
+        let mut m = start();
+        m.open_enrol();
+        m.ask_install("COM5");
+        assert!(!matches!(m.confirm_yes(), Some(Op::Install(job)) if job.guard.is_some()));
     }
 
     #[test]
@@ -1537,6 +1654,9 @@ mod tests {
         assert_eq!(in_use(first, later).as_deref(), Some("Desk"));
         assert_eq!(in_use(None, first).as_deref(), Some("Desk"));
         assert_eq!(in_use(first, first), None);
+        // The hub lost power, and its last check-ins with it.
+        assert_eq!(in_use(later, first), None);
+        assert_eq!(in_use(first, None), None);
         assert_eq!(in_use(None, None), None);
     }
 

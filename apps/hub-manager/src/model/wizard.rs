@@ -1612,9 +1612,22 @@ impl Model {
     /// `None` for Add a display. The one place that reads the record.
     pub(super) fn board_guard(&self) -> Option<BoardGuard> {
         let codes = self.chip_codes.get(&self.hub.as_ref()?.spki_sha256);
-        let again = self.enrol.replaces.as_ref().map(|r| &r.id);
-        let id = self.enrol.display.as_ref().or(again)?;
-        BoardGuard::new(id, self.displays(), codes)
+        let e = &self.enrol;
+        let again = e.replaces.as_ref();
+        let id = e.display.as_ref().or(again.map(|r| &r.id))?;
+        // What it was called, should its card go from the hub meanwhile.
+        let place = e.place.as_ref().or(e.asked_place.as_ref());
+        let name = place
+            .filter(|p| p.id == *id)
+            .map_or(e.name.trimmed(), |p| &p.name);
+        let name = if name.is_empty() { "that display" } else { name };
+        // Set up again, the board may be on the hub already with the code it was given before: as one that joined
+        // since that install began, or that the hub says used it.
+        let may_be_it = |d: &DisplayView| {
+            let since = |r: &Replaced| r.since.is_none_or(|t| t.seconds_until(d.enrolled_at) >= 0);
+            again.is_some_and(since) || self.ours(None).any(|o| o.used_by.as_ref() == Some(&d.id))
+        };
+        Some(BoardGuard::new(id, name, self.displays(), codes, may_be_it))
     }
 
     /// The code that what is on this port gave.
