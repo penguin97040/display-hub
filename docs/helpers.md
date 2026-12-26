@@ -73,11 +73,11 @@ The hub's answer also lists, over every page it updated, the figures a design wa
 
 ```text
 Sent to weather. Updated 1 page.
-The design also wants: wind. It shows a dash.
+The design also wants: wind. It shows a dash, or an empty bar.
 Not used by the design: humidity.
 ```
 
-With several pages on a feed, a figure is `missing` if any page wants it, and `unused` only if none does. A figure sent as `null` isn't missing, and one that only sets a colour isn't listed, since leaving it out is normal. With two or more, the line ends "They show a dash." A figure is only ever drawn as words or a number: braces or JSON inside it change nothing.
+With several pages on a feed, a figure is `missing` if any page wants it, and `unused` only if none does. A figure sent as `null` isn't missing, and one that only sets a colour isn't listed, since leaving it out is normal. With two or more, the line ends "They show dashes, or empty bars." A figure is only ever drawn as words or a number: braces or JSON inside it change nothing.
 
 ## Reading the pages' settings
 

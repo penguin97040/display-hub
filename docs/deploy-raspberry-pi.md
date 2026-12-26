@@ -2,7 +2,7 @@
 
 `hubd` runs on a Raspberry Pi 5 (a Pi 4 works too) as a systemd service, around the clock. Displays and the desktop app reach it over HTTPS on port 8443 on your local network.
 
-**What has been tested:** the installer, the service, restarts, a crash, a network cut, a reboot, a bad setting, backup and restore, helpers in their sandboxes, an upgrade and an uninstall. They ran in Debian Bookworm and Trixie containers with systemd (`tools/pi-container-test/run.sh`, also in CI). The ARM64 binaries were also run under emulation against Bookworm's and Trixie's own C libraries. It has also been installed and upgraded several times on a real Raspberry Pi 5 running Trixie. The last section lists what to watch for.
+**What has been tested:** the installer, the service, restarts, a crash, a network cut, a reboot, a bad setting, backup and restore, helpers in their sandboxes, an upgrade and an uninstall. They ran in Debian Bookworm and Trixie containers with systemd (`tools/pi-container-test/run.sh`, also in CI). The ARM64 binaries were also run under emulation against Bookworm's and Trixie's own C libraries. It has also been installed and upgraded several times on a real Raspberry Pi 5 running Trixie. The [last section](#on-a-real-pi) says what has been tried there and what hasn't.
 
 ## What you need
 
@@ -22,10 +22,10 @@ The first time, SSH shows the Pi's key fingerprint (a short code that identifies
 
 ## 2. Install with one line
 
-The desktop app from a [release](https://github.com/penguin97040/display-hub/releases) shows one line in first-time setup (**Install the hub**), with a **Copy command** button. The notes on the release page show the same line. Paste it into the Pi's terminal, over the SSH connection from step 1. For version 0.1.0 it looks like this, with the real checksum (a short code that proves the download is the right file) where `<checksum>` is:
+The desktop app from a [release](https://github.com/penguin97040/display-hub/releases) shows one line in first-time setup (**Install the hub**), with a **Copy command** button. The notes on the release page show the same line. Paste it into the Pi's terminal, over the SSH connection from step 1. It looks like this, with the release's number where `<version>` is and the real checksum (a short code that proves the download is the right file) where `<checksum>` is:
 
 ```sh
-d=$(mktemp -d) && cd "$d" && curl -fsSL -o 'display-hub-pi-arm64-0.1.0.tar.gz' 'https://github.com/penguin97040/display-hub/releases/download/v0.1.0/display-hub-pi-arm64-0.1.0.tar.gz' && echo '<checksum>  display-hub-pi-arm64-0.1.0.tar.gz' | sha256sum -c - && tar -xzf 'display-hub-pi-arm64-0.1.0.tar.gz' && sudo bash display-hub-pi/install.sh
+d=$(mktemp -d) && cd "$d" && curl -fsSL -o 'display-hub-pi-arm64-<version>.tar.gz' 'https://github.com/penguin97040/display-hub/releases/download/v<version>/display-hub-pi-arm64-<version>.tar.gz' && echo '<checksum>  display-hub-pi-arm64-<version>.tar.gz' | sha256sum -c - && tar -xzf 'display-hub-pi-arm64-<version>.tar.gz' && sudo bash display-hub-pi/install.sh
 ```
 
 It downloads that release's `display-hub-pi` folder into a new, private folder under `/tmp`, checks it against the checksum built into the app, and only if it matches, unpacks it and runs the installer. [Installing Display Hub](install.md#4-set-up-the-hub-on-the-pi) explains each part. A developer build of the app, made from this repository, has no download to point at, so it shows only the last part: then copy the files over yourself (step 3).
@@ -242,7 +242,28 @@ Run the new release's one line on the Pi, as in step 2 (the release notes show i
 
 When a new hubd needs a newer database layout, it upgrades the database the first time it starts. Before it changes anything, it saves a copy of the database beside it, readable by the hub's user only, named after the old layout's version and the time in UTC: for example `/var/lib/display-hub/hub-before-upgrade-schema-2-2026-11-16T05-39-17Z.db`. The upgrade then runs as one step: if it fails, the database is left exactly as it was and the hub doesn't start; `journalctl -u display-hub` says why. Either way the copy is kept, and the hub never deletes it. Once the upgraded hub has run well for a while, you may delete it yourself.
 
-To go back to the old version after an upgrade, reinstall the old release, then restore the backup the installer made in step 1 (see "Restoring" above). The old hubd refuses an upgraded database rather than guess at it.
+**Upgrading from 0.1.1 to 0.2.0 changes the database this way, and it is one way:** hubd 0.1.1 can't read it afterwards. Upgrade the app to 0.2.0 too.
+
+### Going back to an older version
+
+If the upgrade changed the database, the old hubd refuses it rather than guess at it, so going back means restoring a backup from before the upgrade. **Everything done since that backup is lost:** pages added or changed, displays added (set them up again), computers and helpers connected, and Display firmware files uploaded. Anything you removed or cut off since then works again. A display that has newer Display firmware keeps it.
+
+Going from 0.2.0 back to 0.1.1:
+
+1. Before you start, see which backups there are: `sudo ls /var/backups/display-hub`. Note the `before-upgrade-<time>` folder made when you upgraded to 0.2.0. The times are in UTC.
+2. Run the 0.1.1 release's one line on the Pi (its release notes show it). Before it replaces the programs, the installer makes **another** backup, of the upgraded database, which 0.1.1 can't read. So there are now two new folders to choose between, and you want **the older one**, from step 1. The installer may end with "the service didn't start", or may even report that the hub is running: either way, the old hub can't use the upgraded database yet, so go on to step 3. (`hubd check` can say "ok" about a database too new for it.)
+3. Check the programs are now the old ones: `hubd --version` must say `hubd 0.1.1`. **If it doesn't, stop here** and don't restore: a 0.2.0 hubd would upgrade the backup again. Run the 0.1.1 line again and read what it says.
+4. Restore the older backup and start the hub:
+
+   ```sh
+   sudo systemctl stop display-hub
+   sudo -u display-hub hubd restore /var/backups/display-hub/before-upgrade-<time> --replace
+   sudo systemctl start display-hub
+   ```
+
+5. Check that `systemctl status display-hub` says it is running, then open the app. You don't have to put the 0.1.1 app back on your computer: the 0.2.0 app works with a 0.1.1 hub, but custom layouts, **Rename…** and a reinstalled display keeping its place need hub 0.2.0. To keep the app and hub at the same version, download the 0.1.1 app from the releases page, as in [Installing Display Hub](install.md#1-download).
+
+Going back has been tried with the hub on another computer, not yet on a Pi.
 
 ## Removing
 
@@ -258,14 +279,18 @@ If `/etc/nftables.conf` includes the firewall rule, it keeps that file too, beca
 
 It refuses while helpers are set up: remove each one first with `sudo display-hub-helper remove <name>`, which also cuts it off at the hub.
 
-## On a real Pi: what to watch
+## On a real Pi
 
-These couldn't be tested without one. They're also in `USER_INSTRUCTIONS.md`.
+**Tried on a Raspberry Pi 5:**
 
-- `install.sh` finishes with "Display Hub is running", and `hubd check` shows no problems except perhaps the clock in the first minute.
-- `systemd-analyze security display-hub` reports about 1.0 ("OK").
-- The example helper (see [Try the example](#try-the-example)): `sudo display-hub-helper run-now pi-status` succeeds, and `sudo cat /sys/class/thermal/thermal_zone0/temp` shows a number (the temperature in thousandths of a degree), so its page shows a real temperature rather than "No temperature sensor". `systemd-analyze security display-hub-helper@pi-status` reports about 1.1 ("OK").
-- `hubd check` says the clock is synchronised once the Pi is online. The service can't make the system call it prefers for this, so it relies on systemd-timesyncd, which Raspberry Pi OS uses by default. If you've swapped in chrony or ntpd, the app shows the clock as "Not known". That's harmless.
-- After `sudo reboot`, the service is back within a minute, and the app reconnects.
-- Pull the power while it runs, then power it back on. It starts again with its data intact. SQLite runs with full synchronous writes and the identity is written atomically, but only a real power cut proves it.
+- Installing, `hubd check`, connecting the app, a backup, a restart of the Pi (`sudo reboot`) and pulling its power while it ran, all with earlier versions.
+- Upgrading from 0.1.1 to a test build of 0.2.0 with `install.sh`: it backed the hub up first; the key fingerprint, pages, displays and sign-ins stayed as they were; `hubd check` showed no problems, the clock included; the service ran without restarting; and the example helper's run succeeded.
+
+**Not checked on a real Pi**, so worth a look on yours:
+
+- `systemd-analyze security display-hub` reports about 1.0 ("OK"), and `systemd-analyze security display-hub-helper@pi-status` about 1.1 ("OK"), as they do in the test containers.
+- The example helper (see [Try the example](#try-the-example)): `sudo cat /sys/class/thermal/thermal_zone0/temp` shows a number (the temperature in thousandths of a degree), so its page shows a real temperature rather than "No temperature sensor".
 - Memory, with the service running: `systemctl status display-hub` shows its memory use, which should be well under the 256 MB limit, likely under 20 MB.
+- Going back to an older version ([above](#going-back-to-an-older-version)).
+
+The service can't make the system call it prefers for reading the clock's state, so it relies on systemd-timesyncd, which Raspberry Pi OS uses by default. If you've swapped in chrony or ntpd, the app shows the clock as "Not known". That's harmless.

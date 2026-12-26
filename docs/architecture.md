@@ -6,7 +6,7 @@
 |---|---|---|
 | `hubd` | Raspberry Pi 5, always on | Keeps the pages, what each shows, which pages each display shows, and the displays. Builds each display's snapshot. Serves the device and admin APIs over HTTPS on the local network. |
 | ESP32 displays (the official Display firmware in `firmware/`, the software inside a display, or a maker's own) | Desk, USB power only | Polls the hub over pinned HTTPS. Keeps the last good snapshot. Draws pages with LVGL. Swipes between them. |
-| `hub-manager` | A computer: Windows and Linux, macOS being added | Connects to the hub. Sets up and removes displays (and installs and updates Display firmware), manages pages and helpers, and copies diagnostics. Doesn't need to stay open. |
+| `hub-manager` | A computer: Windows, macOS (Apple silicon) or Linux | Connects to the hub. Sets up and removes displays (and installs and updates Display firmware), manages pages and helpers, and copies diagnostics. Doesn't need to stay open. |
 | `hub-send` | Any computer | The general "send data" tool and library: connects a helper to the hub, keeps its token, and sends a page body to a feed ([helpers.md](helpers.md)). |
 | `hub-templates` | Inside the app | Reads, checks and fills in page templates: a settings form and the pages it makes, as declarative JSON ([templates.md](templates.md)). Also checks a template file someone imports, a Custom layout page's design included, and writes a page out as one. The app keeps imported templates on its own computer. The hub doesn't use it. |
 | `usage-helper` | A computer | Optional helper that forwards usage figures your own tools already report (Claude Code, Codex) to the hub ([providers.md](providers.md)). It builds usage meter pages with the `usage` crate and sends them through `hub-send`'s library. |
@@ -132,4 +132,4 @@ A helper connects with `POST /v1/helper/pair` (`{"secret": ...}` from its helper
 | M6 | Firmware handoff: frozen contract, conformance vectors, provisioning spec | Done, and rewritten for the general backbone: [firmware-handoff.md](firmware-handoff.md) |
 | Backbone 1–4 | Custom pages and ready-made shapes, generic hub storage with per-display ticks, one door for helpers (also on the Pi), templates and first-time setup | Done |
 | Backbone 5 | Install Display firmware over USB from the app, signed updates through the hub, rollback, the simulator as the reference display | Done; the flasher and the update path tried on real hardware with a test image |
-| Backbone 6 | Release: macOS, downloads, guides for makers, the official Display firmware | In progress; the official Display firmware is written and tested on real boards |
+| Backbone 6 | Release: macOS, downloads, guides for makers, the official Display firmware | Done: preview releases with downloads for Windows, Apple silicon Macs, Linux and the Pi; the official Display firmware is written and tested on real boards |

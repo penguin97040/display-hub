@@ -338,6 +338,8 @@ The desktop app gives a display everything it needs in one JSON document (`provi
 
 The bundle is secret while it's valid. Keep the hub details and Wi-Fi settings, use the secret once, then discard it. **Never store provider credentials on a display.** None are ever sent.
 
+The official Display firmware takes it only [over USB](#over-usb-serial).
+
 ### Over USB (serial)
 
 The app talks to the display over its USB serial port (CDC-ACM or USB-Serial-JTAG) at 115200 baud, using UTF-8 JSON, one object per line ending in `\n`, with each line at most 16 KiB. Lines that don't start with `{` are ignored by both sides, so boot logs on the same port are harmless.
@@ -350,6 +352,7 @@ The app talks to the display over its USB serial port (CDC-ACM or USB-Serial-JTA
 Rules:
 
 - A `hello` answer may also carry `chip_id`, 16 lower-case hexadecimal characters worked out from the chip's id (not the id itself), so that the same board can be recognised again over the cable. It is optional. It goes over USB only: it is not part of the `device` object, so it is never sent to the hub, and the official firmware never logs it.
+- The Display Hub app works out the same code itself from the chip over the cable, and keeps it on the computer, in its settings file, to notice a wrong board before a reinstall erases it. It isn't sent to the hub. After an install, the app compares the two, and doesn't remember a display whose firmware gives a different code. When it only sends setup details, it can't compare them, and may keep the display's own code; if that is a different one, a later reinstall of that display is stopped. So a display that gives `chip_id` should work it out as the official firmware does: the first 8 bytes of SHA-256 of the text `display-hub chip id`, a zero byte and the chip's 6-byte factory MAC address. The code is not anonymous: someone holding one could find the MAC address by trying them all.
 - Each answer must arrive within 10 seconds.
 - A display answers every line it can read as a `hello` or a `provision`. A line it can't read as either, such as a `provision` whose bundle is missing a member or has one of the wrong type, gets no answer, like a line of boot log, and the app gives up after those 10 seconds.
 - An error's `message` is plain English for people, at most 200 characters. Act on the `code`. (The reference display's message for `invalid_bundle` lists every problem, and can be longer.)

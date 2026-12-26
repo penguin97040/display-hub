@@ -54,6 +54,8 @@ All sizes are whole pixels, and every division rounds down. A width that would b
 8. **A number** is drawn at the first font in its list at which all of it fits on one line. If none does, it is drawn at 16 and wraps like text.
 9. **If the parts are higher than the space**, the page scrolls: everything is placed once more, 10 narrower, and that is the answer even if it would now fit.
 
+A very narrow space, even one of width 0, still takes at least one letter a line (see [Lines](#lines)), so a 280-character text can wrap to 280 lines. `y`, `h` and `laid_height` can then be far larger than any screen: hold them in 32-bit integers.
+
 ### Fonts and steps
 
 There are only the display's own twelve fonts, and a step never changes regular to semibold or back. **There is no semibold 24 and no regular 26**, so 24 is in one list and 26 in the other.
@@ -87,4 +89,4 @@ Words can break after a space or any of `,` `.` `;` `:` `-` `_` `)` `]` `}`. A *
 - The unit follows after a space, or tight when it is just `°` or `%`.
 - `null` is `–` alone, without prefix or unit. So is a text that is `null`. Both are drawn in the `quiet` colour, whatever the layout asks for.
 
-A bar is filled to its `percent` in tenths, rounded to the nearest (exactly halfway goes up).
+A bar is filled to its `percent` in tenths: the value, as a double (64-bit floating point), is multiplied by 10 and then rounded to the nearest whole number, exactly halfway going up. So 8.35 gives 84 tenths.

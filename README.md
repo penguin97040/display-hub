@@ -20,17 +20,21 @@ Everything stays on your own network. The hub never goes on the internet, nothin
 
 The app doesn't need to stay open. When your computer is off, the displays keep working, and if the hub goes quiet they show the last pages they had, with their age.
 
+![The Display Hub app's Displays screen: a card for each display, with a preview of one of its pages and ticks that choose which pages it shows.](docs/images/displays.png)
+
+*The pictures on this page use made-up data.*
+
 ## What you need
 
 - **An always-on computer for the hub.** A Raspberry Pi is recommended: the hub is tested on a Raspberry Pi 5 with Raspberry Pi OS Lite (64-bit).
 - **A display.** The first supported one is the Waveshare ESP32-S3-Touch-AMOLED-1.8, the V2 board (the revision is marked on the back), with a USB-C cable to set it up. The desktop app installs its official Display firmware, which is in [firmware/](firmware/README.md). Without a board, the display simulator stands in for one.
-- **A computer for the app.** Windows and Linux work today. macOS support is being added.
+- **A computer for the app.** Windows 10 or 11 (64-bit), a Mac with Apple silicon (macOS 11 or later), or a recent 64-bit Linux. Windows has had the most use: [Status](#status) says how far each has been tried.
 - **Wi-Fi** on 2.4 GHz, which ESP32 displays need, with the hub and the displays on the same network.
 
 ## Getting going
 
 <!-- RELEASE DOWNLOADS: where the ready-made downloads are. -->
-> **Ready-made downloads** for Windows, Apple silicon Macs, Linux and the Raspberry Pi hub are on the [releases page](https://github.com/penguin97040/display-hub/releases). They're previews: Display Hub works, but it's young, so expect rough edges. [Installing Display Hub](docs/install.md) says how to check them, open them and set up the hub with one line. If no release is listed yet, or you'd rather, build Display Hub from this repository as below.
+> **Ready-made downloads** for Windows, Apple silicon Macs, Linux and the Raspberry Pi hub are on the [releases page](https://github.com/penguin97040/display-hub/releases). They're previews: Display Hub works, but it's young, so expect rough edges. [Installing Display Hub](docs/install.md) says how to check them, open them and set up the hub with one line. Or build Display Hub from this repository, as below.
 <!-- END RELEASE DOWNLOADS -->
 
 You need [Rust](https://rustup.rs). `rust-toolchain.toml` pins the version, and `cargo` installs it the first time.
@@ -57,6 +61,10 @@ A page is what a display shows on one screen. Each page has a title and a **kind
 - a **custom** kind of your own, such as `nearby-flights/1`, drawn by Display firmware that knows it.
 
 A page's content can be typed in from the app, sent by a helper, or sample content for trying things out (a Custom layout page can't be typed in). The app adds pages from **templates**: ready-made page sets with a short form, such as "Pi status" or "Usage limits". It can also import a template from a file someone made (**Import a template file…**), and save a page as one (**Export as a file…**), without your live figures. It also makes a page for a helper of your own: you give the kind and the feed, and it shows how to feed it.
+
+![The Pages screen with a Custom layout page selected, showing a picture of how a display draws it.](docs/images/custom-layout.png)
+
+![The dialog that asks whether to add the page in a template file, with a picture made from the file's sample figures.](docs/images/import-template.png)
 
 Each display can show any of the hub's pages. They all share one page order today; a separate order for each display is being considered.
 
@@ -147,11 +155,13 @@ This is under active development. The first releases are previews: they work, bu
 
 | Part | Where it stands |
 |---|---|
-| The hub, `hubd` | Working: HTTPS with a pinned identity, pairing codes, displays, pages, helpers and Display firmware files. Tested on a Raspberry Pi 5, in Raspberry Pi OS containers, and with an mbedTLS client (the TLS library ESP32 Display firmware uses). |
-| The desktop app, `hub-manager` | Working on Windows and Linux: connecting to the hub, pages from templates and for your own helpers, typed-in content, which pages each display shows, adding displays over USB, and installing and updating Display firmware. Adding a display and updating it have been tried with the simulator and with real displays running the official Display firmware. macOS is being added. |
+| The hub, `hubd` | Working: HTTPS with a pinned identity, pairing codes, displays, pages, helpers and Display firmware files. Tested on a Raspberry Pi 5, in Raspberry Pi OS containers, and with an mbedTLS client (the TLS library ESP32 Display firmware uses). A real Pi has been upgraded from 0.1.1 to a test build of 0.2.0 and kept its key, pages and displays. |
+| The desktop app, `hub-manager` | Working: connecting to the hub, pages from templates and for your own helpers, typed-in content, which pages each display shows, adding and renaming displays, and installing, reinstalling and updating Display firmware. Adding and updating a display have been tried with the simulator and with real displays running the official Display firmware. Renaming a display, and reinstalling one so that it keeps its name and pages, have been tried with a real display. A reinstall notices that the wrong board is plugged in only for a display that this app, version 0.2.0 or newer, set up or reinstalled from this computer. Displays set up before that aren't covered until they are next reinstalled. That stop hasn't been tried with a real board. |
+| The app on each system | **Windows:** used with a real Pi and real displays. **macOS:** built and tested automatically. An early download was opened on a Mac; the screens as they are now, and adding a display from a Mac, haven't been tried there. **Linux:** built and tested automatically, and run only on a simulated screen: no person has opened it on a real desktop. |
+| Custom layout pages | Working in the hub, the app, the simulator and the official Display firmware 0.2.0, and shown on real displays. |
 | Display protocol v1 (`docs/protocol-v1.md`, `protocol/v1`) | Written, with JSON Schemas, examples and conformance vectors. `display-simulator` is the reference display. |
 | Helpers: `hub-send` and helpers on the Pi | Working, tested against a real hub. Helpers on the Pi each run in a sandbox of their own: [docs/helpers.md](docs/helpers.md). |
-| Templates | The built-in templates work in the app, and it can import a template file and export a page as one: [docs/templates.md](docs/templates.md). |
+| Templates | The built-in templates work in the app, and it can import a template file and export a page as one: [docs/templates.md](docs/templates.md). Importing has been tried in the app with a real hub; exporting has only been tested automatically. |
 | Signed Display firmware updates | The hub, the app, the signing tool (`hub-firmware`) and the simulator are done: [docs/firmware-updates.md](docs/firmware-updates.md). An update has been delivered to the simulator through a real Pi, and to real displays running the official Display firmware, including going back by itself after a failed trial boot. |
 | Official Display firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.8 | Working, on the V2 board: [firmware/README.md](firmware/README.md). Tested on real boards: setup over USB, encrypted storage, Wi-Fi, enrolment, pages, factory reset and signed updates with rollback. It comes with the app downloads. |
 | The usage-limits example (`apps/usage-helper`, `crates/usage`) | Forwards subscription usage figures that tools on your computer already report. Tested against stand-ins, not yet with the live tools: [docs/providers.md](docs/providers.md). |

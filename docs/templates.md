@@ -142,7 +142,7 @@ A page's `sample` is example `data` in the shape of that page's `kind`, as a hel
 | `list` | `{ "items": [ { "text": "Bins", "detail": "Tuesday" } ] }` |
 | `layout` | The [figures](#figures) the design names, such as `{ "now": 14, "sky": "Showers" }`. It is checked by filling in the design. |
 
-The app uses a sample from an imported file for the picture it shows before adding the page, which is marked DEMO, and as the example under the steps for feeding the page. It isn't sent to the display as a figure, and it never goes into a command you copy. Without a sample, the app uses made-up figures of its own. Use invented figures, never your own private ones.
+The app uses a sample from an imported file for the picture it shows before adding the page, which is marked DEMO, and as the example under the steps for feeding the page. It isn't sent to the display as a figure, and it never goes into a command you copy. Without a sample, the app uses made-up figures of its own; if those don't fit the design, the picture shows a dash, or an empty bar, for each figure. Use invented figures, never your own private ones.
 
 Placeholders aren't filled in inside a sample.
 
@@ -314,6 +314,7 @@ The middle of the page is 336 pixels wide and 293 high with a one-line title and
 - In a row, `"fit"` parts are measured first, left to right. Each takes the width of its words on one line, but leaves at least 48 pixels for every part not yet placed. A bar counts as 48. The rest of the row is divided by share, and the last sharing part takes what is left over.
 - Text wraps. It doesn't shrink to fit, with one exception: if a single word is wider than its space, the text steps down a size until the word fits. At 16 the word is split.
 - A number shrinks until it fits on one line, down to 16, where it wraps.
+- Numbers side by side shrink separately, so they can end up different sizes, for example when a note makes the page scroll and it gets narrower. Give them one fixed `size`, small enough that each fits its space with its longest value.
 - A step never changes between regular and bold. Regular steps through 24, 20 and 16; bold (`title`, `body-bold`, `small-bold` and the number sizes from 30) through 88, 72, 60, 48, 38, 30, 26, 20 and 16, starting at the size asked for.
 - A page taller than its space scrolls. Its content is then 10 pixels narrower, to leave room for the scroll bar. Nothing is cut off.
 
@@ -325,7 +326,7 @@ The display simulator checks a template file as the app's import does, and can d
 cargo run -p display-simulator -- template weather.json --svg weather.svg
 ```
 
-For a file that passes it prints a line such as "weather.json is fine. It makes 1 page: Weather (Custom layout), 22 parts, 280 of 293 pixels high." A file whose pages have conditions says "up to". Further lines say what to look at, such as "Weather: This page is taller than the screen, so it scrolls.", a figure the sample leaves out or the design doesn't use, or a letter the display's font lacks. Otherwise it prints "weather.json can't be used: " and the reason, and ends with an error code, so a script or an AI agent notices.
+For a file that passes it prints a line such as "weather.json can be used. It makes 1 page: Weather (Custom layout), 22 parts, 280 of 293 pixels high." A file whose pages have conditions says "up to". Further lines say what to look at, such as "Weather: This page is taller than the screen, so it scrolls.", a figure the sample leaves out or the design doesn't use, or a letter the display's font lacks. Otherwise it prints "weather.json can't be used: " and the reason, and ends with an error code, so a script or an AI agent notices.
 
 `--svg` is optional, and its file name must end in `.svg`. It draws the file's Custom layout pages; a file with none gets no picture.
 
@@ -371,7 +372,7 @@ If the page was added but the app couldn't save its copy of the template, it say
 
 A Custom layout page's menu has **Replace the design…**, which takes a template file. The app uses the file's layout page with the same feed, or its only layout page; with several it asks, "This file has 3 Custom layout pages. Which one do you want?" With none it says "This file has no Custom layout page, so it can't replace this design."
 
-It then asks "Replace the design of Weather?" and says "Its title, feed and displays stay the same.", with **Cancel** and **Replace design**. For a page a helper fills, if the new design would show a dash or an empty bar for a figure that the old design didn't name and the helper doesn't already send, it says so: "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash." The hub fills the new design with the last figures. If they no longer fit, it drops them, and the app says "The last figures don't fit the new design, so the page waits for the next report."
+It then asks "Replace the design of Weather?" and says "Its title, feed and displays stay the same.", with **Cancel** and **Replace design**. For a page a helper fills, if the new design would show a dash or an empty bar for a figure that the old design didn't name and the helper doesn't already send, it says so: "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash, or an empty bar." The hub fills the new design with the last figures. If they no longer fit, it drops them, and the app says "The last figures don't fit the new design, so the page waits for the next report."
 
 The helper keeps running unchanged unless the new design needs a new figure.
 

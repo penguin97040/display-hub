@@ -73,7 +73,7 @@
 - `/var/lib/display-hub` is 0700 and the key 0600. `hubd check` reports a data folder others can read.
 - **Backups contain the private key.** `hubd backup` writes them 0700/0600 and says so. Keep copies off the Pi somewhere private.
 - `hubd restore` refuses while the hub runs, and moves whatever it replaces aside instead of deleting it.
-- `hubd display-bundle` writes a setup file, owner-only, for adding a display from the Pi itself. It works once, within 10 minutes.
+- `hubd display-bundle` writes a setup file, owner-only, for adding a display from the Pi itself. It works once, within 10 minutes. The official Display firmware takes its setup only over USB, so a setup file is for the simulator, or for another maker's display whose instructions say it can load one.
 - **Display firmware packages** are in `/var/lib/display-hub/firmware/` (0700), each file 0600 and named by its SHA-256. The hub checks every upload in full before keeping it, but a display never relies on that: it checks the signature with its own keys. Packages aren't in backups; they can be uploaded again.
 - **Helpers on the Pi** run apart from the hub (next section).
 
@@ -97,10 +97,10 @@ What it doesn't stop: a helper can reach other devices on your network, as any p
 ## The desktop app
 
 - **The admin token** goes to the operating system's credential store: Windows Credential Manager, or the Secret Service on Linux. The app checks the store works before connecting, so the hub never issues a token the computer can't keep, and it never falls back to a file.
-- **`manager.json`** (in `%AppData%\display-hub\` on Windows) holds only the hub's address, port, key hash, the computer's name and when it connected. A test checks no token reaches it.
+- **`manager.json`** (in `%AppData%\display-hub\` on Windows) holds no token or password: the hub's address, port and key hash, the computer's name, when it connected, whether you hid the setup checklist, and which official Display firmware files the app has copied to the hub. A test checks no token reaches it. It also holds the codes described in [The chip's id](#the-chips-id).
 - **The pairing code** is cleared from the clipboard as soon as it's pasted, and from the field once used.
 - **Wi-Fi passwords** show as dots, can't be copied out of the field, and are wiped from memory once the setup details are built. **Copy diagnostics** includes no credential, secret or Wi-Fi detail.
-- **Setup details over USB** go only to the port you choose. **Save as a file…** writes a file you should delete once the display has checked in; the app says so.
+- **Setup details over USB** go only to the port you choose. **Save as a file…** writes a file you should delete once the display has checked in; the app says so. The official Display firmware takes its setup only over USB: a saved file is for the simulator, or for another maker's display whose instructions say it can load one.
 - **What it talks to:** only the hub it is connected to, pinned by key. It makes no other network requests and collects nothing.
 
 ## Imported template files
@@ -148,6 +148,8 @@ A template file made by someone else is untrusted ([templates.md](templates.md#i
 ## The chip's id
 
 In its answer to `hello` over USB, a display may give `chip_id`: a code of 16 lower-case hexadecimal characters worked out from the chip's id, not the id itself, so that the same board can be recognised again over the cable. It goes over USB only. It is never sent to the hub, written to a log or put in a package.
+
+**The app also keeps this code on your computer.** It works the code out itself from the chip over the cable, and keeps it in its settings file (`manager.json`), beside the display it set up, so that it can notice a wrong board before a reinstall erases it. It isn't sent to the hub. The code is not anonymous: it is worked out from the chip's network address (MAC) with no secret, so someone holding a code could find that address by trying them all. A wrong board is noticed only for a display that this app, version 0.2.0 or newer, set up or reinstalled from this computer. Displays set up before that aren't covered until they are next reinstalled. It also needs hub software 0.2.0 or newer, which is what tells the app which display a setup became. **Disconnect from hub** deletes the codes kept for that hub's displays.
 
 ## Network exposure
 

@@ -179,7 +179,7 @@ Display firmware updates are signed by their maker and delivered through the hub
 | Connect to a hub as a publisher | `hub-firmware login`, then paste the publisher code from `hubd pair-publisher` (or from the app: **Settings**, **Advanced**, **Add a publisher**) |
 | Put a Display firmware file on the hub's shelf | `hub-firmware add my-display-1.0.0.dhfw`, or `hub-firmware publish` to sign and add in one step |
 
-A first install goes over USB from the app (**Add a display**, or **Reinstall firmware over USB…** in a display's menu), which needs a Display firmware file made with the USB-install options (`--usb-part`, `--app-offset`, `--chip` and `--min-flash`). Later updates go through the hub when the owner chooses **Update over Wi-Fi**.
+A first install goes over USB from the app (**Add a display**, or **Reinstall firmware over USB…** in a display's menu), which needs a Display firmware file made with the USB-install options (`--usb-part`, `--app-offset`, `--chip` and `--min-flash`). Later updates go through the hub when the owner chooses **Update over Wi-Fi**. A reinstall erases whichever board is plugged in: the app can notice that it is the wrong one only for a display that this app, version 0.2.0 or newer, set up or reinstalled from this computer. Displays set up before that aren't covered until they are next reinstalled.
 
 - **Keep two keys.** One for everyday signing, and a recovery key kept offline in two places and never used. Name both with `--key-set` from your very first release, so every display trusts both.
 - **Publish the fingerprint** that `keygen` prints, where your users will see it. It is how they check a first install.

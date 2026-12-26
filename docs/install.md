@@ -95,10 +95,10 @@ You need a Raspberry Pi running Raspberry Pi OS Lite (64-bit), on the same netwo
 
 Open the desktop app. In first-time setup, step 2 (**Install the hub**) shows one line with a **Copy command** button. Copy it, paste it into the Pi's terminal and press Enter. The notes on the release page show the same line.
 
-For version 0.1.0 it looks like this, with the real checksum where `<checksum>` is (copy the line from the app or the release notes, which have it filled in):
+It looks like this, with the release's number where `<version>` is and the real checksum where `<checksum>` is (copy the line from the app or the release notes, which have both filled in):
 
 ```sh
-d=$(mktemp -d) && cd "$d" && curl -fsSL -o 'display-hub-pi-arm64-0.1.0.tar.gz' 'https://github.com/penguin97040/display-hub/releases/download/v0.1.0/display-hub-pi-arm64-0.1.0.tar.gz' && echo '<checksum>  display-hub-pi-arm64-0.1.0.tar.gz' | sha256sum -c - && tar -xzf 'display-hub-pi-arm64-0.1.0.tar.gz' && sudo bash display-hub-pi/install.sh
+d=$(mktemp -d) && cd "$d" && curl -fsSL -o 'display-hub-pi-arm64-<version>.tar.gz' 'https://github.com/penguin97040/display-hub/releases/download/v<version>/display-hub-pi-arm64-<version>.tar.gz' && echo '<checksum>  display-hub-pi-arm64-<version>.tar.gz' | sha256sum -c - && tar -xzf 'display-hub-pi-arm64-<version>.tar.gz' && sudo bash display-hub-pi/install.sh
 ```
 
 What each part does:
@@ -123,6 +123,7 @@ Copy the whole pairing code the installer printed (the line starting with `dh1.`
 Upgrade the app and the hub together, to the same version.
 
 - **The hub:** copy the one line from the new release's notes and run it on the Pi, as in step 4. The installer sees the hub already there: it backs it up, replaces the programs, keeps your settings and restarts it. [More about upgrading](deploy-raspberry-pi.md#upgrading).
+- **Upgrading to 0.2.0 changes the hub's database one way.** An older hub can't read it. The installer makes a backup first; going back means [restoring that backup](deploy-raspberry-pi.md#going-back-to-an-older-version).
 - **The app:** download the new version and check it, as above. On Windows and Linux, replace the old folder with the new one. On a Mac, drag the new **Display Hub** into Applications and choose **Replace**. Your hub, the app's connection to it and your settings are kept, because they're stored elsewhere. Windows or macOS may warn you once more (step 3), and a Mac may ask whether the new version may use the app's saved sign-in in your keychain: choose **Always Allow**.
 
 ## Getting help
