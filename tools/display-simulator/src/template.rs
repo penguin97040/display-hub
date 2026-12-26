@@ -54,7 +54,7 @@ pub fn check(file: &str, bytes: &[u8]) -> Result<Checked, String> {
     let n = pages.len();
     let sometimes = got.template.pages.iter().any(|p| p.when.is_some());
     let mut said = vec![format!(
-        "{file} is fine. It makes {}{n} {}: {}.",
+        "{file} can be used. It makes {}{n} {}: {}.",
         if sometimes { "up to " } else { "" },
         if n == 1 { "page" } else { "pages" },
         pages.join("; ")

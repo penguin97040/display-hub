@@ -491,16 +491,15 @@ impl Manager {
         }
         if let Some(t) = unknown_template {
             let why = if other_version {
-                format!("This page was made from another version of the template (starting design) {t}")
+                "The template on this computer doesn't match this page, so its settings can't be changed here."
+                    .to_string()
             } else {
-                format!("This app doesn't have the template (starting design) this page was made from ({t})")
+                format!(
+                    "This app doesn't have the template (starting design) this page was made from ({t}), so \
+                     the template's own settings aren't shown."
+                )
             };
-            out.push(
-                text::small(format!(
-                    "{why}, so the template's own settings aren't shown. Everything else can still be changed."
-                ))
-                .into_any_element(),
-            );
+            out.push(text::small(format!("{why} Everything else can still be changed.")).into_any_element());
         }
         const WHERE: &str = "Where the data comes from";
         if !has_form {

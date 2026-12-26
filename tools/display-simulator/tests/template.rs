@@ -47,7 +47,7 @@ fn the_examples_pass_and_fit_on_the_screen() {
                 .as_bytes(),
         )
         .unwrap();
-        let start = format!("weather.json is fine. It makes 1 page: {title} (Custom layout), {parts}, ");
+        let start = format!("weather.json can be used. It makes 1 page: {title} (Custom layout), {parts}, ");
         let rest = got.said[0]
             .strip_prefix(&start)
             .unwrap_or_else(|| panic!("{:?}", got.said));
@@ -112,7 +112,7 @@ fn other_kinds_are_named_and_have_no_picture() {
     let got = check("template.json", starter).unwrap();
     assert_eq!(
         got.said[0],
-        "template.json is fine. It makes 1 page: My helper (Short text)."
+        "template.json can be used. It makes 1 page: My helper (Short text)."
     );
     assert!(got.svg.is_none());
 }
@@ -157,7 +157,7 @@ fn the_command_draws_a_picture_and_fails_for_a_file_that_cant_be_used() {
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8(out.stdout)
         .unwrap()
-        .starts_with("weather.json is fine."));
+        .starts_with("weather.json can be used."));
     assert!(std::fs::read_to_string(&svg).unwrap().starts_with("<svg "));
 
     let out = run(&[&bad]);

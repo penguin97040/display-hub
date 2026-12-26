@@ -260,8 +260,8 @@ fn sent(feed: &str, kind: &str, accepted: &FeedAccepted) -> String {
     }
     if !accepted.missing.is_empty() {
         let shows = match accepted.missing.len() {
-            1 => "It shows a dash",
-            _ => "They show a dash",
+            1 => "It shows a dash, or an empty bar",
+            _ => "They show dashes, or empty bars",
         };
         lines.push(format!(
             "The design also wants: {}. {shows}.",
@@ -356,7 +356,7 @@ mod tests {
         };
         assert_eq!(
             sent("weather", "layout", &accepted),
-            "Sent to weather. Updated 1 page.\nThe design also wants: wind. It shows a dash.\n\
+            "Sent to weather. Updated 1 page.\nThe design also wants: wind. It shows a dash, or an empty bar.\n\
              Not used by the design: humidity."
         );
         accepted.missing.push("sky".into());
@@ -365,7 +365,7 @@ mod tests {
         accepted.skipped.push("rain".into());
         assert_eq!(
             sent("weather", "layout", &accepted),
-            "Sent to weather. Updated 2 pages.\nThe design also wants: wind, sky. They show a dash.\n\
+            "Sent to weather. Updated 2 pages.\nThe design also wants: wind, sky. They show dashes, or empty bars.\n\
              Left alone because they take another kind of page than layout: rain"
         );
     }

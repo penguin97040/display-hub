@@ -240,16 +240,20 @@ impl Manager {
     /// The new design's picture, what stays, and which of its figures nothing sends yet.
     fn replace_ready_dialog(&mut self, r: Replacing, new_keys: &[String]) -> Dialog<Self> {
         let now = self.model.hub_now(Instant::now());
-        let from_file = r
+        let sample = r
             .template
             .as_ref()
             .zip(r.chosen)
             .and_then(|(t, at)| t.pages.get(at))
-            .is_some_and(|recipe| recipe.sample.is_some());
-        let page = r
+            .and_then(|recipe| recipe.sample.as_ref());
+        // What the helper doesn't send yet is a dash here, as `new_keys_line` says.
+        let pictured = r
             .design()
-            .and_then(|design| layout_page(&r.title, design, r.sample().as_ref(), now));
-        let screen = page.map(|page| showing(page, now));
+            .and_then(|design| layout_picture(&r.title, design, sample, new_keys, now));
+        let figures = pictured
+            .as_ref()
+            .and_then(|(_, from)| whose_figures(&[*from], false));
+        let screen = pictured.map(|(page, _)| showing(page, now));
         let fed = self
             .model
             .pages()
@@ -273,16 +277,11 @@ impl Manager {
                         window,
                     ))
                 });
-                let figures = screen.is_some().then_some(if from_file {
-                    "The picture uses sample figures from the file."
-                } else {
-                    "The picture uses made-up figures."
-                });
                 let about = column()
                     .flex_1()
                     .min_w_0()
                     .children(lines.into_iter().map(text::muted))
-                    .children(figures.map(text::small))
+                    .children(figures.clone().map(text::small))
                     .children(tall.then(|| text::small(SCROLLS)))
                     .child(text::small(TRUST_DESIGN));
                 div()
@@ -536,11 +535,13 @@ fn design_choices(template: &Template, places: &[usize], now: Option<Timestamp>)
             let design = recipe.design.as_ref()?;
             // As a page made from it would be called.
             let title = page_of(template, recipe, &answers).map_or_else(|| recipe.title.clone(), |p| p.title);
-            let sample = recipe.sample.clone().unwrap_or_else(|| sample_figures(design));
-            let page = layout_page(&title, design, Some(&sample), now);
+            let pictured = layout_picture(&title, design, recipe.sample.as_ref(), &[], now);
             Some(DesignChoice {
                 at: *at,
-                screen: page.map_or_else(|| Screen::OwnDesign(title.clone().into()), |p| showing(p, now)),
+                screen: pictured.map_or_else(
+                    || Screen::OwnDesign(title.clone().into()),
+                    |(page, _)| showing(page, now),
+                ),
                 title,
             })
         })
@@ -556,17 +557,12 @@ fn choose_design_dialog(page: &str, choices: Vec<DesignChoice>) -> Dialog<Manage
     replacing("replace-choose", format!("Replace the design of {page}?"))
         .width(Width::Wide)
         .body(move |this: &mut Manager, window, cx| {
-            let idle = this.model.busy.is_none();
             let tiles: Vec<_> = choices
                 .iter()
                 .map(|choice| {
                     let at = choice.at;
                     Tile::new(format!("replace-choice-{at}"), choice.title.clone())
-                        .on_click(move |this: &mut Manager, _, _| {
-                            if idle {
-                                this.model.choose_design(at);
-                            }
-                        })
+                        .on_click(move |this: &mut Manager, _, _| this.model.choose_design(at))
                         .draw(this, window, cx)
                         .flex_col()
                         .items_center()
@@ -592,12 +588,13 @@ fn choose_design_dialog(page: &str, choices: Vec<DesignChoice>) -> Dialog<Manage
         .buttons(|this, window, cx| vec![this.close_button("Cancel", window, cx)])
 }
 
-/// "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash."
+/// "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash, or an empty
+/// bar."
 fn new_keys_line(keys: &[String]) -> Option<String> {
     let yet = match keys {
         [] => return None,
-        [_] => "Your helper doesn't send it yet, so it will show a dash.",
-        _ => "Your helper doesn't send them yet, so they will show dashes.",
+        [_] => "Your helper doesn't send it yet, so it will show a dash, or an empty bar.",
+        _ => "Your helper doesn't send them yet, so they will show dashes, or empty bars.",
     };
     Some(format!("The new design also needs: {}. {yet}", listed(keys)))
 }
@@ -614,6 +611,8 @@ pub(super) fn left_out_line(file: &str, why: &str) -> String {
 enum Figures {
     FromFile,
     MadeUp,
+    /// None: each is a dash, or an empty bar.
+    Dashes,
     /// It has none: this app can't draw a maker's own kind.
     NoPicture,
 }
@@ -730,14 +729,8 @@ fn picture(page: &NewPage, sample: Option<Value>, now: Option<Timestamp>) -> (Sc
         return (Screen::OwnDesign(page.title.clone().into()), Figures::NoPicture);
     }
     if let Some(design) = page.design.as_ref().filter(|_| page.kind == KIND_LAYOUT) {
-        let from_file = sample.and_then(|s| layout_page(&page.title, design, Some(&s), now));
-        let figures = match from_file {
-            Some(_) => Figures::FromFile,
-            None => Figures::MadeUp,
-        };
-        let made_up = || layout_page(&page.title, design, Some(&sample_figures(design)), now);
-        return match from_file.or_else(made_up) {
-            Some(page) => (showing(page, now), figures),
+        return match layout_picture(&page.title, design, sample.as_ref(), &[], now) {
+            Some((page, figures)) => (showing(page, now), figures),
             None => (Screen::OwnDesign(page.title.clone().into()), Figures::NoPicture),
         };
     }
@@ -769,6 +762,31 @@ fn showing(page: Page, now: Option<Timestamp>) -> Screen {
     })
 }
 
+/// A Custom layout design's picture: with the file's sample, else made-up figures, else none, so that there
+/// is still a picture. The figures named in `dashed` are left out whichever it is.
+fn layout_picture(
+    title: &str,
+    design: &Value,
+    sample: Option<&Value>,
+    dashed: &[String],
+    now: Option<Timestamp>,
+) -> Option<(Page, Figures)> {
+    let with = |mut figures: Value, mut from: Figures| {
+        if let Some(map) = figures.as_object_mut() {
+            let had = !map.is_empty();
+            map.retain(|key, _| !dashed.contains(key));
+            if had && map.is_empty() {
+                from = Figures::Dashes;
+            }
+        }
+        Some((layout_page(title, design, Some(&figures), now)?, from))
+    };
+    sample
+        .and_then(|s| with(s.clone(), Figures::FromFile))
+        .or_else(|| with(sample_figures(design), Figures::MadeUp))
+        .or_else(|| Some((layout_page(title, design, None, now)?, Figures::Dashes)))
+}
+
 /// A Custom layout page with these figures in its design, filled in as the hub does it. `None` if they
 /// don't fit.
 fn layout_page(title: &str, design: &Value, figures: Option<&Value>, now: Option<Timestamp>) -> Option<Page> {
@@ -785,9 +803,7 @@ fn layout_page(title: &str, design: &Value, figures: Option<&Value>, now: Option
     page.check().is_ok().then_some(page)
 }
 
-const TRUST: &str =
-    "A template only describes pages. What it says may not be true, so add it only if you trust \
-                     where it came from.";
+const TRUST: &str = "What a template says may not be true, so add it only if you trust where it came from.";
 const SETUP_LEFT_OUT: &str =
     "Display Hub leaves it out, because a command from a stranger's file could harm your computer.";
 
@@ -806,21 +822,34 @@ fn makes_line(template: &str, pages: &[NewPage]) -> String {
 
 /// Whose figures the pictures show, for those that show any.
 fn figures_line(pages: &[Pictured]) -> Option<String> {
-    let several = pages.len() > 1;
-    let pages = &pages[..pages.len().min(PICTURES)];
-    let any = |f: Figures| pages.iter().any(|p| p.figures == f);
+    let shown: Vec<Figures> = pages.iter().take(PICTURES).map(|p| p.figures).collect();
+    whose_figures(&shown, pages.len() > 1)
+}
+
+fn whose_figures(shown: &[Figures], several: bool) -> Option<String> {
+    let any = |f: Figures| shown.contains(&f);
     let picture = if several {
         "The pictures use"
     } else {
         "The picture uses"
     };
-    Some(match (any(Figures::FromFile), any(Figures::MadeUp)) {
-        (true, false) => format!("{picture} sample figures from the file."),
-        (false, true) => format!("{picture} made-up figures."),
-        (true, true) => {
-            format!("{picture} sample figures from the file, or made-up figures where it has none.")
+    let used = match (any(Figures::FromFile), any(Figures::MadeUp)) {
+        (true, false) => Some(format!("{picture} sample figures from the file.")),
+        (false, true) => Some(format!("{picture} made-up figures.")),
+        (true, true) => Some(format!(
+            "{picture} sample figures from the file, or made-up figures where it has none."
+        )),
+        (false, false) => None,
+    };
+    if !any(Figures::Dashes) {
+        return used;
+    }
+    Some(match used {
+        Some(used) => {
+            format!("{used} A picture with no figures to use shows a dash, or an empty bar, for each one.")
         }
-        (false, false) => return None,
+        None if several => "The pictures show a dash, or an empty bar, for each figure.".into(),
+        None => "The picture shows a dash, or an empty bar, for each figure.".into(),
     })
 }
 
@@ -1391,12 +1420,13 @@ mod tests {
         assert_eq!(line(&[]), None);
         assert_eq!(
             line(&["wind"]).unwrap(),
-            "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash."
+            "The new design also needs: wind. Your helper doesn't send it yet, so it will show a dash, or an \
+             empty bar."
         );
         assert_eq!(
             line(&["gusts", "wind"]).unwrap(),
             "The new design also needs: gusts and wind. Your helper doesn't send them yet, so they will show \
-             dashes."
+             dashes, or empty bars."
         );
     }
 
@@ -1441,6 +1471,33 @@ mod tests {
             panic!()
         };
         assert!(s.page.data.as_ref().unwrap()["parts"][0]["percent"].is_number());
+    }
+
+    #[test]
+    fn a_figure_the_helper_doesnt_send_is_a_dash_in_the_picture() {
+        let design = json!({ "parts": [{ "type": "text", "text": "{sky}, wind {wind}" }] });
+        let sample = json!({ "sky": "Showers", "wind": 25 });
+        let text = |dashed: &[&str]| {
+            let dashed: Vec<String> = dashed.iter().map(|k| k.to_string()).collect();
+            let (page, from) = layout_picture("Weather", &design, Some(&sample), &dashed, None).unwrap();
+            (page.data.unwrap()["parts"][0]["text"].clone(), from)
+        };
+        assert_eq!(text(&[]), (json!("Showers, wind 25"), Figures::FromFile));
+        assert_eq!(text(&["wind"]), (json!("Showers, wind –"), Figures::FromFile));
+        assert_eq!(text(&["sky", "wind"]), (json!("–, wind –"), Figures::Dashes));
+    }
+
+    #[test]
+    fn a_design_with_no_usable_figures_is_pictured_with_dashes() {
+        // Its made-up words would make the text longer than a part may show.
+        let design = json!({ "parts": [{ "type": "text", "text": "{a}".repeat(60) }] });
+        let (page, from) = layout_picture("Long", &design, None, &[], None).unwrap();
+        assert_eq!(from, Figures::Dashes);
+        assert_eq!(page.data.unwrap()["parts"][0]["text"], json!("–".repeat(60)));
+        assert_eq!(
+            whose_figures(&[from], false).unwrap(),
+            "The picture shows a dash, or an empty bar, for each figure."
+        );
     }
 
     #[test]

@@ -82,7 +82,7 @@ impl Replacing {
         self.recipe()?.design.as_ref()
     }
 
-    /// Figures to picture it with: the file's own, else made up.
+    /// The figures a sample page is sent with its new design: the file's own, else made up.
     pub fn sample(&self) -> Option<Value> {
         let sample = self.recipe()?.sample.clone();
         sample.or_else(|| Some(sample_figures(self.design()?)))
