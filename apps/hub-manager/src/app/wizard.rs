@@ -457,6 +457,15 @@ impl Manager {
             let hardware = hardware_words(&d.device_type, std::slice::from_ref(&d.hardware_revision));
             format!("It has Display firmware {} for {hardware}", d.firmware_version)
         };
+        let stopped = self.model.stopped_here();
+        if let Some(InstallError::WrongBoard { wanted, is }) = stopped {
+            let (lead, rest) = guidance::wrong_board(wanted, is.as_ref(), true);
+            // Said already, above the buttons, until something else is said there.
+            if self.model.notice.as_ref().is_some_and(|n| n.title == lead) {
+                return None;
+            }
+            return Some(Notice::warning(lead, rest).draw("port-said").into_any_element());
+        }
         let notice = match self.model.port_state(&port) {
             PortState::Checking => {
                 return Some(
@@ -470,11 +479,6 @@ impl Manager {
                 let Some(InstallError::WrongBoard { wanted, is }) = self.model.wrong_board() else {
                     return None;
                 };
-                // Just after an install that it stopped, that is still being said.
-                let told = guidance::wrong_board(&wanted, is.as_ref(), true).0;
-                if self.model.notice.as_ref().is_some_and(|n| n.title == told) {
-                    return None;
-                }
                 let (lead, rest) = guidance::wrong_board(&wanted, is.as_ref(), false);
                 Notice::warning(lead, rest)
             }

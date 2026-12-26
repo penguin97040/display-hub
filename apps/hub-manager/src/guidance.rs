@@ -401,8 +401,8 @@ pub fn credential_missing() -> Guidance {
 
 /// How to clear a display's settings. The app can say it for certain only of its own official firmware.
 pub const CLEAR_SETTINGS: &str =
-    "With official Display firmware, holding its BOOT button for 10 seconds clears them. With another maker's, follow \
-     the maker's instructions.";
+    "With official Display firmware, holding its BOOT button for 10 seconds clears them. With another maker's firmware, \
+     follow the maker's instructions.";
 
 /// Beside setting a display up from a file.
 pub const OFFICIAL_NEEDS_USB: &str =
@@ -579,7 +579,7 @@ pub fn cant_watch(port: &str) -> (String, String) {
 /// What to do if a display doesn't take its setup details. `stay` as for [`from_usb`].
 pub fn if_not_taken(stay: bool) -> &'static str {
     if stay {
-        "If the display doesn't take them, leave it plugged in and press Send again. If you unplug it, you will have to \
+        "If the display doesn't take them, leave it plugged in and send them again. If you unplug it, you will have to \
          install its Display firmware again."
     } else {
         "If the display doesn't take them, try another cable or USB port."

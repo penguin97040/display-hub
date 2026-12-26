@@ -1282,6 +1282,9 @@ impl Model {
         if matches!(self.enrol.stage, EnrolStage::Installing { .. }) {
             use firmware::InstallError::{PortChanged, WrongBoard};
             let wrong_board = matches!(f, super::Failure::Install(WrongBoard { .. }));
+            if let super::Failure::Install(e @ WrongBoard { .. }) = f {
+                self.stopped_by(e);
+            }
             // It never got as far as the display, or only as far as finding that it is another.
             if let (Some((ssid, password)), true) =
                 (wifi, wrong_board || !matches!(f, super::Failure::Install(_)))

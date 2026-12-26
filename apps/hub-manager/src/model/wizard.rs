@@ -136,8 +136,21 @@ pub struct Enrol {
     pub(super) chip_code: Option<ChipCode>,
     /// The display this one was to take the place of, by name, once it turned out to be still in use.
     pub beside: Option<String>,
+    /// The install that the wrong board stopped, until that board is checked again or gone.
+    stopped: Option<Stopped>,
     /// Tells these setup details from any others, for `Picked::SetupFile`.
     pub details: u32,
+}
+
+/// An install that found the wrong board on its port. What that board says of itself doesn't change it.
+struct Stopped {
+    port: String,
+    /// Which board it is, as the install found.
+    error: InstallError,
+    /// The port as it was listed then, if it was.
+    listed: Option<PortInfo>,
+    /// The person chose the port, so once it has gone no other is chosen for them.
+    chose: bool,
 }
 
 /// What a port answered.
@@ -343,6 +356,7 @@ impl Default for Enrol {
             grant: None,
             chip_code: None,
             beside: None,
+            stopped: None,
             details: 0,
         }
     }
@@ -543,6 +557,9 @@ impl Model {
         let Some(state) = self.enrol.port.as_ref().map(|p| self.port_state(p)) else {
             return FindNext::Nothing;
         };
+        if self.stopped_here().is_some() {
+            return FindNext::CheckAgain;
+        }
         match state {
             PortState::Checking | PortState::Away => FindNext::Nothing,
             PortState::Unsteady => FindNext::CheckAgain,
@@ -868,7 +885,8 @@ impl Model {
                 let first = self.enrol.listed_at.replace(now).is_none();
                 let shown = |m: &Self| {
                     let e = &m.enrol;
-                    (e.answers.len(), e.port.clone(), e.watch.same_board())
+                    let stopped = e.stopped.is_some();
+                    (e.answers.len(), e.port.clone(), e.watch.same_board(), stopped)
                 };
                 let before = shown(self);
                 let changed = self.enrol.ports != ports;
@@ -876,6 +894,7 @@ impl Model {
                 self.enrol.watch.see(&self.enrol.ports, asked);
                 self.drop_old_answers(now);
                 self.watch_board(now);
+                self.watch_stopped(now);
                 self.choose_for_them();
                 first || changed || before != shown(self)
             }
@@ -900,6 +919,15 @@ impl Model {
                         },
                     );
                 }
+                // Swapped too quickly to be seen to go, but this one says that it is the display itself.
+                if self
+                    .enrol
+                    .stopped
+                    .as_ref()
+                    .is_some_and(|s| self.is_the_one(&s.port))
+                {
+                    self.forget_stopped();
+                }
                 self.choose_for_them();
                 true
             }
@@ -923,6 +951,55 @@ impl Model {
             let here = e.ports.iter().find(|p| same_port(&p.name, port));
             here.is_none() || here == listed.as_ref()
         });
+    }
+
+    /// The wrong board stopped an install on the port in use.
+    pub(super) fn stopped_by(&mut self, error: &InstallError) {
+        let Some(port) = self.enrol.port.clone() else {
+            return;
+        };
+        self.enrol.stopped = Some(Stopped {
+            listed: self.board_listed(&port),
+            error: error.clone(),
+            chose: self.enrol.chose,
+            port,
+        });
+    }
+
+    /// The wrong board that stopped the last install, if it is on the port chosen as far as is known.
+    pub fn stopped_here(&self) -> Option<&InstallError> {
+        let port = self.enrol.port.as_deref()?;
+        let stopped = self.enrol.stopped.as_ref().filter(|s| same_port(&s.port, port))?;
+        Some(&stopped.error)
+    }
+
+    /// That board is to be looked at afresh, or another may be there now, so what was said of it goes too.
+    fn forget_stopped(&mut self) {
+        let Some(s) = self.enrol.stopped.take() else {
+            return;
+        };
+        let said = guidance::from_install(&s.error, &s.port);
+        if self.notice.as_ref().is_some_and(|n| n.title == said.title) {
+            self.notice = None;
+        }
+    }
+
+    /// Notes whether the board that stopped an install has gone since, or another is there instead.
+    fn watch_stopped(&mut self, now: Instant) {
+        let Some(s) = &self.enrol.stopped else {
+            return;
+        };
+        let used = self.enrol.used_at;
+        let restarting = used.is_some_and(|t| now.saturating_duration_since(t) < RESTARTS_IN);
+        let over = match (self.listed(&s.port), &s.listed) {
+            (None, Some(_)) => !restarting,
+            (Some(here), Some(then)) => here != then && !same_device(Some(here), Some(then)),
+            (_, None) => false,
+        };
+        if over {
+            self.enrol.chose = s.chose;
+            self.forget_stopped();
+        }
     }
 
     /// Notes whether what is on the port chosen has gone since.
@@ -1026,6 +1103,9 @@ impl Model {
         self.clear_said();
         self.enrol.port = Some(port.to_string());
         self.enrol.chose = true;
+        if let Some(s) = &mut self.enrol.stopped {
+            s.chose = true;
+        }
         if self.enrol.stage == EnrolStage::Ready {
             self.note_board();
         }
@@ -1033,6 +1113,10 @@ impl Model {
 
     /// Whether to say what to try when a display isn't found: a port gave no answer, or none is chosen.
     pub fn needs_port_tips(&self) -> bool {
+        // The board was found, and isn't the one.
+        if self.stopped_here().is_some() {
+            return false;
+        }
         let quiet = |r: &PortRow| matches!(r.state, PortState::Silent { .. } | PortState::Unsteady);
         self.ports_listed() && (self.enrol.port.is_none() || self.port_rows().iter().any(quiet))
     }
@@ -1074,6 +1158,9 @@ impl Model {
             return;
         };
         self.clear_said();
+        if self.stopped_here().is_some() {
+            self.forget_stopped();
+        }
         self.enrol.answers.retain(|p, _| !same_port(p, &port));
         // However often it was asked before, it is asked once more.
         let asks = self.asks(&port).min(ASKS - 1);
@@ -1635,9 +1722,12 @@ impl Model {
         self.answer(port)?.as_ref().ok()?.chip_code.as_ref()
     }
 
-    /// Why a reinstall can't go on with the board on the port chosen, if it has said that it is another one. An
-    /// install checks again, whatever the board said.
+    /// Why a reinstall can't go on with the board on the port chosen, if it has said that it is another one, or an
+    /// install has just found so. An install checks again, whatever the board said.
     pub fn wrong_board(&self) -> Option<InstallError> {
+        if let Some(e) = self.stopped_here() {
+            return Some(e.clone());
+        }
         let port = self.enrol.port.as_deref()?;
         self.board_guard()?.stops(self.code_on(port))
     }
@@ -4138,13 +4228,126 @@ mod tests {
                 Ok(gives(Some(ANOTHER), true))
             });
             assert_eq!(asked, ["COM5"]);
-            assert_eq!(m.find_next(), FindNext::CheckAgain);
-            m.find_go_on();
-            look(&mut m, now + secs(20), &["COM5"], |_| {
-                Ok(gives(Some(DESKS), true))
-            });
+            for later in [20, 30] {
+                assert_eq!(m.find_next(), FindNext::CheckAgain);
+                m.find_go_on();
+                assert!(m.notice.is_none());
+                look(&mut m, now + secs(later), &["COM5"], |_| {
+                    Ok(gives(Some(if later == 20 { ANOTHER } else { DESKS }), true))
+                });
+            }
             assert_eq!(m.find_next(), FindNext::Install);
         }
+    }
+
+    /// Desk's reinstall, just stopped by a board that isn't Desk's, listed as this device.
+    fn stopped_on(device: &str) -> (Model, Instant) {
+        let (mut m, now) = desk_and_kitchen(&[("desk", DESKS)]);
+        m.open_reinstall("desk");
+        on_port(&mut m, now, device, None);
+        m.find_go_on();
+        m.take_loaded(usb_package("esp32s3", false).0);
+        m.enrol.ssid.set("Home");
+        m.submit_details();
+        assert!(matches!(m.confirm_yes(), Some(Op::Install(_))), "{:?}", m.notice);
+        let wrong = InstallError::WrongBoard {
+            wanted: "Desk".into(),
+            is: None,
+        };
+        m.finish(Err(Failure::Install(wrong)), now);
+        (m, now)
+    }
+
+    /// The app's timer, with this device on COM5, which is set up and gives this code, if any.
+    fn on_port(m: &mut Model, now: Instant, device: &str, digits: Option<&str>) {
+        while let Some(op) = m.port_work(now) {
+            match op {
+                PortOp::List => plugged(m, now, &[("COM5", device)]),
+                PortOp::Probe(port) => {
+                    let said = Ok(gives(digits, true));
+                    m.port_news(PortNews::Probe { port, said }, now);
+                }
+            }
+        }
+    }
+
+    const NOT_DESKS: &str = "This isn't the board that was set up as Desk.";
+
+    fn no_way_on(m: &mut Model) {
+        assert!(m.stopped_here().is_some() && m.wrong_board().is_some());
+        assert_eq!(m.find_next(), FindNext::CheckAgain);
+        m.find_install();
+        assert_eq!(m.enrol.stage, EnrolStage::Find);
+        assert!(said(m).contains(NOT_DESKS));
+    }
+
+    fn goes_on(m: &mut Model) {
+        assert!(m.stopped_here().is_none() && m.wrong_board().is_none());
+        assert!(m.notice.is_none(), "{}", said(m));
+        assert_eq!(m.find_next(), FindNext::Install);
+        m.find_go_on();
+        assert_eq!(
+            m.enrol.stage,
+            EnrolStage::Form,
+            "the firmware chosen before stays"
+        );
+    }
+
+    #[test]
+    fn the_wrong_board_that_stopped_an_install_has_no_way_on_until_it_is_checked_again() {
+        for device in [KEA, NO_SERIAL] {
+            let (mut m, now) = stopped_on(device);
+            no_way_on(&mut m);
+            // Nor once it has answered without a code, or has only restarted.
+            on_port(&mut m, now + secs(3), device, None);
+            no_way_on(&mut m);
+            plugged(&mut m, now + secs(4), &[]);
+            on_port(&mut m, now + secs(7), device, None);
+            no_way_on(&mut m);
+            assert!(!m.needs_port_tips());
+            // The main button looks afresh. The install checks the board again whatever it says now.
+            m.find_go_on();
+            assert!(m.stopped_here().is_none() && m.notice.is_none());
+            assert_eq!(m.enrol.stage, EnrolStage::Find);
+            on_port(&mut m, now + secs(10), device, None);
+            goes_on(&mut m);
+        }
+    }
+
+    #[test]
+    fn another_board_after_a_stop_is_judged_by_what_it_says_itself() {
+        for digits in [Some(DESKS), None] {
+            // Known by its serial number as another at once, or by the port having been empty for a while.
+            let (mut m, now) = stopped_on(KEA);
+            on_port(&mut m, now + secs(3), KEA, None);
+            on_port(&mut m, now + secs(6), TUI, digits);
+            assert_eq!(m.the_one_words().is_some(), digits.is_some());
+            goes_on(&mut m);
+
+            let (mut m, now) = stopped_on(NO_SERIAL);
+            on_port(&mut m, now + secs(3), NO_SERIAL, None);
+            plugged(&mut m, now + secs(60), &[]);
+            assert!(m.stopped_here().is_none() && m.notice.is_none());
+            on_port(&mut m, now + secs(63), NO_SERIAL, digits);
+            goes_on(&mut m);
+        }
+        // Swapped quickly for one that is listed alike, but says that it is Desk.
+        let (mut m, now) = stopped_on(NO_SERIAL);
+        on_port(&mut m, now + secs(3), NO_SERIAL, Some(DESKS));
+        goes_on(&mut m);
+        // Another wrong one is told by its code.
+        let (mut m, now) = stopped_on(KEA);
+        on_port(&mut m, now + secs(3), TUI, Some(ANOTHER));
+        assert!(m.stopped_here().is_none() && m.notice.is_none());
+        assert_eq!(m.find_next(), FindNext::CheckAgain);
+    }
+
+    #[test]
+    fn another_notice_isnt_taken_away_with_the_words_of_a_stop() {
+        let (mut m, now) = stopped_on(KEA);
+        m.notice = Some(guidance::port_changed("COM5", guidance::Kept::Typed));
+        plugged(&mut m, now + secs(60), &[]);
+        assert!(m.stopped_here().is_none() && m.notice.is_some());
     }
 
     #[test]
